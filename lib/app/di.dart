@@ -11,9 +11,11 @@ import '../data/file_storage_service.dart';
 import '../data/pack_dao.dart';
 import '../domain/asset_inspector.dart';
 import '../domain/pack_validator.dart';
+import '../features/export/pack_publisher.dart';
 import '../features/export/pack_report_service.dart';
 import '../features/export/sticker_import_service.dart';
 import '../features/export/webp_encoder.dart';
+import '../features/whatsapp/whatsapp_service.dart';
 
 final appDatabaseProvider = Provider<AppDatabase>((ref) {
   final database = AppDatabase.open();
@@ -57,6 +59,22 @@ final packReportServiceProvider = Provider<PackReportService>(
 
 final imagePickServiceProvider = Provider<ImagePickService>(
   (ref) => ImagePickService(),
+);
+
+final whatsAppServiceProvider = Provider<WhatsAppService>(
+  (ref) => WhatsAppService(
+    dao: ref.watch(packDaoProvider),
+    storage: ref.watch(fileStorageServiceProvider),
+  ),
+);
+
+final packPublisherProvider = Provider<PackPublisher>(
+  (ref) => PackPublisher(
+    dao: ref.watch(packDaoProvider),
+    storage: ref.watch(fileStorageServiceProvider),
+    publishRootProvider: getApplicationDocumentsDirectory,
+    onPublished: () => ref.read(whatsAppServiceProvider).notifyContentChanged(),
+  ),
 );
 
 /// Follows the system setting by default; the dev gallery exposes a toggle so
