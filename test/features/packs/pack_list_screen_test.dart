@@ -1,0 +1,183 @@
+// Widget tests for PackListScreen: empty/non-empty/error states and
+// navigation into a pack's detail screen.
+//
+// HARD RULES followed here (see .architect/m3-packs-0826/tasks/T5.md):
+// - Never a real PackDao watch stream: packListProvider/packDetailProvider
+//   are overridden with static streams, and packDaoProvider (when needed)
+//   is a FakePackDao built on a never-queried in-memory database.
+// - Bounded pumps only, never pumpAndSettle.
+// - Every test ends by pumping a SizedBox to flush zero-duration cleanup
+//   timers before the framework's pending-timer leak check.
+
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:go_router/go_router.dart';
+import 'package:google_fonts/google_fonts.dart';
+
+import 'package:sticker_forge/app/di.dart';
+import 'package:sticker_forge/app/theme/app_theme.dart';
+import 'package:sticker_forge/domain/models.dart';
+import 'package:sticker_forge/domain/pack_validator.dart';
+import 'package:sticker_forge/features/packs/pack_detail_screen.dart';
+import 'package:sticker_forge/features/packs/pack_list_screen.dart';
+import 'package:sticker_forge/features/packs/providers.dart';
+import 'package:sticker_forge/features/packs/widgets/pack_card.dart';
+import 'package:sticker_forge/main.dart';
+
+import 'fakes.dart';
+
+Future<void> _endTest(WidgetTester tester) async {
+  await tester.pumpWidget(const SizedBox.shrink());
+  await tester.pump();
+}
+
+/// `StickerForgeApp` routes through the app's single global `appRouter`
+/// singleton (see lib/app/router.dart), so a test that navigates it away
+/// from '/' leaves that location for the next test in this same file/isolate
+/// to inherit. Called before `_endTest` in every test that pumps
+/// `StickerForgeApp` so later tests always start from a clean '/'.
+Future<void> _resetGlobalRouterToRoot(WidgetTester tester) async {
+  final context = tester.element(find.byType(Scaffold).first);
+  GoRouter.of(context).go('/');
+  await tester.pump();
+  await tester.pump(const Duration(milliseconds: 400));
+}
+
+void main() {
+  setUpAll(() {
+    GoogleFonts.config.allowRuntimeFetching = false;
+  });
+
+  testWidgets(
+    'shows the empty state with a single button and no FAB when there are no packs',
+    (tester) async {
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            packListProvider.overrideWith(
+              (ref) => Stream.value(const <StickerPack>[]),
+            ),
+          ],
+          child: MaterialApp(
+            theme: buildAppTheme(Brightness.light),
+            home: const PackListScreen(),
+          ),
+        ),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+
+      // Headline text and the button's label share the same copy.
+      expect(find.text('Make your first sticker'), findsNWidgets(2));
+      expect(
+        find.widgetWithText(FilledButton, 'Make your first sticker'),
+        findsOneWidget,
+      );
+      expect(find.byType(FloatingActionButton), findsNothing);
+
+      await _endTest(tester);
+    },
+  );
+
+  testWidgets(
+    'shows a grid of pack cards with correct names and count labels, and a FAB',
+    (tester) async {
+      final packs = [
+        buildPack(identifier: 'p1', name: 'Cats', stickerCount: 0),
+        buildPack(identifier: 'p2', name: 'Dogs', stickerCount: 1),
+        buildPack(identifier: 'p3', name: 'Birds', stickerCount: 4),
+      ];
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            packListProvider.overrideWith((ref) => Stream.value(packs)),
+          ],
+          child: MaterialApp(
+            theme: buildAppTheme(Brightness.light),
+            home: const PackListScreen(),
+          ),
+        ),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+
+      expect(find.byType(PackCard), findsNWidgets(3));
+      expect(find.text('Cats'), findsOneWidget);
+      expect(find.text('Empty'), findsOneWidget);
+      expect(find.text('Dogs'), findsOneWidget);
+      expect(find.text('1 sticker'), findsOneWidget);
+      expect(find.text('Birds'), findsOneWidget);
+      expect(find.text('4 stickers'), findsOneWidget);
+      expect(find.byType(FloatingActionButton), findsOneWidget);
+
+      await _endTest(tester);
+    },
+  );
+
+  testWidgets(
+    'shows the error state with a retry action when the pack stream errors',
+    (tester) async {
+      await tester.pumpWidget(
+        ProviderScope(
+          // Riverpod 3 retries a failed provider by default (up to 10
+          // times with backoff); disabled here so the stream error settles
+          // into AsyncError within a single bounded pump instead of sitting
+          // in a "loading, retrying" limbo.
+          retry: (retryCount, error) => null,
+          overrides: [
+            packListProvider.overrideWith(
+              (ref) => Stream<List<StickerPack>>.error('boom'),
+            ),
+          ],
+          child: MaterialApp(
+            theme: buildAppTheme(Brightness.light),
+            home: const PackListScreen(),
+          ),
+        ),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+
+      expect(find.text('Something broke loading your packs'), findsOneWidget);
+      expect(find.widgetWithText(FilledButton, 'Retry'), findsOneWidget);
+
+      await _endTest(tester);
+    },
+  );
+
+  testWidgets('tapping a pack card navigates to its detail screen', (
+    tester,
+  ) async {
+    final pack = buildPack(identifier: 'p1', name: 'Cats', stickerCount: 0);
+    final fakeDao = FakePackDao(packsStream: Stream.value([pack]));
+    addTearDown(fakeDao.database.close);
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          packDaoProvider.overrideWithValue(fakeDao),
+          packListProvider.overrideWith((ref) => Stream.value([pack])),
+          packDetailProvider.overrideWith((ref, id) => Stream.value(pack)),
+          packValidationProvider.overrideWith(
+            (ref, id) =>
+                Future.value(const ValidationReport(<ValidationIssue>[])),
+          ),
+        ],
+        child: const StickerForgeApp(),
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+
+    await tester.tap(find.byType(PackCard));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+
+    expect(find.byType(PackDetailScreen), findsOneWidget);
+
+    await _resetGlobalRouterToRoot(tester);
+    await _endTest(tester);
+  });
+}

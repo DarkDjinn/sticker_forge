@@ -1,0 +1,454 @@
+// Widget tests for PackDetailScreen: missing/empty states, the validation
+// banner and its full-issue sheet, per-target install buttons, import
+// success/failure, sticker removal, and drag reorder.
+//
+// The reorder, import-failure, and button-state assertions below are the
+// three cases handed over from T3 (see .architect/m3-packs-0826/results/T3.md
+// under "handed to T5"); T3's temporary harness proved them and was deleted,
+// so this file is their permanent home.
+//
+// HARD RULES followed here (see .architect/m3-packs-0826/tasks/T5.md):
+// - Never a real PackDao watch stream: packDetailProvider/packValidationProvider
+//   are overridden directly, and packDaoProvider is always a FakePackDao built
+//   on a never-queried in-memory database, closed in addTearDown.
+// - Bounded pumps only, never pumpAndSettle (this screen can show an
+//   indefinite CircularProgressIndicator).
+// - No real file/network I/O is awaited in a testWidgets body; sticker file
+//   paths are synchronous strings that are never actually read (Image.file's
+//   errorBuilder covers the missing-file case).
+// - Every test ends by pumping a SizedBox to flush zero-duration cleanup
+//   timers before the framework's pending-timer leak check.
+
+import 'dart:typed_data';
+
+import 'package:flutter/gestures.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:go_router/go_router.dart';
+import 'package:google_fonts/google_fonts.dart';
+
+import 'package:sticker_forge/app/di.dart';
+import 'package:sticker_forge/app/theme/app_theme.dart';
+import 'package:sticker_forge/domain/models.dart';
+import 'package:sticker_forge/domain/pack_validator.dart';
+import 'package:sticker_forge/features/packs/pack_detail_screen.dart';
+import 'package:sticker_forge/features/packs/pack_list_screen.dart';
+import 'package:sticker_forge/features/packs/providers.dart';
+import 'package:sticker_forge/features/export/sticker_import_service.dart';
+import 'package:sticker_forge/features/whatsapp/providers.dart';
+import 'package:sticker_forge/main.dart';
+
+import 'fakes.dart';
+
+Future<void> _endTest(WidgetTester tester) async {
+  await tester.pumpWidget(const SizedBox.shrink());
+  await tester.pump();
+}
+
+/// `StickerForgeApp` routes through the app's single global `appRouter`
+/// singleton (see lib/app/router.dart), so a test that navigates it away
+/// from '/' leaves that location for the next test in this same file/isolate
+/// to inherit. Called before `_endTest` in every test that pumps
+/// `StickerForgeApp` so later tests always start from a clean '/'.
+Future<void> _resetGlobalRouterToRoot(WidgetTester tester) async {
+  final context = tester.element(find.byType(Scaffold).first);
+  GoRouter.of(context).go('/');
+  await tester.pump();
+  await tester.pump(const Duration(milliseconds: 400));
+}
+
+/// Pumps [PackDetailScreen] for [pack] inside a plain MaterialApp (no
+/// GoRouter needed for these scenarios) with the providers the brief calls
+/// out overridden. Returns the [FakePackDao] so tests can assert on
+/// recorded mutation calls.
+Future<FakePackDao> _pumpDetail(
+  WidgetTester tester, {
+  required StickerPack pack,
+  ValidationReport? report,
+  PackInstallState whatsapp = PackInstallState.whatsappUnavailable,
+  PackInstallState business = PackInstallState.whatsappUnavailable,
+  FakeImagePickService? imagePick,
+  FakeStickerImportService? importService,
+}) async {
+  final fakeDao = FakePackDao(packsStream: Stream.value([pack]));
+  addTearDown(fakeDao.database.close);
+
+  await tester.pumpWidget(
+    ProviderScope(
+      // A fresh key on every call: pumpWidget() diffs against the previous
+      // tree by widget type/position, so without a distinct key a second
+      // call within the same test would update the existing ProviderScope
+      // element in place, reusing its container and any already-resolved
+      // (autoDispose) family providers instead of honoring the new overrides.
+      key: UniqueKey(),
+      overrides: [
+        packDaoProvider.overrideWithValue(fakeDao),
+        packDetailProvider.overrideWith((ref, id) => Stream.value(pack)),
+        packValidationProvider.overrideWith(
+          (ref, id) => Future.value(
+            report ?? const ValidationReport(<ValidationIssue>[]),
+          ),
+        ),
+        packInstallStateProvider.overrideWith(
+          (ref, arg) => Future.value(
+            arg.target == WhatsAppTarget.whatsapp ? whatsapp : business,
+          ),
+        ),
+        if (imagePick != null)
+          imagePickServiceProvider.overrideWithValue(imagePick),
+        if (importService != null)
+          stickerImportServiceProvider.overrideWithValue(importService),
+      ],
+      child: MaterialApp(
+        theme: buildAppTheme(Brightness.light),
+        home: PackDetailScreen(packIdentifier: pack.identifier),
+      ),
+    ),
+  );
+  await tester.pump();
+  await tester.pump(const Duration(milliseconds: 400));
+  return fakeDao;
+}
+
+void main() {
+  setUpAll(() {
+    GoogleFonts.config.allowRuntimeFetching = false;
+  });
+
+  testWidgets('a missing pack shows the gone state with a way back', (
+    tester,
+  ) async {
+    final fakeDao = FakePackDao();
+    addTearDown(fakeDao.database.close);
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          packDaoProvider.overrideWithValue(fakeDao),
+          packListProvider.overrideWith(
+            (ref) => Stream.value(const <StickerPack>[]),
+          ),
+          packDetailProvider.overrideWith(
+            (ref, id) => Stream<StickerPack?>.value(null),
+          ),
+        ],
+        child: const StickerForgeApp(),
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+
+    final listContext = tester.element(find.byType(PackListScreen));
+    GoRouter.of(listContext)
+        .pushNamed('packDetail', pathParameters: {'id': 'missing'});
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+
+    expect(find.text('This pack is gone'), findsOneWidget);
+    final backButton = find.widgetWithText(
+      FilledButton,
+      'Back to your stickers',
+    );
+    expect(backButton, findsOneWidget);
+
+    await tester.tap(backButton);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+
+    expect(find.byType(PackListScreen), findsOneWidget);
+    expect(find.byType(PackDetailScreen), findsNothing);
+
+    await _resetGlobalRouterToRoot(tester);
+    await _endTest(tester);
+  });
+
+  testWidgets(
+    'an empty pack shows the add tile and an invitation to add the first sticker',
+    (tester) async {
+      final pack = buildPack(identifier: 'p1', name: 'Cats', stickerCount: 0);
+      await _pumpDetail(tester, pack: pack);
+
+      expect(
+        find.text('Add your first sticker — pick a photo'),
+        findsOneWidget,
+      );
+      expect(find.textContaining('Sticker 1 of'), findsNothing);
+
+      await _endTest(tester);
+    },
+  );
+
+  group('validation banner', () {
+    testWidgets(
+      'a report with errors shows a banner naming the first pack-level error, and opens the full list on tap',
+      (tester) async {
+        final pack = buildPack(identifier: 'p1', name: 'Cats', stickerCount: 1);
+        final report = const ValidationReport([
+          ValidationIssue(
+            code: ValidationCode.tooFewStickers,
+            severity: ValidationSeverity.error,
+            message: 'Add at least 3 stickers to install this pack',
+          ),
+          ValidationIssue(
+            code: ValidationCode.noEmojis,
+            severity: ValidationSeverity.warning,
+            message: 'Add an emoji so this sticker turns up in search',
+            stickerId: 'p1-sticker-0',
+          ),
+        ]);
+
+        await _pumpDetail(tester, pack: pack, report: report);
+
+        expect(
+          find.text('Add at least 3 stickers to install this pack'),
+          findsOneWidget,
+        );
+        expect(find.text('and 1 more'), findsOneWidget);
+        expect(find.byIcon(Icons.error_outline), findsOneWidget);
+
+        await tester.tap(
+          find.text('Add at least 3 stickers to install this pack'),
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 400));
+
+        expect(find.text('What needs fixing'), findsOneWidget);
+        expect(
+          find.textContaining(
+            'Add an emoji so this sticker turns up in search',
+          ),
+          findsWidgets,
+        );
+
+        await _endTest(tester);
+      },
+    );
+
+    testWidgets('warnings-only shows a muted banner, not a danger one', (
+      tester,
+    ) async {
+      final pack = buildPack(identifier: 'p1', name: 'Cats', stickerCount: 1);
+      final report = const ValidationReport([
+        ValidationIssue(
+          code: ValidationCode.noEmojis,
+          severity: ValidationSeverity.warning,
+          message: 'Add an emoji so this sticker turns up in search',
+          stickerId: 'p1-sticker-0',
+        ),
+      ]);
+
+      await _pumpDetail(tester, pack: pack, report: report);
+
+      expect(
+        find.text('Add an emoji so this sticker turns up in search'),
+        findsOneWidget,
+      );
+      expect(find.byIcon(Icons.info_outline), findsOneWidget);
+      expect(find.byIcon(Icons.error_outline), findsNothing);
+
+      await _endTest(tester);
+    });
+
+    testWidgets('a clean report shows no banner', (tester) async {
+      final pack = buildPack(identifier: 'p1', name: 'Cats', stickerCount: 3);
+
+      await _pumpDetail(
+        tester,
+        pack: pack,
+        report: const ValidationReport(<ValidationIssue>[]),
+      );
+
+      expect(find.byIcon(Icons.error_outline), findsNothing);
+      expect(find.byIcon(Icons.info_outline), findsNothing);
+
+      await _endTest(tester);
+    });
+  });
+
+  group('handed from T3', () {
+    testWidgets(
+      'a completed long-press drag calls reorderStickers exactly once with the full new order',
+      (tester) async {
+        final stickers = [
+          buildSticker(id: 'a', sortOrder: 0),
+          buildSticker(id: 'b', sortOrder: 1),
+          buildSticker(id: 'c', sortOrder: 2),
+        ];
+        final pack = buildPack(
+          identifier: 'p1',
+          name: 'Cats',
+          stickers: stickers,
+        );
+        final fakeDao = await _pumpDetail(tester, pack: pack);
+
+        final dragHandle = find.byKey(const ValueKey('a'));
+        final target = find.byKey(const ValueKey('c'));
+        expect(dragHandle, findsOneWidget);
+        expect(target, findsOneWidget);
+
+        final gesture = await tester.startGesture(tester.getCenter(dragHandle));
+        await tester.pump(kLongPressTimeout + kPressTimeout);
+        await gesture.moveTo(tester.getCenter(target));
+        await tester.pump();
+        await gesture.up();
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 400));
+
+        expect(fakeDao.reorderStickersCalls, hasLength(1));
+        expect(fakeDao.reorderStickersCalls.single.packId, 'p1');
+        expect(fakeDao.reorderStickersCalls.single.orderedIds, ['b', 'c', 'a']);
+
+        await _endTest(tester);
+      },
+    );
+
+    testWidgets(
+      'an import failure surfaces the exception message verbatim with a way to try again',
+      (tester) async {
+        final pack = buildPack(identifier: 'p1', name: 'Cats', stickerCount: 0);
+        const failureMessage =
+            'Over 100 KB — simplify the image or reduce detail';
+        final importService = FakeStickerImportService(
+          importError: const StickerImportException(
+            'too_large',
+            failureMessage,
+          ),
+        );
+        final imagePick = FakeImagePickService(
+          bytesToReturn: Uint8List.fromList([1, 2, 3]),
+        );
+
+        await _pumpDetail(
+          tester,
+          pack: pack,
+          imagePick: imagePick,
+          importService: importService,
+        );
+
+        await tester.tap(find.byIcon(Icons.add));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 400));
+
+        expect(find.text(failureMessage), findsOneWidget);
+        expect(find.widgetWithText(FilledButton, 'Try again'), findsOneWidget);
+
+        await _endTest(tester);
+      },
+    );
+
+    testWidgets(
+      'button states: whatsappUnavailable hides the row, notInstalled enables it, installed shows a disabled "In WhatsApp"',
+      (tester) async {
+        final pack = buildPack(identifier: 'p1', name: 'Cats', stickerCount: 3);
+        const installableReport = ValidationReport(<ValidationIssue>[]);
+
+        // Both targets unavailable: no button row at all.
+        await _pumpDetail(
+          tester,
+          pack: pack,
+          report: installableReport,
+          whatsapp: PackInstallState.whatsappUnavailable,
+          business: PackInstallState.whatsappUnavailable,
+        );
+        expect(find.text('Add to WhatsApp'), findsNothing);
+        expect(find.text('Add to WA Business'), findsNothing);
+
+        // WhatsApp not installed: an enabled add button.
+        await _pumpDetail(
+          tester,
+          pack: pack,
+          report: installableReport,
+          whatsapp: PackInstallState.notInstalled,
+          business: PackInstallState.whatsappUnavailable,
+        );
+        final addButton = find.widgetWithText(FilledButton, 'Add to WhatsApp');
+        expect(addButton, findsOneWidget);
+        expect(tester.widget<FilledButton>(addButton).onPressed, isNotNull);
+
+        // WhatsApp installed: a disabled "In WhatsApp" outline button.
+        await _pumpDetail(
+          tester,
+          pack: pack,
+          report: installableReport,
+          whatsapp: PackInstallState.installed,
+          business: PackInstallState.whatsappUnavailable,
+        );
+        final installedButton = find.widgetWithText(
+          OutlinedButton,
+          'In WhatsApp',
+        );
+        expect(installedButton, findsOneWidget);
+        expect(
+          tester.widget<OutlinedButton>(installedButton).onPressed,
+          isNull,
+        );
+
+        await _endTest(tester);
+      },
+    );
+  });
+
+  testWidgets(
+    'a successful import shows the progress dialog then closes with no error sheet',
+    (tester) async {
+      final pack = buildPack(identifier: 'p1', name: 'Cats', stickerCount: 0);
+      final newSticker = buildSticker(id: 'new-sticker', sortOrder: 0);
+      // A small real delay (a Timer, safely advanced below by
+      // tester.pump(duration)) so the progress dialog has a chance to be
+      // observed: with zero delay every step here is microtask-only and
+      // would resolve before the very first post-tap pump.
+      final importService = FakeStickerImportService(
+        importResult: newSticker,
+        importDelay: const Duration(milliseconds: 50),
+      );
+      final imagePick = FakeImagePickService(
+        bytesToReturn: Uint8List.fromList([9, 9, 9]),
+      );
+
+      await _pumpDetail(
+        tester,
+        pack: pack,
+        imagePick: imagePick,
+        importService: importService,
+      );
+
+      await tester.tap(find.byIcon(Icons.add));
+      await tester.pump();
+      expect(find.text('Making your sticker'), findsOneWidget);
+
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(find.text('Making your sticker'), findsNothing);
+      expect(find.textContaining('did not become a sticker'), findsNothing);
+      expect(importService.importCalls, hasLength(1));
+
+      await _endTest(tester);
+    },
+  );
+
+  testWidgets('removing a sticker asks first, then deletes it via the DAO', (
+    tester,
+  ) async {
+    final stickers = [buildSticker(id: 'a', sortOrder: 0)];
+    final pack = buildPack(identifier: 'p1', name: 'Cats', stickers: stickers);
+    final fakeDao = await _pumpDetail(tester, pack: pack);
+
+    await tester.tap(find.byKey(const ValueKey('a')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+
+    expect(find.text('This sticker'), findsOneWidget);
+    await tester.tap(find.widgetWithText(TextButton, 'Remove sticker'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+
+    expect(find.text('Remove this sticker?'), findsOneWidget);
+    await tester.tap(find.widgetWithText(TextButton, 'Remove'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+
+    expect(fakeDao.deleteStickerCalls, [(packId: 'p1', stickerId: 'a')]);
+
+    await _endTest(tester);
+  });
+}

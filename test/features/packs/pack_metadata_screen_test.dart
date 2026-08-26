@@ -1,0 +1,200 @@
+// Widget tests for PackMetadataScreen: create-mode validation/submission and
+// edit-mode prefill/save.
+//
+// HARD RULES followed here (see .architect/m3-packs-0826/tasks/T5.md):
+// - packDaoProvider is always a FakePackDao built on a never-queried
+//   in-memory database, closed in addTearDown — no real drift stream.
+// - Bounded pumps only, never pumpAndSettle.
+// - Tests that need go_router (create/edit submissions that navigate)
+//   pump the full StickerForgeApp; the pure-validation test does not
+//   navigate, so it pumps the screen directly.
+// - Every test ends by pumping a SizedBox to flush zero-duration cleanup
+//   timers before the framework's pending-timer leak check.
+
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:go_router/go_router.dart';
+import 'package:google_fonts/google_fonts.dart';
+
+import 'package:sticker_forge/app/di.dart';
+import 'package:sticker_forge/app/theme/app_theme.dart';
+import 'package:sticker_forge/domain/pack_validator.dart';
+import 'package:sticker_forge/features/packs/pack_list_screen.dart';
+import 'package:sticker_forge/features/packs/pack_metadata_screen.dart';
+import 'package:sticker_forge/features/packs/providers.dart';
+import 'package:sticker_forge/main.dart';
+
+import 'fakes.dart';
+
+Future<void> _endTest(WidgetTester tester) async {
+  await tester.pumpWidget(const SizedBox.shrink());
+  await tester.pump();
+}
+
+/// `StickerForgeApp` routes through the app's single global `appRouter`
+/// singleton (see lib/app/router.dart), so a test that navigates it away
+/// from '/' leaves that location for the next test in this same file/isolate
+/// to inherit. Called before `_endTest` in every test that pumps
+/// `StickerForgeApp` so later tests always start from a clean '/'.
+Future<void> _resetGlobalRouterToRoot(WidgetTester tester) async {
+  final context = tester.element(find.byType(Scaffold).first);
+  GoRouter.of(context).go('/');
+  await tester.pump();
+  await tester.pump(const Duration(milliseconds: 400));
+}
+
+void main() {
+  setUpAll(() {
+    GoogleFonts.config.allowRuntimeFetching = false;
+  });
+
+  group('create mode', () {
+    testWidgets(
+      'an empty submit shows both inline errors, does not call createPack, and has no tray section',
+      (tester) async {
+        final fakeDao = FakePackDao();
+        addTearDown(fakeDao.database.close);
+
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [packDaoProvider.overrideWithValue(fakeDao)],
+            child: MaterialApp(
+              theme: buildAppTheme(Brightness.light),
+              home: const PackMetadataScreen(),
+            ),
+          ),
+        );
+        await tester.pump();
+
+        expect(find.text('Change icon'), findsNothing);
+
+        await tester.tap(find.widgetWithText(FilledButton, 'Create pack'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 100));
+
+        expect(find.text('Give this pack a name'), findsOneWidget);
+        expect(find.text('Add a publisher name'), findsOneWidget);
+        expect(fakeDao.createPackCalls, isEmpty);
+
+        await _endTest(tester);
+      },
+    );
+
+    testWidgets(
+      'a valid submit calls createPack exactly once with trimmed values and a non-empty identifier',
+      (tester) async {
+        final fakeDao = FakePackDao();
+        addTearDown(fakeDao.database.close);
+
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [packDaoProvider.overrideWithValue(fakeDao)],
+            child: const StickerForgeApp(),
+          ),
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 400));
+
+        // Empty pack list (the fake DAO's default stream) puts the list
+        // screen in its empty state, whose button also opens the create
+        // screen — reaching it this way exercises the real 'packCreate'
+        // route, which the screen needs for its post-submit navigation.
+        await tester.tap(
+          find.widgetWithText(FilledButton, 'Make your first sticker'),
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 400));
+
+        expect(find.byType(PackMetadataScreen), findsOneWidget);
+
+        await tester.enterText(find.byType(TextFormField).at(0), '  Cats  ');
+        await tester.enterText(find.byType(TextFormField).at(1), '  Acme  ');
+        await tester.tap(find.widgetWithText(FilledButton, 'Create pack'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 400));
+
+        expect(fakeDao.createPackCalls, hasLength(1));
+        final created = fakeDao.createPackCalls.single;
+        expect(created.name, 'Cats');
+        expect(created.publisher, 'Acme');
+        expect(created.identifier, isNotEmpty);
+
+        await _resetGlobalRouterToRoot(tester);
+        await _endTest(tester);
+      },
+    );
+  });
+
+  group('edit mode', () {
+    testWidgets(
+      'fields are prefilled from the pack, the tray section is visible, and saving calls updatePackMetadata with trimmed values',
+      (tester) async {
+        final pack = buildPack(
+          identifier: 'p1',
+          name: 'Cats',
+          publisher: 'Old Co',
+          stickerCount: 3,
+        );
+        final fakeDao = FakePackDao(packsStream: Stream.value([pack]));
+        addTearDown(fakeDao.database.close);
+
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              packDaoProvider.overrideWithValue(fakeDao),
+              packDetailProvider.overrideWith((ref, id) => Stream.value(pack)),
+              packValidationProvider.overrideWith(
+                (ref, id) =>
+                    Future.value(const ValidationReport(<ValidationIssue>[])),
+              ),
+            ],
+            child: const StickerForgeApp(),
+          ),
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 400));
+
+        final listContext = tester.element(find.byType(PackListScreen));
+        GoRouter.of(listContext)
+            .pushNamed('packEdit', pathParameters: {'id': pack.identifier});
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 400));
+
+        expect(find.byType(PackMetadataScreen), findsOneWidget);
+        expect(find.text('Change icon'), findsOneWidget);
+        expect(
+          tester
+              .widget<TextFormField>(find.byType(TextFormField).at(0))
+              .controller!
+              .text,
+          'Cats',
+        );
+        expect(
+          tester
+              .widget<TextFormField>(find.byType(TextFormField).at(1))
+              .controller!
+              .text,
+          'Old Co',
+        );
+
+        await tester.enterText(
+          find.byType(TextFormField).at(0),
+          '  New Cats  ',
+        );
+        await tester.tap(find.widgetWithText(FilledButton, 'Save'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 400));
+
+        expect(fakeDao.updatePackMetadataCalls, hasLength(1));
+        final call = fakeDao.updatePackMetadataCalls.single;
+        expect(call.packId, pack.identifier);
+        expect(call.name, 'New Cats');
+        expect(call.publisher, 'Old Co');
+
+        await _resetGlobalRouterToRoot(tester);
+        await _endTest(tester);
+      },
+    );
+  });
+}
