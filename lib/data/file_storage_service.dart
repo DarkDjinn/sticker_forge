@@ -45,6 +45,44 @@ class FileStorageService {
     return file.path;
   }
 
+  /// Editor working assets (source image, cutout mask) for one sticker.
+  /// Layout: `<root>/packs/<packIdentifier>/editor/<stickerId>/<fileName>`.
+  Future<String> saveEditorAssetBytes(
+    String packIdentifier,
+    String stickerId,
+    String fileName,
+    Uint8List bytes,
+  ) async {
+    _requireSafePathSegment(packIdentifier, 'packIdentifier');
+    _requireSafePathSegment(stickerId, 'stickerId');
+    _requireSafePathSegment(fileName, 'fileName');
+    final root = await _rootProvider();
+    final dir = Directory(
+      p.join(root.path, 'packs', packIdentifier, 'editor', stickerId),
+    );
+    await dir.create(recursive: true);
+    final file = File(p.join(dir.path, fileName));
+    await file.writeAsBytes(bytes, flush: true);
+    return file.path;
+  }
+
+  /// Removes all editor working assets for one sticker (call on sticker
+  /// delete; harmless when none exist).
+  Future<void> deleteEditorAssets(
+    String packIdentifier,
+    String stickerId,
+  ) async {
+    _requireSafePathSegment(packIdentifier, 'packIdentifier');
+    _requireSafePathSegment(stickerId, 'stickerId');
+    final root = await _rootProvider();
+    final dir = Directory(
+      p.join(root.path, 'packs', packIdentifier, 'editor', stickerId),
+    );
+    if (await dir.exists()) {
+      await dir.delete(recursive: true);
+    }
+  }
+
   Future<Uint8List> readBytes(String filePath) {
     return File(filePath).readAsBytes();
   }

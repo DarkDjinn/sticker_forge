@@ -11,6 +11,8 @@ import '../data/file_storage_service.dart';
 import '../data/pack_dao.dart';
 import '../domain/asset_inspector.dart';
 import '../domain/pack_validator.dart';
+import '../features/editor/editor_export_service.dart';
+import '../features/editor/segmentation_service.dart';
 import '../features/export/pack_publisher.dart';
 import '../features/export/pack_report_service.dart';
 import '../features/export/sticker_import_service.dart';
@@ -59,6 +61,18 @@ final packReportServiceProvider = Provider<PackReportService>(
 
 final imagePickServiceProvider = Provider<ImagePickService>(
   (ref) => ImagePickService(),
+);
+
+final segmentationServiceProvider = Provider<SegmentationService>(
+  (ref) => SegmentationService(),
+);
+
+final editorExportServiceProvider = Provider<EditorExportService>(
+  (ref) => EditorExportService(
+    encoder: ref.watch(webPEncoderProvider),
+    storage: ref.watch(fileStorageServiceProvider),
+    dao: ref.watch(packDaoProvider),
+  ),
 );
 
 final whatsAppServiceProvider = Provider<WhatsAppService>(
