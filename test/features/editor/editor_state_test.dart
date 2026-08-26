@@ -1,0 +1,702 @@
+// Tests for EditorController: session bootstrap (new sticker + re-edit),
+// auto-segmentation outcomes, mask mutations, bounded undo/redo and editor
+// asset persistence.
+//
+// Plain test() bodies on purpose: decoding/encoding images goes through
+// dart:ui codecs, which await real native callbacks and therefore hang under
+// the fake-async clock inside testWidgets (same reason as
+// segmentation_service_test.dart).
+
+import 'dart:io';
+import 'dart:typed_data';
+import 'dart:ui' as ui;
+
+import 'package:drift/native.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:sticker_forge/app/di.dart';
+import 'package:sticker_forge/data/database.dart';
+import 'package:sticker_forge/data/file_storage_service.dart';
+import 'package:sticker_forge/data/pack_dao.dart';
+import 'package:sticker_forge/domain/models.dart';
+import 'package:sticker_forge/features/editor/editor_project.dart';
+import 'package:sticker_forge/features/editor/editor_state.dart';
+import 'package:sticker_forge/features/editor/mask_ops.dart';
+import 'package:sticker_forge/features/editor/segmentation_service.dart';
+
+/// Scriptable stand-in for the real engine: the host platform is neither
+/// Android nor iOS, so the real service would always report unavailable.
+class _FakeSegmentationService extends SegmentationService {
+  _FakeSegmentationService({this.available = false, this.onSegment});
+
+  bool available;
+  Future<SegmentationResult?> Function(Uint8List rgba, int width, int height)?
+  onSegment;
+  int segmentCalls = 0;
+
+  @override
+  Future<bool> get isAvailable async => available;
+
+  @override
+  Future<SegmentationResult?> segmentSubject(
+    Uint8List rgba,
+    int width,
+    int height,
+  ) async {
+    segmentCalls++;
+    final handler = onSegment;
+    if (handler == null) return null;
+    return handler(rgba, width, height);
+  }
+}
+
+const String _packId = 'pack-1';
+const String _stickerId = 'sticker-1';
+const int _sourceSide = 8;
+
+/// Mask values with a 0 and plenty of intermediates, so a byte-for-byte
+/// comparison would catch any lossy round trip.
+Uint8List _patternMask(int pixelCount) {
+  final mask = Uint8List(pixelCount);
+  for (var i = 0; i < pixelCount; i++) {
+    mask[i] = (i * 4) % 256;
+  }
+  return mask;
+}
+
+Future<Uint8List> _buildPngBytes(int width, int height) {
+  final rgba = Uint8List(width * height * 4);
+  for (var i = 0; i < width * height; i++) {
+    rgba[i * 4] = (i * 7) % 256;
+    rgba[i * 4 + 1] = (i * 13) % 256;
+    rgba[i * 4 + 2] = (i * 29) % 256;
+    rgba[i * 4 + 3] = 255;
+  }
+  return encodeRgbaToPng(rgba, width, height);
+}
+
+/// The controller exposes the live mask only as an image with the mask in its
+/// alpha channel, so that is where tests read the bytes back from.
+Future<Uint8List> _maskBytesOf(ui.Image image) async {
+  final byteData = await image.toByteData(
+    format: ui.ImageByteFormat.rawStraightRgba,
+  );
+  final rgba = byteData!.buffer.asUint8List();
+  final mask = Uint8List(rgba.length ~/ 4);
+  for (var i = 0; i < mask.length; i++) {
+    mask[i] = rgba[i * 4 + 3];
+  }
+  return mask;
+}
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
+  late Directory tempDir;
+  late AppDatabase db;
+  late FileStorageService storage;
+  late Uint8List sourcePng;
+
+  setUp(() async {
+    tempDir = Directory.systemTemp.createTempSync('sticker_forge_editor_');
+    db = AppDatabase(NativeDatabase.memory());
+    storage = FileStorageService(rootProvider: () async => tempDir);
+    sourcePng = await _buildPngBytes(_sourceSide, _sourceSide);
+  });
+
+  tearDown(() async {
+    await db.close();
+    if (tempDir.existsSync()) {
+      tempDir.deleteSync(recursive: true);
+    }
+  });
+
+  ProviderContainer buildContainer(SegmentationService segmentation) {
+    final container = ProviderContainer(
+      overrides: [
+        appDatabaseProvider.overrideWithValue(db),
+        fileStorageServiceProvider.overrideWithValue(storage),
+        segmentationServiceProvider.overrideWithValue(segmentation),
+      ],
+    );
+    addTearDown(container.dispose);
+    return container;
+  }
+
+  EditorArgs newStickerArgs() => EditorArgs(
+    packIdentifier: _packId,
+    stickerId: _stickerId,
+    initialImageBytes: sourcePng,
+  );
+
+  EditorArgs reEditArgs() =>
+      const EditorArgs(packIdentifier: _packId, stickerId: _stickerId);
+
+  /// Reads the session, keeping the autoDispose provider alive for the rest
+  /// of the test.
+  EditorSession sessionOf(ProviderContainer container, EditorArgs args) {
+    return container.read(editorControllerProvider(args)).requireValue;
+  }
+
+  Future<EditorController> openEditor(
+    ProviderContainer container,
+    EditorArgs args,
+  ) async {
+    final provider = editorControllerProvider(args);
+    container.listen(provider, (_, _) {});
+    await container.read(provider.future);
+    return container.read(provider.notifier);
+  }
+
+  /// Bootstrap segmentation runs after [build] returns; pump until it lands.
+  Future<EditorSession> settle(
+    ProviderContainer container,
+    EditorArgs args,
+  ) async {
+    for (var attempt = 0; attempt < 200; attempt++) {
+      final session = sessionOf(container, args);
+      if (!session.isSegmenting) return session;
+      await pumpEventQueue(times: 1);
+    }
+    fail('segmentation never finished');
+  }
+
+  Future<String> editorAssetPath(String fileName) =>
+      storage.editorAssetPath(_packId, _stickerId, fileName);
+
+  group('build() — new sticker', () {
+    test('bakes the auto-cutout in as the base state', () async {
+      final expectedMask = _patternMask(_sourceSide * _sourceSide);
+      final segmentation = _FakeSegmentationService(
+        available: true,
+        onSegment: (rgba, width, height) async => SegmentationResult(
+          mask: expectedMask,
+          width: width,
+          height: height,
+        ),
+      );
+      final container = buildContainer(segmentation);
+      final args = newStickerArgs();
+
+      final controller = await openEditor(container, args);
+      expect(sessionOf(container, args).isSegmenting, isTrue);
+
+      final session = await settle(container, args);
+
+      expect(session.project.sourceImageName, 'source.png');
+      expect(session.project.maskImageName, isNull);
+      expect(session.sourceImage.width, _sourceSide);
+      expect(session.maskImage, isNotNull);
+      expect(await _maskBytesOf(session.maskImage!), expectedMask);
+      expect(session.tool, EditorTool.cutout);
+      expect(session.brushMode, BrushMode.erase);
+      expect(session.brushRadius, 24.0);
+      expect(session.isDirty, isTrue);
+      expect(segmentation.segmentCalls, 1);
+      expect(controller.takeLastError(), isNull);
+
+      // History entry 0 IS the post-segmentation state: nothing to undo past.
+      expect(session.canUndo, isFalse);
+      expect(session.canRedo, isFalse);
+      await controller.undo();
+      final afterUndo = sessionOf(container, args);
+      expect(afterUndo.canUndo, isFalse);
+      expect(await _maskBytesOf(afterUndo.maskImage!), expectedMask);
+
+      expect(await File(await editorAssetPath('source.png')).exists(), isTrue);
+    });
+
+    test('skips segmentation entirely when it is unavailable', () async {
+      final segmentation = _FakeSegmentationService(available: false);
+      final container = buildContainer(segmentation);
+      final args = newStickerArgs();
+
+      final controller = await openEditor(container, args);
+      final session = sessionOf(container, args);
+
+      expect(session.isSegmenting, isFalse);
+      expect(session.maskImage, isNull);
+      expect(session.isDirty, isTrue);
+      expect(segmentation.segmentCalls, 0);
+      expect(controller.takeLastError(), isNull);
+    });
+
+    test('surfaces a segmentation failure once, without a mask', () async {
+      final segmentation = _FakeSegmentationService(
+        available: true,
+        onSegment: (_, _, _) async =>
+            throw const SegmentationException('engine_failed', 'no engine'),
+      );
+      final container = buildContainer(segmentation);
+      final args = newStickerArgs();
+
+      final controller = await openEditor(container, args);
+      final session = await settle(container, args);
+
+      expect(session.maskImage, isNull);
+      expect(session.canUndo, isFalse);
+      expect(controller.takeLastError(), 'no engine');
+      expect(controller.takeLastError(), isNull);
+    });
+
+    test('treats "no subject found" as no mask and no error', () async {
+      final segmentation = _FakeSegmentationService(
+        available: true,
+        onSegment: (_, _, _) async => null,
+      );
+      final container = buildContainer(segmentation);
+      final args = newStickerArgs();
+
+      final controller = await openEditor(container, args);
+      final session = await settle(container, args);
+
+      expect(session.maskImage, isNull);
+      expect(controller.takeLastError(), isNull);
+    });
+  });
+
+  group('commitStroke', () {
+    test('erase without a mask starts from a fully kept mask', () async {
+      final container = buildContainer(_FakeSegmentationService());
+      final args = newStickerArgs();
+      final controller = await openEditor(container, args);
+
+      controller.setBrushRadius(128.0);
+      await controller.commitStroke([256.0, 256.0, 256.0, 256.0]);
+
+      final session = sessionOf(container, args);
+      expect(session.maskImage, isNotNull);
+      expect(session.canUndo, isTrue);
+      expect(session.isDirty, isTrue);
+
+      // 512-space (256,256) is the centre of the contain-fitted source, so
+      // the dab lands on source pixel (4,4) with a 2 px radius.
+      final mask = await _maskBytesOf(session.maskImage!);
+      expect(mask[4 * _sourceSide + 4], 0);
+      expect(mask[0], 255);
+    });
+
+    test('restore without a mask is a no-op', () async {
+      final container = buildContainer(_FakeSegmentationService());
+      final args = newStickerArgs();
+      final controller = await openEditor(container, args);
+
+      controller.setBrushMode(BrushMode.restore);
+      controller.setBrushRadius(128.0);
+      await controller.commitStroke([256.0, 256.0, 256.0, 256.0]);
+
+      final session = sessionOf(container, args);
+      expect(session.maskImage, isNull);
+      expect(session.canUndo, isFalse);
+    });
+
+    test('maps 512-space points through the subject transform', () async {
+      final container = buildContainer(_FakeSegmentationService());
+      final args = newStickerArgs();
+      final controller = await openEditor(container, args);
+
+      controller.setBrushRadius(128.0);
+      controller.setSubjectTransform(const LayerTransform(scale: 2.0));
+      // At scale 2 the source pixel (5,4) sits at 512-space (384,256), and
+      // the brush shrinks to a 1 px radius in source space.
+      await controller.commitStroke([384.0, 256.0, 384.0, 256.0]);
+
+      final mask = await _maskBytesOf(sessionOf(container, args).maskImage!);
+      expect(mask[4 * _sourceSide + 5], 0);
+      expect(mask[4 * _sourceSide + 4], 255);
+    });
+
+    test('rejects malformed point lists', () async {
+      final container = buildContainer(_FakeSegmentationService());
+      final args = newStickerArgs();
+      final controller = await openEditor(container, args);
+
+      expect(() => controller.commitStroke([1.0]), throwsArgumentError);
+      expect(() => controller.commitStroke([]), throwsArgumentError);
+      expect(
+        () => controller.commitStroke([1.0, double.nan]),
+        throwsArgumentError,
+      );
+    });
+  });
+
+  group('history', () {
+    test('undo/redo restores mask bytes and project fields', () async {
+      final baseMask = _patternMask(_sourceSide * _sourceSide);
+      final segmentation = _FakeSegmentationService(
+        available: true,
+        onSegment: (rgba, width, height) async =>
+            SegmentationResult(mask: baseMask, width: width, height: height),
+      );
+      final container = buildContainer(segmentation);
+      final args = newStickerArgs();
+      final controller = await openEditor(container, args);
+      await settle(container, args);
+
+      controller.setBrushRadius(128.0);
+      await controller.commitStroke([256.0, 256.0, 256.0, 256.0]);
+      final strokedMask = await _maskBytesOf(
+        sessionOf(container, args).maskImage!,
+      );
+      expect(strokedMask, isNot(baseMask));
+
+      controller.setOutline(const OutlineSettings(width: 16.0));
+      expect(sessionOf(container, args).project.outline.width, 16.0);
+
+      await controller.undo();
+      final afterOutlineUndo = sessionOf(container, args);
+      expect(afterOutlineUndo.project.outline.width, 8.0);
+      expect(await _maskBytesOf(afterOutlineUndo.maskImage!), strokedMask);
+      expect(afterOutlineUndo.canRedo, isTrue);
+
+      await controller.undo();
+      final afterStrokeUndo = sessionOf(container, args);
+      expect(await _maskBytesOf(afterStrokeUndo.maskImage!), baseMask);
+      expect(afterStrokeUndo.canUndo, isFalse);
+      expect(afterStrokeUndo.isDirty, isTrue);
+
+      await controller.redo();
+      expect(
+        await _maskBytesOf(sessionOf(container, args).maskImage!),
+        strokedMask,
+      );
+
+      await controller.redo();
+      final afterRedoAll = sessionOf(container, args);
+      expect(afterRedoAll.project.outline.width, 16.0);
+      expect(afterRedoAll.canRedo, isFalse);
+    });
+
+    test('keeps at most 20 undo entries, dropping the oldest', () async {
+      final container = buildContainer(_FakeSegmentationService());
+      final args = newStickerArgs();
+      final controller = await openEditor(container, args);
+
+      for (var step = 1; step <= 25; step++) {
+        controller.setOutline(OutlineSettings(width: step.toDouble()));
+      }
+      expect(sessionOf(container, args).project.outline.width, 25.0);
+
+      for (var undone = 0; undone < 20; undone++) {
+        expect(sessionOf(container, args).canUndo, isTrue);
+        await controller.undo();
+      }
+
+      final bottom = sessionOf(container, args);
+      expect(bottom.canUndo, isFalse);
+      // The 25 pushed entries were widths 8 (the default) then 1..24; the
+      // cap kept the newest 20, so undo bottoms out at width 5.
+      expect(bottom.project.outline.width, 5.0);
+
+      await controller.undo();
+      expect(sessionOf(container, args).project.outline.width, 5.0);
+    });
+
+    test('a new mutation clears the redo stack', () async {
+      final container = buildContainer(_FakeSegmentationService());
+      final args = newStickerArgs();
+      final controller = await openEditor(container, args);
+
+      controller.setOutline(const OutlineSettings(width: 16.0));
+      await controller.undo();
+      expect(sessionOf(container, args).canRedo, isTrue);
+
+      controller.setOutline(const OutlineSettings(width: 4.0));
+      final session = sessionOf(container, args);
+      expect(session.canRedo, isFalse);
+      expect(session.project.outline.width, 4.0);
+    });
+
+    test('clearMask drops the cutout and is undoable', () async {
+      final baseMask = _patternMask(_sourceSide * _sourceSide);
+      final segmentation = _FakeSegmentationService(
+        available: true,
+        onSegment: (rgba, width, height) async =>
+            SegmentationResult(mask: baseMask, width: width, height: height),
+      );
+      final container = buildContainer(segmentation);
+      final args = newStickerArgs();
+      final controller = await openEditor(container, args);
+      await settle(container, args);
+
+      await controller.clearMask();
+      final cleared = sessionOf(container, args);
+      expect(cleared.maskImage, isNull);
+      expect(cleared.project.maskImageName, isNull);
+      expect(cleared.canUndo, isTrue);
+
+      await controller.undo();
+      expect(
+        await _maskBytesOf(sessionOf(container, args).maskImage!),
+        baseMask,
+      );
+    });
+  });
+
+  group('text layers', () {
+    test('add selects the new layer, update and remove round-trip', () async {
+      final container = buildContainer(_FakeSegmentationService());
+      final args = newStickerArgs();
+      final controller = await openEditor(container, args);
+
+      final id = controller.addTextLayer();
+      var session = sessionOf(container, args);
+      expect(session.selectedTextLayerId, id);
+      expect(session.project.textLayers.single.text, 'Tap to edit');
+      expect(session.project.textLayers.single.transform.offset.dx, 256.0);
+      expect(
+        EditorFonts.families,
+        contains(session.project.textLayers.single.fontFamily),
+      );
+
+      controller.updateTextLayer(
+        session.project.textLayers.single.copyWith(text: 'Hello'),
+      );
+      session = sessionOf(container, args);
+      expect(session.project.textLayers.single.text, 'Hello');
+
+      controller.removeTextLayer(id);
+      session = sessionOf(container, args);
+      expect(session.project.textLayers, isEmpty);
+      expect(session.selectedTextLayerId, isNull);
+
+      expect(() => controller.removeTextLayer(id), throwsStateError);
+    });
+  });
+
+  group('rerunSegmentation', () {
+    test('replaces the mask and pushes one history entry', () async {
+      final firstMask = _patternMask(_sourceSide * _sourceSide);
+      final secondMask = Uint8List(_sourceSide * _sourceSide)
+        ..fillRange(0, _sourceSide * _sourceSide, 200);
+      var call = 0;
+      final segmentation = _FakeSegmentationService(
+        available: true,
+        onSegment: (rgba, width, height) async => SegmentationResult(
+          mask: call++ == 0 ? firstMask : secondMask,
+          width: width,
+          height: height,
+        ),
+      );
+      final container = buildContainer(segmentation);
+      final args = newStickerArgs();
+      final controller = await openEditor(container, args);
+      await settle(container, args);
+
+      await controller.rerunSegmentation();
+      final session = sessionOf(container, args);
+      expect(await _maskBytesOf(session.maskImage!), secondMask);
+      expect(session.isSegmenting, isFalse);
+      expect(session.canUndo, isTrue);
+
+      await controller.undo();
+      expect(
+        await _maskBytesOf(sessionOf(container, args).maskImage!),
+        firstMask,
+      );
+    });
+
+    test('a failure leaves the mask alone and reports once', () async {
+      final firstMask = _patternMask(_sourceSide * _sourceSide);
+      var call = 0;
+      final segmentation = _FakeSegmentationService(
+        available: true,
+        onSegment: (rgba, width, height) async {
+          if (call++ == 0) {
+            return SegmentationResult(
+              mask: firstMask,
+              width: width,
+              height: height,
+            );
+          }
+          throw const SegmentationException('model_download_failed', 'offline');
+        },
+      );
+      final container = buildContainer(segmentation);
+      final args = newStickerArgs();
+      final controller = await openEditor(container, args);
+      await settle(container, args);
+
+      await controller.rerunSegmentation();
+      final session = sessionOf(container, args);
+
+      expect(await _maskBytesOf(session.maskImage!), firstMask);
+      expect(session.isSegmenting, isFalse);
+      expect(session.canUndo, isFalse);
+      expect(controller.takeLastError(), 'offline');
+      expect(controller.takeLastError(), isNull);
+    });
+  });
+
+  group('persistWorkingState', () {
+    test('writes mask.png, names it in the project, clears isDirty', () async {
+      final baseMask = _patternMask(_sourceSide * _sourceSide);
+      final segmentation = _FakeSegmentationService(
+        available: true,
+        onSegment: (rgba, width, height) async =>
+            SegmentationResult(mask: baseMask, width: width, height: height),
+      );
+      final container = buildContainer(segmentation);
+      final args = newStickerArgs();
+      final controller = await openEditor(container, args);
+      await settle(container, args);
+
+      final project = await controller.persistWorkingState();
+
+      expect(project.maskImageName, 'mask.png');
+      expect(project.sourceImageName, 'source.png');
+      expect(await File(await editorAssetPath('mask.png')).exists(), isTrue);
+
+      final session = sessionOf(container, args);
+      expect(session.isDirty, isFalse);
+      expect(session.project.maskImageName, 'mask.png');
+    });
+
+    test('leaves the project mask-less when there is no cutout', () async {
+      final container = buildContainer(_FakeSegmentationService());
+      final args = newStickerArgs();
+      final controller = await openEditor(container, args);
+
+      final project = await controller.persistWorkingState();
+
+      expect(project.maskImageName, isNull);
+      expect(await File(await editorAssetPath('mask.png')).exists(), isFalse);
+      expect(sessionOf(container, args).isDirty, isFalse);
+    });
+  });
+
+  group('build() — re-edit', () {
+    test('restores the persisted project and mask byte-for-byte', () async {
+      final baseMask = _patternMask(_sourceSide * _sourceSide);
+      final segmentation = _FakeSegmentationService(
+        available: true,
+        onSegment: (rgba, width, height) async =>
+            SegmentationResult(mask: baseMask, width: width, height: height),
+      );
+      final dao = PackDao(db);
+      await dao.createPack(
+        StickerPack(
+          identifier: _packId,
+          name: 'Pack',
+          publisher: 'Me',
+          trayImagePath: '${tempDir.path}/tray.png',
+          isAnimated: false,
+          imageDataVersion: 1,
+          createdAt: DateTime.utc(2026, 1, 1),
+          updatedAt: DateTime.utc(2026, 1, 1),
+          stickers: const [],
+        ),
+      );
+
+      final firstContainer = buildContainer(segmentation);
+      final firstArgs = newStickerArgs();
+      final controller = await openEditor(firstContainer, firstArgs);
+      await settle(firstContainer, firstArgs);
+
+      controller.setBrushRadius(128.0);
+      await controller.commitStroke([256.0, 256.0, 256.0, 256.0]);
+      controller.setOutline(
+        const OutlineSettings(width: 12.0, colorArgb: 0xFF00FF00),
+      );
+      controller.setSubjectTransform(
+        const LayerTransform(scale: 1.5, rotationRad: 0.25, flipH: true),
+      );
+      final persisted = await controller.persistWorkingState();
+      final persistedMask = await _maskBytesOf(
+        firstContainer
+            .read(editorControllerProvider(firstArgs))
+            .requireValue
+            .maskImage!,
+      );
+
+      await dao.upsertSticker(
+        _packId,
+        Sticker(
+          id: _stickerId,
+          filePath: '${tempDir.path}/$_stickerId.webp',
+          emojis: const ['😀'],
+          sortOrder: 0,
+          projectJson: persisted.encode(),
+        ),
+      );
+
+      // A fresh container: EditorArgs equality ignores initialImageBytes, so
+      // the same container would hand back the cached session.
+      final secondContainer = buildContainer(
+        _FakeSegmentationService(
+          available: true,
+          onSegment: (_, _, _) async => fail('re-edit must not re-segment'),
+        ),
+      );
+      final secondArgs = reEditArgs();
+      await openEditor(secondContainer, secondArgs);
+      final reopened = sessionOf(secondContainer, secondArgs);
+
+      expect(reopened.project.encode(), persisted.encode());
+      expect(reopened.sourceImage.width, _sourceSide);
+      expect(reopened.sourceImage.height, _sourceSide);
+      expect(await _maskBytesOf(reopened.maskImage!), persistedMask);
+      expect(reopened.isDirty, isFalse);
+      expect(reopened.canUndo, isFalse);
+      expect(reopened.canRedo, isFalse);
+      expect(reopened.isSegmenting, isFalse);
+    });
+
+    test('fails loudly when the sticker has no project to re-edit', () async {
+      final dao = PackDao(db);
+      await dao.createPack(
+        StickerPack(
+          identifier: _packId,
+          name: 'Pack',
+          publisher: 'Me',
+          trayImagePath: '${tempDir.path}/tray.png',
+          isAnimated: false,
+          imageDataVersion: 1,
+          createdAt: DateTime.utc(2026, 1, 1),
+          updatedAt: DateTime.utc(2026, 1, 1),
+          stickers: [
+            Sticker(
+              id: _stickerId,
+              filePath: '${tempDir.path}/$_stickerId.webp',
+              emojis: const ['😀'],
+              sortOrder: 0,
+            ),
+          ],
+        ),
+      );
+      final container = buildContainer(_FakeSegmentationService());
+      final provider = editorControllerProvider(reEditArgs());
+      container.listen(provider, (_, _) {});
+
+      await expectLater(
+        container.read(provider.future),
+        throwsA(isA<StateError>()),
+      );
+    });
+
+    test('fails loudly when the sticker row is missing', () async {
+      final dao = PackDao(db);
+      await dao.createPack(
+        StickerPack(
+          identifier: _packId,
+          name: 'Pack',
+          publisher: 'Me',
+          trayImagePath: '${tempDir.path}/tray.png',
+          isAnimated: false,
+          imageDataVersion: 1,
+          createdAt: DateTime.utc(2026, 1, 1),
+          updatedAt: DateTime.utc(2026, 1, 1),
+          stickers: const [],
+        ),
+      );
+      final container = buildContainer(_FakeSegmentationService());
+      final provider = editorControllerProvider(reEditArgs());
+      container.listen(provider, (_, _) {});
+
+      await expectLater(
+        container.read(provider.future),
+        throwsA(isA<StateError>()),
+      );
+    });
+  });
+}
