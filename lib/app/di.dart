@@ -5,10 +5,15 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:path_provider/path_provider.dart';
 
+import '../common/image_pick.dart';
 import '../data/database.dart';
 import '../data/file_storage_service.dart';
 import '../data/pack_dao.dart';
+import '../domain/asset_inspector.dart';
 import '../domain/pack_validator.dart';
+import '../features/export/pack_report_service.dart';
+import '../features/export/sticker_import_service.dart';
+import '../features/export/webp_encoder.dart';
 
 final appDatabaseProvider = Provider<AppDatabase>((ref) {
   final database = AppDatabase.open();
@@ -28,6 +33,32 @@ final packValidatorProvider = Provider<PackValidator>(
   (ref) => const PackValidator(),
 );
 
+final assetInspectorProvider = Provider<AssetInspector>(
+  (ref) => const AssetInspector(),
+);
+
+final webPEncoderProvider = Provider<WebPEncoder>((ref) => WebPEncoder());
+
+final stickerImportServiceProvider = Provider<StickerImportService>(
+  (ref) => StickerImportService(
+    encoder: ref.watch(webPEncoderProvider),
+    storage: ref.watch(fileStorageServiceProvider),
+    dao: ref.watch(packDaoProvider),
+  ),
+);
+
+final packReportServiceProvider = Provider<PackReportService>(
+  (ref) => PackReportService(
+    storage: ref.watch(fileStorageServiceProvider),
+    inspector: ref.watch(assetInspectorProvider),
+    validator: ref.watch(packValidatorProvider),
+  ),
+);
+
+final imagePickServiceProvider = Provider<ImagePickService>(
+  (ref) => ImagePickService(),
+);
+
 /// Follows the system setting by default; the dev gallery exposes a toggle so
 /// both themes can be audited without leaving the app.
 class ThemeModeNotifier extends Notifier<ThemeMode> {
@@ -37,5 +68,6 @@ class ThemeModeNotifier extends Notifier<ThemeMode> {
   void set(ThemeMode mode) => state = mode;
 }
 
-final themeModeProvider =
-    NotifierProvider<ThemeModeNotifier, ThemeMode>(ThemeModeNotifier.new);
+final themeModeProvider = NotifierProvider<ThemeModeNotifier, ThemeMode>(
+  ThemeModeNotifier.new,
+);

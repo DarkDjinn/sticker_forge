@@ -1,24 +1,45 @@
+import 'dart:io';
+
+import 'package:drift/native.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:google_fonts/google_fonts.dart';
 
+import 'package:sticker_forge/app/di.dart';
 import 'package:sticker_forge/app/theme/tokens.dart';
-import 'package:sticker_forge/features/dev_gallery/gallery_screen.dart';
+import 'package:sticker_forge/data/database.dart';
+import 'package:sticker_forge/data/file_storage_service.dart';
+import 'package:sticker_forge/features/packs/pack_list_screen.dart';
 import 'package:sticker_forge/main.dart';
 
 void main() {
-  testWidgets('boots into GalleryScreen with theme applied', (
+  testWidgets('boots into the pack list with theme applied', (
     WidgetTester tester,
   ) async {
     GoogleFonts.config.allowRuntimeFetching = false;
 
-    await tester.pumpWidget(const ProviderScope(child: StickerForgeApp()));
+    final database = AppDatabase(NativeDatabase.memory());
+    addTearDown(database.close);
+    final tempDir = await Directory.systemTemp.createTemp('sticker_forge_test');
+    addTearDown(() => tempDir.delete(recursive: true));
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          appDatabaseProvider.overrideWithValue(database),
+          fileStorageServiceProvider.overrideWithValue(
+            FileStorageService(rootProvider: () async => tempDir),
+          ),
+        ],
+        child: const StickerForgeApp(),
+      ),
+    );
     await tester.pumpAndSettle();
 
-    expect(find.byType(GalleryScreen), findsOneWidget);
+    expect(find.byType(PackListScreen), findsOneWidget);
 
-    final context = tester.element(find.byType(GalleryScreen));
+    final context = tester.element(find.byType(PackListScreen));
     expect(Theme.of(context).extension<AppColors>(), isNotNull);
   });
 }
