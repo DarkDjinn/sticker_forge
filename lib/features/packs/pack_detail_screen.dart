@@ -10,6 +10,8 @@ import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
+import 'package:image_picker/image_picker.dart';
+import 'package:uuid/uuid.dart';
 
 import '../../app/di.dart';
 import '../../app/theme/tokens.dart';
@@ -88,7 +90,7 @@ class _PackDetailView extends ConsumerWidget {
               errorStickerIds: _stickerIdsWithErrors(report),
               onStickerTap: (sticker) =>
                   _openSticker(context, ref, sticker, report),
-              onAddSticker: () => _pickAndImport(context, ref),
+              onAddSticker: () => _addSticker(context, ref),
               onReorder: (orderedIds) => _reorder(ref, orderedIds),
             ),
           ),
@@ -113,6 +115,55 @@ class _PackDetailView extends ConsumerWidget {
   }
 
   // --- Add a sticker --------------------------------------------------------
+
+  /// 'Add sticker' opens a source sheet first: photos and camera both route
+  /// through the editor (cutout/refine/outline/text before saving); 'Import
+  /// as-is' keeps the direct path for users with ready-made sticker files.
+  Future<void> _addSticker(BuildContext context, WidgetRef ref) async {
+    final choice = await showModalBottomSheet<_AddStickerChoice>(
+      context: context,
+      useSafeArea: true,
+      builder: (sheetContext) => const _AddStickerSheet(),
+    );
+    if (choice == null || !context.mounted) return;
+
+    switch (choice) {
+      case _AddStickerChoice.photos:
+        await _pickAndOpenEditor(context, ref, ImageSource.gallery);
+      case _AddStickerChoice.camera:
+        await _pickAndOpenEditor(context, ref, ImageSource.camera);
+      case _AddStickerChoice.importAsIs:
+        await _pickAndImport(context, ref);
+    }
+  }
+
+  /// Picks from [source]; a cancelled pick (null bytes) closes back to the
+  /// grid with nothing else happening. Picked bytes mint a draft sticker id
+  /// and open the editor for it — see editor_screen.dart's navigation
+  /// contract doc comment.
+  Future<void> _pickAndOpenEditor(
+    BuildContext context,
+    WidgetRef ref,
+    ImageSource source,
+  ) async {
+    final bytes = await ref
+        .read(imagePickServiceProvider)
+        .pickImageBytes(source: source);
+    if (bytes == null || !context.mounted) return;
+
+    final draftId = const Uuid().v4();
+    final saved = await context.pushNamed<bool>(
+      'stickerEditor',
+      pathParameters: {'id': pack.identifier, 'stickerId': draftId},
+      extra: bytes,
+    );
+    // The drift stream already refreshes the grid on save; only the
+    // validation report (a separate provider, not stream-driven) needs a
+    // nudge so the banner reflects the newly added sticker.
+    if (saved == true && context.mounted) {
+      ref.invalidate(packValidationProvider(pack.identifier));
+    }
+  }
 
   Future<void> _pickAndImport(BuildContext context, WidgetRef ref) async {
     final bytes = await ref.read(imagePickServiceProvider).pickImageBytes();
@@ -180,7 +231,7 @@ class _PackDetailView extends ConsumerWidget {
     );
   }
 
-  // --- Remove a sticker -----------------------------------------------------
+  // --- Edit or remove a sticker ----------------------------------------------
 
   Future<void> _openSticker(
     BuildContext context,
@@ -188,7 +239,7 @@ class _PackDetailView extends ConsumerWidget {
     Sticker sticker,
     ValidationReport? report,
   ) async {
-    final removeRequested = await showModalBottomSheet<bool>(
+    final action = await showModalBottomSheet<_StickerSheetAction>(
       context: context,
       useSafeArea: true,
       builder: (sheetContext) => _StickerSheet(
@@ -196,8 +247,41 @@ class _PackDetailView extends ConsumerWidget {
         issues: report?.issuesFor(sticker.id) ?? const <ValidationIssue>[],
       ),
     );
-    if (removeRequested != true || !context.mounted) return;
+    if (!context.mounted) return;
 
+    switch (action) {
+      case _StickerSheetAction.edit:
+        await _editSticker(context, ref, sticker);
+      case _StickerSheetAction.remove:
+        await _removeSticker(context, ref, sticker);
+      case null:
+        break;
+    }
+  }
+
+  /// Re-opens the editor on an already-saved sticker: same route, no picked
+  /// bytes (extra stays null) — the controller loads the sticker's
+  /// projectJson instead. See editor_screen.dart's navigation contract doc
+  /// comment.
+  Future<void> _editSticker(
+    BuildContext context,
+    WidgetRef ref,
+    Sticker sticker,
+  ) async {
+    final saved = await context.pushNamed<bool>(
+      'stickerEditor',
+      pathParameters: {'id': pack.identifier, 'stickerId': sticker.id},
+    );
+    if (saved == true && context.mounted) {
+      ref.invalidate(packValidationProvider(pack.identifier));
+    }
+  }
+
+  Future<void> _removeSticker(
+    BuildContext context,
+    WidgetRef ref,
+    Sticker sticker,
+  ) async {
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (context) => const _RemoveConfirmDialog(),
@@ -397,6 +481,8 @@ class _IssueRow extends StatelessWidget {
   }
 }
 
+enum _StickerSheetAction { edit, remove }
+
 class _StickerSheet extends StatelessWidget {
   const _StickerSheet({required this.sticker, required this.issues});
 
@@ -408,6 +494,9 @@ class _StickerSheet extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colors = context.colors;
+    // Only a sticker saved with its editor layers (projectJson) can reopen
+    // fully editable; a direct "import as-is" sticker has nothing to load.
+    final canEdit = sticker.projectJson?.isNotEmpty ?? false;
 
     return _SheetShell(
       title: 'This sticker',
@@ -439,17 +528,105 @@ class _StickerSheet extends StatelessWidget {
         const SizedBox(height: AppSpacing.x4),
         for (final issue in issues) _IssueRow(issue: issue),
         const SizedBox(height: AppSpacing.x2),
+        if (canEdit) ...[
+          Semantics(
+            button: true,
+            label: 'Edit sticker',
+            child: TextButton.icon(
+              onPressed: () =>
+                  Navigator.of(context).pop(_StickerSheetAction.edit),
+              icon: const Icon(Icons.edit_outlined),
+              label: const Text('Edit sticker'),
+            ),
+          ),
+          const SizedBox(height: AppSpacing.x2),
+        ],
         Semantics(
           button: true,
           label: 'Remove sticker',
           child: TextButton.icon(
-            onPressed: () => Navigator.of(context).pop(true),
+            onPressed: () =>
+                Navigator.of(context).pop(_StickerSheetAction.remove),
             style: TextButton.styleFrom(foregroundColor: colors.danger),
             icon: const Icon(Icons.delete_outline),
             label: const Text('Remove sticker'),
           ),
         ),
       ],
+    );
+  }
+}
+
+enum _AddStickerChoice { photos, camera, importAsIs }
+
+/// The source sheet behind 'Add sticker': gallery/camera both open the
+/// editor on the picked photo; 'Import as-is' keeps the pre-editor direct
+/// path for ready-made sticker files.
+class _AddStickerSheet extends StatelessWidget {
+  const _AddStickerSheet();
+
+  @override
+  Widget build(BuildContext context) {
+    return _SheetShell(
+      title: 'Add a sticker',
+      children: [
+        _AddStickerOption(
+          icon: Icons.photo_library_outlined,
+          label: 'From photos',
+          onTap: () => Navigator.of(context).pop(_AddStickerChoice.photos),
+        ),
+        const SizedBox(height: AppSpacing.x2),
+        _AddStickerOption(
+          icon: Icons.photo_camera_outlined,
+          label: 'Take a photo',
+          onTap: () => Navigator.of(context).pop(_AddStickerChoice.camera),
+        ),
+        const SizedBox(height: AppSpacing.x2),
+        _AddStickerOption(
+          icon: Icons.upload_file_outlined,
+          label: 'Import as-is',
+          onTap: () => Navigator.of(context).pop(_AddStickerChoice.importAsIs),
+        ),
+      ],
+    );
+  }
+}
+
+class _AddStickerOption extends StatelessWidget {
+  const _AddStickerOption({
+    required this.icon,
+    required this.label,
+    required this.onTap,
+  });
+
+  final IconData icon;
+  final String label;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.colors;
+
+    return Semantics(
+      button: true,
+      label: label,
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(AppRadii.card),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(
+            vertical: AppSpacing.x3,
+            horizontal: AppSpacing.x1,
+          ),
+          child: Row(
+            children: [
+              Icon(icon, color: colors.accent),
+              const SizedBox(width: AppSpacing.x3),
+              Text(label, style: Theme.of(context).textTheme.bodyLarge),
+            ],
+          ),
+        ),
+      ),
     );
   }
 }

@@ -29,9 +29,11 @@ import 'package:go_router/go_router.dart';
 import 'package:google_fonts/google_fonts.dart';
 
 import 'package:sticker_forge/app/di.dart';
+import 'package:sticker_forge/app/router.dart';
 import 'package:sticker_forge/app/theme/app_theme.dart';
 import 'package:sticker_forge/domain/models.dart';
 import 'package:sticker_forge/domain/pack_validator.dart';
+import 'package:sticker_forge/features/editor/editor_screen.dart';
 import 'package:sticker_forge/features/packs/pack_detail_screen.dart';
 import 'package:sticker_forge/features/packs/pack_list_screen.dart';
 import 'package:sticker_forge/features/packs/providers.dart';
@@ -52,9 +54,14 @@ Future<void> _endTest(WidgetTester tester) async {
 /// from '/' leaves that location for the next test in this same file/isolate
 /// to inherit. Called before `_endTest` in every test that pumps
 /// `StickerForgeApp` so later tests always start from a clean '/'.
+///
+/// Goes through the `appRouter` singleton directly rather than
+/// `GoRouter.of(context)`: some routes pushed below (e.g. 'stickerEditor',
+/// a bare `SizedBox.shrink()`) have no `Scaffold` to anchor a context on,
+/// and pages pushed earlier in the same stack may no longer be reliably
+/// findable once several routes deep.
 Future<void> _resetGlobalRouterToRoot(WidgetTester tester) async {
-  final context = tester.element(find.byType(Scaffold).first);
-  GoRouter.of(context).go('/');
+  appRouter.go('/');
   await tester.pump();
   await tester.pump(const Duration(milliseconds: 400));
 }
@@ -115,6 +122,54 @@ Future<FakePackDao> _pumpDetail(
   );
   await tester.pump();
   await tester.pump(const Duration(milliseconds: 400));
+  return fakeDao;
+}
+
+/// Pumps the full `StickerForgeApp` (its global `appRouter`) and navigates
+/// to [pack]'s detail screen, for the scenarios below that need a real
+/// GoRouter to assert on the pushed 'stickerEditor' route — see
+/// `_resetGlobalRouterToRoot`'s doc comment on the shared-router caveat.
+Future<FakePackDao> _pumpDetailWithRouter(
+  WidgetTester tester, {
+  required StickerPack pack,
+  ValidationReport? report,
+  FakeImagePickService? imagePick,
+  FakeStickerImportService? importService,
+}) async {
+  final fakeDao = FakePackDao(packsStream: Stream.value([pack]));
+  addTearDown(fakeDao.database.close);
+
+  await tester.pumpWidget(
+    ProviderScope(
+      key: UniqueKey(),
+      overrides: [
+        packDaoProvider.overrideWithValue(fakeDao),
+        packListProvider.overrideWith(
+          (ref) => Stream.value(const <StickerPack>[]),
+        ),
+        packDetailProvider.overrideWith((ref, id) => Stream.value(pack)),
+        packValidationProvider.overrideWith(
+          (ref, id) => Future.value(
+            report ?? const ValidationReport(<ValidationIssue>[]),
+          ),
+        ),
+        if (imagePick != null)
+          imagePickServiceProvider.overrideWithValue(imagePick),
+        if (importService != null)
+          stickerImportServiceProvider.overrideWithValue(importService),
+      ],
+      child: const StickerForgeApp(),
+    ),
+  );
+  await tester.pump();
+  await tester.pump(const Duration(milliseconds: 400));
+
+  final listContext = tester.element(find.byType(PackListScreen));
+  GoRouter.of(listContext)
+      .pushNamed('packDetail', pathParameters: {'id': pack.identifier});
+  await tester.pump();
+  await tester.pump(const Duration(milliseconds: 400));
+
   return fakeDao;
 }
 
@@ -336,6 +391,9 @@ void main() {
         await tester.tap(find.byIcon(Icons.add));
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 400));
+        await tester.tap(find.text('Import as-is'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 400));
 
         expect(find.text(failureMessage), findsOneWidget);
         expect(find.widgetWithText(FilledButton, 'Try again'), findsOneWidget);
@@ -422,6 +480,9 @@ void main() {
 
       await tester.tap(find.byIcon(Icons.add));
       await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      await tester.tap(find.text('Import as-is'));
+      await tester.pump();
       expect(find.text('Making your sticker'), findsOneWidget);
 
       await tester.pump(const Duration(milliseconds: 400));
@@ -459,6 +520,160 @@ void main() {
     await _endTest(tester);
   });
 
+  group('add sticker via the editor', () {
+    testWidgets(
+      "'Add sticker' opens a sheet offering photos, camera, and import as-is",
+      (tester) async {
+        final pack = buildPack(identifier: 'p1', name: 'Cats', stickerCount: 0);
+        await _pumpDetail(tester, pack: pack);
+
+        await tester.tap(find.byIcon(Icons.add));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 400));
+
+        expect(find.text('Add a sticker'), findsOneWidget);
+        expect(find.text('From photos'), findsOneWidget);
+        expect(find.text('Take a photo'), findsOneWidget);
+        expect(find.text('Import as-is'), findsOneWidget);
+
+        await _endTest(tester);
+      },
+    );
+
+    testWidgets(
+      'a gallery pick with bytes opens the editor with a fresh draft id and the bytes as extra',
+      (tester) async {
+        final pack = buildPack(identifier: 'p1', name: 'Cats', stickerCount: 0);
+        final bytes = Uint8List.fromList([4, 5, 6]);
+        final imagePick = FakeImagePickService(bytesToReturn: bytes);
+
+        await _pumpDetailWithRouter(tester, pack: pack, imagePick: imagePick);
+
+        await tester.tap(find.byIcon(Icons.add));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 400));
+        await tester.tap(find.text('From photos'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 400));
+
+        expect(find.byType(EditorScreen), findsOneWidget);
+        final editor = tester.widget<EditorScreen>(find.byType(EditorScreen));
+        expect(editor.packIdentifier, 'p1');
+        expect(
+          editor.stickerId,
+          matches(
+            RegExp(
+              r'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$',
+            ),
+          ),
+        );
+        expect(editor.initialImageBytes, bytes);
+
+        await _resetGlobalRouterToRoot(tester);
+        await _endTest(tester);
+      },
+    );
+
+    testWidgets('a cancelled gallery pick stays put and pushes nothing', (
+      tester,
+    ) async {
+      final pack = buildPack(identifier: 'p1', name: 'Cats', stickerCount: 0);
+      final imagePick = FakeImagePickService();
+
+      await _pumpDetailWithRouter(tester, pack: pack, imagePick: imagePick);
+
+      await tester.tap(find.byIcon(Icons.add));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      await tester.tap(find.text('From photos'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+
+      expect(imagePick.pickCount, 1);
+      expect(find.byType(EditorScreen), findsNothing);
+      expect(find.byType(PackDetailScreen), findsOneWidget);
+
+      await _resetGlobalRouterToRoot(tester);
+      await _endTest(tester);
+    });
+
+    testWidgets('a cancelled camera pick stays put and pushes nothing', (
+      tester,
+    ) async {
+      final pack = buildPack(identifier: 'p1', name: 'Cats', stickerCount: 0);
+      final imagePick = FakeImagePickService();
+
+      await _pumpDetailWithRouter(tester, pack: pack, imagePick: imagePick);
+
+      await tester.tap(find.byIcon(Icons.add));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      await tester.tap(find.text('Take a photo'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+
+      expect(imagePick.pickCount, 1);
+      expect(find.byType(EditorScreen), findsNothing);
+      expect(find.byType(PackDetailScreen), findsOneWidget);
+
+      await _resetGlobalRouterToRoot(tester);
+      await _endTest(tester);
+    });
+  });
+
+  group('edit an existing sticker', () {
+    testWidgets(
+      'Edit only shows for a sticker with a saved editor project, and opens the editor with extra null',
+      (tester) async {
+        final withProject = buildSticker(
+          id: 'has-project',
+          sortOrder: 0,
+        ).copyWith(projectJson: '{"layers":[]}');
+        final withoutProject = buildSticker(id: 'no-project', sortOrder: 1);
+        final pack = buildPack(
+          identifier: 'p1',
+          name: 'Cats',
+          stickers: [withProject, withoutProject],
+        );
+
+        await _pumpDetailWithRouter(tester, pack: pack);
+
+        // No projectJson: the sticker sheet has no edit affordance.
+        await tester.tap(find.byKey(const ValueKey('no-project')));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 400));
+        expect(find.widgetWithText(TextButton, 'Edit sticker'), findsNothing);
+
+        // Dismiss via the scrim (top-left, well clear of the sheet itself)
+        // rather than 'Remove sticker', which would open a confirm dialog.
+        await tester.tapAt(const Offset(10, 10));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 400));
+
+        // Has projectJson: Edit is offered and pushes the same route with
+        // the sticker's own id and no picked bytes.
+        await tester.tap(find.byKey(const ValueKey('has-project')));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 400));
+
+        final editButton = find.widgetWithText(TextButton, 'Edit sticker');
+        expect(editButton, findsOneWidget);
+        await tester.tap(editButton);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 400));
+
+        expect(find.byType(EditorScreen), findsOneWidget);
+        final editor = tester.widget<EditorScreen>(find.byType(EditorScreen));
+        expect(editor.packIdentifier, 'p1');
+        expect(editor.stickerId, 'has-project');
+        expect(editor.initialImageBytes, isNull);
+
+        await _resetGlobalRouterToRoot(tester);
+        await _endTest(tester);
+      },
+    );
+  });
+
   group('add to WhatsApp', () {
     const installableReport = ValidationReport(<ValidationIssue>[]);
 
@@ -494,36 +709,32 @@ void main() {
       },
     );
 
-    testWidgets(
-      'a cancelled add with a validation message shows it verbatim',
-      (tester) async {
-        final pack = buildPack(identifier: 'p1', name: 'Cats', stickerCount: 3);
-        const failureMessage = 'Sticker pack contains less than 3 stickers';
-        final fakeWhatsApp = FakeWhatsAppService(
-          result: const AddPackResult(
-            AddPackStatus.cancelled,
-            failureMessage,
-          ),
-        );
+    testWidgets('a cancelled add with a validation message shows it verbatim', (
+      tester,
+    ) async {
+      final pack = buildPack(identifier: 'p1', name: 'Cats', stickerCount: 3);
+      const failureMessage = 'Sticker pack contains less than 3 stickers';
+      final fakeWhatsApp = FakeWhatsAppService(
+        result: const AddPackResult(AddPackStatus.cancelled, failureMessage),
+      );
 
-        await _pumpDetail(
-          tester,
-          pack: pack,
-          report: installableReport,
-          whatsapp: PackInstallState.notInstalled,
-          whatsAppService: fakeWhatsApp,
-        );
+      await _pumpDetail(
+        tester,
+        pack: pack,
+        report: installableReport,
+        whatsapp: PackInstallState.notInstalled,
+        whatsAppService: fakeWhatsApp,
+      );
 
-        await tester.tap(find.widgetWithText(FilledButton, 'Add to WhatsApp'));
-        await tester.pump();
-        await tester.pump(const Duration(milliseconds: 400));
+      await tester.tap(find.widgetWithText(FilledButton, 'Add to WhatsApp'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
 
-        expect(find.text('WhatsApp said no'), findsOneWidget);
-        expect(find.text(failureMessage), findsOneWidget);
+      expect(find.text('WhatsApp said no'), findsOneWidget);
+      expect(find.text(failureMessage), findsOneWidget);
 
-        await _endTest(tester);
-      },
-    );
+      await _endTest(tester);
+    });
 
     testWidgets(
       'a cancelled add with no message (the user backed out) shows nothing',
@@ -590,36 +801,35 @@ void main() {
       },
     );
 
-    testWidgets(
-      'a second tap while a handoff is in flight is ignored',
-      (tester) async {
-        final pack = buildPack(identifier: 'p1', name: 'Cats', stickerCount: 3);
-        final fakeWhatsApp = FakeWhatsAppService(
-          result: const AddPackResult(AddPackStatus.added),
-          addPackDelay: const Duration(milliseconds: 50),
-        );
+    testWidgets('a second tap while a handoff is in flight is ignored', (
+      tester,
+    ) async {
+      final pack = buildPack(identifier: 'p1', name: 'Cats', stickerCount: 3);
+      final fakeWhatsApp = FakeWhatsAppService(
+        result: const AddPackResult(AddPackStatus.added),
+        addPackDelay: const Duration(milliseconds: 50),
+      );
 
-        await _pumpDetail(
-          tester,
-          pack: pack,
-          report: installableReport,
-          whatsapp: PackInstallState.notInstalled,
-          whatsAppService: fakeWhatsApp,
-        );
+      await _pumpDetail(
+        tester,
+        pack: pack,
+        report: installableReport,
+        whatsapp: PackInstallState.notInstalled,
+        whatsAppService: fakeWhatsApp,
+      );
 
-        final addButton = find.widgetWithText(FilledButton, 'Add to WhatsApp');
-        await tester.tap(addButton);
-        // The progress dialog's barrier now covers this button — the second
-        // tap can't even hit it, which is corroborating evidence for the
-        // guard this test targets, not something to warn about.
-        await tester.tap(addButton, warnIfMissed: false);
-        await tester.pump();
-        await tester.pump(const Duration(milliseconds: 400));
+      final addButton = find.widgetWithText(FilledButton, 'Add to WhatsApp');
+      await tester.tap(addButton);
+      // The progress dialog's barrier now covers this button — the second
+      // tap can't even hit it, which is corroborating evidence for the
+      // guard this test targets, not something to warn about.
+      await tester.tap(addButton, warnIfMissed: false);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
 
-        expect(fakeWhatsApp.addPackCalls, hasLength(1));
+      expect(fakeWhatsApp.addPackCalls, hasLength(1));
 
-        await _endTest(tester);
-      },
-    );
+      await _endTest(tester);
+    });
   });
 }

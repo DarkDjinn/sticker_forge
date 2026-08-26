@@ -1,5 +1,6 @@
-/// FROZEN SHELL — the sticker editor screen. Filled in M5 round 3 (T8; the
-/// canvas widget itself is T7's lib/features/editor/widgets/editor_canvas.dart).
+/// The sticker editor screen: tool rail, per-tool panels, and the save flow.
+/// Filled in M5 round 3 (T8; the canvas widget itself is T7's
+/// lib/features/editor/widgets/editor_canvas.dart).
 ///
 /// Navigation contract (see router.dart):
 /// - New sticker: pack detail picks image bytes, mints a draft sticker uuid,
@@ -9,9 +10,44 @@
 ///   (the controller loads projectJson).
 library;
 
-import 'package:flutter/services.dart';
-import 'package:flutter/widgets.dart';
+import 'dart:async';
+import 'dart:typed_data';
+
+import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
+
+import '../../app/di.dart';
+import '../../app/theme/tokens.dart';
+import 'editor_export_service.dart';
+import 'editor_project.dart';
+import 'editor_state.dart';
+import 'mask_ops.dart' show BrushMode;
+import 'widgets/editor_canvas.dart';
+
+/// Fixed height for the area beneath the tool rail so switching tools never
+/// jumps the canvas.
+const double _toolPanelHeight = 232.0;
+
+/// A neutral swatch set shared by the outline and text color rows: white,
+/// black, then a few theme accents so choices stay on-brand.
+List<int> _swatchPalette(BuildContext context) {
+  final colors = context.colors;
+  return <int>[
+    0xFFFFFFFF,
+    0xFF000000,
+    colors.ink.toARGB32(),
+    colors.accent.toARGB32(),
+    colors.pop.toARGB32(),
+    colors.success.toARGB32(),
+  ];
+}
+
+/// Whether the on-device segmentation engine is usable at all, independent
+/// of any particular editor session — drives whether 'Auto cutout' shows.
+final _segmentationAvailabilityProvider = FutureProvider.autoDispose<bool>(
+  (ref) => ref.watch(segmentationServiceProvider).isAvailable,
+);
 
 class EditorScreen extends ConsumerWidget {
   const EditorScreen({
@@ -27,6 +63,995 @@ class EditorScreen extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    return const SizedBox.shrink();
+    final args = EditorArgs(
+      packIdentifier: packIdentifier,
+      stickerId: stickerId,
+      initialImageBytes: initialImageBytes,
+    );
+    final sessionAsync = ref.watch(editorControllerProvider(args));
+
+    return sessionAsync.when(
+      loading: () => const _LoadingScaffold(),
+      error: (error, stackTrace) =>
+          _ErrorScaffold(message: _sessionErrorMessage(error)),
+      data: (session) => _EditorScaffold(args: args, session: session),
+    );
+  }
+}
+
+String _sessionErrorMessage(Object error) {
+  if (error is StateError) return error.message;
+  return "This sticker couldn't be opened";
+}
+
+class _LoadingScaffold extends StatelessWidget {
+  const _LoadingScaffold();
+
+  @override
+  Widget build(BuildContext context) {
+    return const Scaffold(body: Center(child: CircularProgressIndicator()));
+  }
+}
+
+class _ErrorScaffold extends StatelessWidget {
+  const _ErrorScaffold({required this.message});
+
+  final String message;
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(
+        leading: IconButton(
+          icon: const Icon(Icons.arrow_back),
+          tooltip: 'Back',
+          onPressed: () => context.pop(),
+        ),
+      ),
+      body: Center(
+        child: Padding(
+          padding: const EdgeInsets.all(AppSpacing.x6),
+          child: Text(
+            message,
+            textAlign: TextAlign.center,
+            style: Theme.of(context).textTheme.bodyLarge,
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// The loaded editor: app bar (close/undo/redo/save), the embedded canvas,
+/// the tool rail, and the active tool's fixed-height panel.
+class _EditorScaffold extends ConsumerWidget {
+  const _EditorScaffold({required this.args, required this.session});
+
+  final EditorArgs args;
+  final EditorSession session;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final controller = ref.read(editorControllerProvider(args).notifier);
+
+    return Scaffold(
+      appBar: AppBar(
+        leading: IconButton(
+          key: const Key('editorCloseButton'),
+          icon: const Icon(Icons.close),
+          tooltip: 'Close editor',
+          onPressed: () => _handleClose(context, controller, session),
+        ),
+        title: const Text('Edit sticker'),
+        actions: [
+          IconButton(
+            key: const Key('editorUndoButton'),
+            icon: const Icon(Icons.undo),
+            tooltip: 'Undo',
+            onPressed: session.canUndo ? () => controller.undo() : null,
+          ),
+          IconButton(
+            key: const Key('editorRedoButton'),
+            icon: const Icon(Icons.redo),
+            tooltip: 'Redo',
+            onPressed: session.canRedo ? () => controller.redo() : null,
+          ),
+          Padding(
+            padding: const EdgeInsets.only(right: AppSpacing.x2),
+            child: _SaveButton(args: args),
+          ),
+        ],
+      ),
+      body: Column(
+        children: [
+          Expanded(
+            child: Stack(
+              children: [
+                EditorCanvas(args: args),
+                if (session.isSegmenting) const _SegmentingOverlay(),
+              ],
+            ),
+          ),
+          _ToolRail(tool: session.tool, onSelect: controller.selectTool),
+          SizedBox(
+            height: _toolPanelHeight,
+            child: _ToolPanel(args: args, session: session),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _handleClose(
+    BuildContext context,
+    EditorController controller,
+    EditorSession session,
+  ) async {
+    if (!session.isDirty) {
+      context.pop();
+      return;
+    }
+    final discard = await showModalBottomSheet<bool>(
+      context: context,
+      useSafeArea: true,
+      builder: (sheetContext) => const _DiscardChangesSheet(),
+    );
+    if (discard == true && context.mounted) context.pop();
+  }
+}
+
+class _SegmentingOverlay extends StatelessWidget {
+  const _SegmentingOverlay();
+
+  @override
+  Widget build(BuildContext context) {
+    return Positioned(
+      top: 0,
+      left: 0,
+      right: 0,
+      child: IgnorePointer(
+        child: Material(
+          color: context.colors.surfaceRaised.withValues(alpha: 0.85),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const LinearProgressIndicator(minHeight: 2),
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: AppSpacing.x1),
+                child: Text(
+                  'Finding the subject…',
+                  style: Theme.of(context).textTheme.labelSmall,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+// --- Tool rail --------------------------------------------------------------
+
+class _ToolRail extends StatelessWidget {
+  const _ToolRail({required this.tool, required this.onSelect});
+
+  final EditorTool tool;
+  final ValueChanged<EditorTool> onSelect;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(
+        horizontal: AppSpacing.x4,
+        vertical: AppSpacing.x3,
+      ),
+      child: SegmentedButton<EditorTool>(
+        key: const Key('editorToolRail'),
+        showSelectedIcon: false,
+        segments: const [
+          ButtonSegment(
+            value: EditorTool.cutout,
+            label: Text('Cutout'),
+            icon: Icon(Icons.content_cut),
+          ),
+          ButtonSegment(
+            value: EditorTool.transform,
+            label: Text('Transform'),
+            icon: Icon(Icons.crop_rotate),
+          ),
+          ButtonSegment(
+            value: EditorTool.outline,
+            label: Text('Outline'),
+            icon: Icon(Icons.border_all),
+          ),
+          ButtonSegment(
+            value: EditorTool.text,
+            label: Text('Text'),
+            icon: Icon(Icons.text_fields),
+          ),
+        ],
+        selected: {tool},
+        onSelectionChanged: (selection) => onSelect(selection.first),
+      ),
+    );
+  }
+}
+
+/// Dispatches to the panel for the active tool; each panel fills the fixed
+/// height its parent hands it, so switching tools never moves the canvas.
+class _ToolPanel extends StatelessWidget {
+  const _ToolPanel({required this.args, required this.session});
+
+  final EditorArgs args;
+  final EditorSession session;
+
+  @override
+  Widget build(BuildContext context) {
+    switch (session.tool) {
+      case EditorTool.cutout:
+        return _CutoutPanel(args: args, session: session);
+      case EditorTool.transform:
+        return _TransformPanel(args: args, session: session);
+      case EditorTool.outline:
+        return _OutlinePanel(args: args, session: session);
+      case EditorTool.text:
+        return _TextPanel(args: args, session: session);
+    }
+  }
+}
+
+// --- Cutout panel ------------------------------------------------------------
+
+/// Stateful only to hold the segmentation-failure banner: [EditorController
+/// .takeLastError] clears on read, so it must be captured into local state
+/// exactly once when segmentation finishes, not re-read on every rebuild.
+class _CutoutPanel extends ConsumerStatefulWidget {
+  const _CutoutPanel({required this.args, required this.session});
+
+  final EditorArgs args;
+  final EditorSession session;
+
+  @override
+  ConsumerState<_CutoutPanel> createState() => _CutoutPanelState();
+}
+
+class _CutoutPanelState extends ConsumerState<_CutoutPanel> {
+  String? _bannerError;
+  late bool _wasSegmenting;
+
+  @override
+  void initState() {
+    super.initState();
+    _wasSegmenting = widget.session.isSegmenting;
+    // Covers mounting after a segmentation run already finished while this
+    // panel was not on screen (its error is still waiting to be read).
+    _maybeCaptureError();
+  }
+
+  @override
+  void didUpdateWidget(_CutoutPanel oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final isSegmenting = widget.session.isSegmenting;
+    if (_wasSegmenting && !isSegmenting) _maybeCaptureError();
+    _wasSegmenting = isSegmenting;
+  }
+
+  void _maybeCaptureError() {
+    if (widget.session.isSegmenting) return;
+    final error = ref
+        .read(editorControllerProvider(widget.args).notifier)
+        .takeLastError();
+    if (error != null && mounted) setState(() => _bannerError = error);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final session = widget.session;
+    final controller = ref.read(editorControllerProvider(widget.args).notifier);
+    final segmentationAvailable =
+        ref.watch(_segmentationAvailabilityProvider).value ?? false;
+
+    return SingleChildScrollView(
+      padding: const EdgeInsets.all(AppSpacing.x4),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          if (_bannerError != null) ...[
+            _InlineBanner(
+              message: _bannerError!,
+              onDismiss: () => setState(() => _bannerError = null),
+            ),
+            const SizedBox(height: AppSpacing.x3),
+          ],
+          SegmentedButton<BrushMode>(
+            key: const Key('editorBrushModeSelector'),
+            showSelectedIcon: false,
+            segments: const [
+              ButtonSegment(
+                value: BrushMode.erase,
+                label: Text('Erase'),
+                icon: Icon(Icons.auto_fix_high),
+              ),
+              ButtonSegment(
+                value: BrushMode.restore,
+                label: Text('Restore'),
+                icon: Icon(Icons.restore),
+              ),
+            ],
+            selected: {session.brushMode},
+            onSelectionChanged: (selection) =>
+                controller.setBrushMode(selection.first),
+          ),
+          const SizedBox(height: AppSpacing.x3),
+          Text('Brush size', style: Theme.of(context).textTheme.labelMedium),
+          Slider(
+            key: const Key('editorBrushRadiusSlider'),
+            min: 8,
+            max: 96,
+            value: session.brushRadius.clamp(8, 96),
+            onChanged: controller.setBrushRadius,
+          ),
+          const SizedBox(height: AppSpacing.x2),
+          Row(
+            children: [
+              if (segmentationAvailable)
+                Expanded(
+                  child: OutlinedButton.icon(
+                    key: const Key('editorAutoCutoutButton'),
+                    onPressed: session.isSegmenting
+                        ? null
+                        : () => controller.rerunSegmentation(),
+                    icon: session.isSegmenting
+                        ? const SizedBox(
+                            width: AppSpacing.x4,
+                            height: AppSpacing.x4,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : const Icon(Icons.auto_fix_normal),
+                    label: const Text('Auto cutout'),
+                  ),
+                ),
+              if (segmentationAvailable) const SizedBox(width: AppSpacing.x3),
+              Expanded(
+                child: OutlinedButton.icon(
+                  key: const Key('editorClearCutoutButton'),
+                  onPressed: () => controller.clearMask(),
+                  icon: const Icon(Icons.layers_clear),
+                  label: const Text('Clear cutout'),
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _InlineBanner extends StatelessWidget {
+  const _InlineBanner({required this.message, this.onDismiss});
+
+  final String message;
+  final VoidCallback? onDismiss;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.colors;
+    return Material(
+      color: colors.surfaceRaised,
+      borderRadius: BorderRadius.circular(AppRadii.card),
+      child: Padding(
+        padding: const EdgeInsets.all(AppSpacing.x3),
+        child: Row(
+          children: [
+            Icon(Icons.info_outline, color: colors.inkMuted),
+            const SizedBox(width: AppSpacing.x3),
+            Expanded(
+              child: Text(
+                message,
+                style: Theme.of(context).textTheme.bodyMedium,
+              ),
+            ),
+            if (onDismiss != null)
+              IconButton(
+                icon: const Icon(Icons.close),
+                iconSize: AppSpacing.x4,
+                tooltip: 'Dismiss',
+                onPressed: onDismiss,
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+// --- Transform panel ---------------------------------------------------------
+
+class _TransformPanel extends ConsumerWidget {
+  const _TransformPanel({required this.args, required this.session});
+
+  final EditorArgs args;
+  final EditorSession session;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final controller = ref.read(editorControllerProvider(args).notifier);
+    final transform = session.project.subjectTransform;
+
+    return SingleChildScrollView(
+      padding: const EdgeInsets.all(AppSpacing.x4),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            'Flip and reset',
+            style: Theme.of(context).textTheme.labelMedium,
+          ),
+          const SizedBox(height: AppSpacing.x3),
+          Row(
+            children: [
+              Expanded(
+                child: OutlinedButton.icon(
+                  key: const Key('editorFlipHorizontalButton'),
+                  onPressed: () => controller.setSubjectTransform(
+                    transform.copyWith(flipH: !transform.flipH),
+                  ),
+                  icon: const Icon(Icons.swap_horiz),
+                  label: const Text('Flip horizontal'),
+                ),
+              ),
+              const SizedBox(width: AppSpacing.x3),
+              Expanded(
+                child: OutlinedButton.icon(
+                  key: const Key('editorFlipVerticalButton'),
+                  onPressed: () => controller.setSubjectTransform(
+                    transform.copyWith(flipV: !transform.flipV),
+                  ),
+                  icon: const Icon(Icons.swap_vert),
+                  label: const Text('Flip vertical'),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: AppSpacing.x3),
+          OutlinedButton.icon(
+            key: const Key('editorResetTransformButton'),
+            onPressed: () =>
+                controller.setSubjectTransform(const LayerTransform()),
+            icon: const Icon(Icons.restart_alt),
+            label: const Text('Reset'),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+// --- Outline panel ------------------------------------------------------------
+
+class _OutlinePanel extends ConsumerWidget {
+  const _OutlinePanel({required this.args, required this.session});
+
+  final EditorArgs args;
+  final EditorSession session;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final controller = ref.read(editorControllerProvider(args).notifier);
+    final outline = session.project.outline;
+
+    return SingleChildScrollView(
+      padding: const EdgeInsets.all(AppSpacing.x4),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  'Outline',
+                  style: Theme.of(context).textTheme.labelMedium,
+                ),
+              ),
+              Switch(
+                key: const Key('editorOutlineEnabledSwitch'),
+                value: outline.enabled,
+                onChanged: (value) =>
+                    controller.setOutline(outline.copyWith(enabled: value)),
+              ),
+            ],
+          ),
+          Text('Width', style: Theme.of(context).textTheme.labelMedium),
+          Slider(
+            key: const Key('editorOutlineWidthSlider'),
+            min: 2,
+            max: 24,
+            value: outline.width.clamp(2, 24),
+            onChanged: outline.enabled
+                ? (value) =>
+                      controller.setOutline(outline.copyWith(width: value))
+                : null,
+          ),
+          const SizedBox(height: AppSpacing.x2),
+          Text('Color', style: Theme.of(context).textTheme.labelMedium),
+          const SizedBox(height: AppSpacing.x2),
+          _ColorSwatchRow(
+            colorsArgb: _swatchPalette(context),
+            selected: outline.colorArgb,
+            onSelected: outline.enabled
+                ? (argb) =>
+                      controller.setOutline(outline.copyWith(colorArgb: argb))
+                : null,
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// A row of tappable color circles, each meeting [AppSizes.minTouchTarget]
+/// even though the visible swatch is smaller.
+class _ColorSwatchRow extends StatelessWidget {
+  const _ColorSwatchRow({
+    required this.colorsArgb,
+    required this.selected,
+    required this.onSelected,
+  });
+
+  final List<int> colorsArgb;
+  final int selected;
+  final ValueChanged<int>? onSelected;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.colors;
+    return Wrap(
+      children: [
+        for (final argb in colorsArgb)
+          Semantics(
+            button: true,
+            selected: argb == selected,
+            label: 'Color',
+            child: SizedBox(
+              width: AppSizes.minTouchTarget,
+              height: AppSizes.minTouchTarget,
+              child: InkWell(
+                key: Key('editorColorSwatch_${argb.toRadixString(16)}'),
+                onTap: onSelected == null ? null : () => onSelected!(argb),
+                child: Center(
+                  child: Container(
+                    width: AppSpacing.x8,
+                    height: AppSpacing.x8,
+                    decoration: BoxDecoration(
+                      color: Color(argb),
+                      shape: BoxShape.circle,
+                      border: Border.all(
+                        color: argb == selected
+                            ? colors.accent
+                            : colors.inkMuted,
+                        width: argb == selected ? 3 : 1,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+      ],
+    );
+  }
+}
+
+// --- Text panel ---------------------------------------------------------------
+
+class _TextPanel extends ConsumerWidget {
+  const _TextPanel({required this.args, required this.session});
+
+  final EditorArgs args;
+  final EditorSession session;
+
+  TextLayer? _selectedLayer() {
+    final id = session.selectedTextLayerId;
+    if (id == null) return null;
+    for (final layer in session.project.textLayers) {
+      if (layer.id == id) return layer;
+    }
+    return null;
+  }
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final controller = ref.read(editorControllerProvider(args).notifier);
+    final layer = _selectedLayer();
+
+    return SingleChildScrollView(
+      padding: const EdgeInsets.all(AppSpacing.x4),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          OutlinedButton.icon(
+            key: const Key('editorAddTextButton'),
+            onPressed: () => controller.addTextLayer(),
+            icon: const Icon(Icons.text_fields),
+            label: const Text('Add text'),
+          ),
+          const SizedBox(height: AppSpacing.x3),
+          if (layer == null)
+            Text(
+              'Select a text layer on the canvas to edit it',
+              style: Theme.of(context).textTheme.bodyMedium
+                  ?.copyWith(color: context.colors.inkMuted),
+            )
+          else
+            _TextLayerEditor(args: args, layer: layer),
+        ],
+      ),
+    );
+  }
+}
+
+class _TextLayerEditor extends ConsumerWidget {
+  const _TextLayerEditor({required this.args, required this.layer});
+
+  final EditorArgs args;
+  final TextLayer layer;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final controller = ref.read(editorControllerProvider(args).notifier);
+    final hasStroke = layer.strokeColorArgb != null && layer.strokeWidth > 0;
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          children: [
+            Expanded(child: Text(layer.text, overflow: TextOverflow.ellipsis)),
+            IconButton(
+              key: const Key('editorEditTextButton'),
+              icon: const Icon(Icons.edit_outlined),
+              tooltip: 'Edit text',
+              onPressed: () => _editText(context, controller),
+            ),
+            IconButton(
+              key: const Key('editorDeleteTextButton'),
+              icon: const Icon(Icons.delete_outline),
+              tooltip: 'Delete layer',
+              onPressed: () => controller.removeTextLayer(layer.id),
+            ),
+          ],
+        ),
+        Text('Font', style: Theme.of(context).textTheme.labelMedium),
+        Wrap(
+          spacing: AppSpacing.x2,
+          children: [
+            for (final family in EditorFonts.families)
+              ChoiceChip(
+                key: Key('editorFontChoice_$family'),
+                label: Text(family),
+                selected: layer.fontFamily == family,
+                onSelected: (_) => controller.updateTextLayer(
+                  layer.copyWith(fontFamily: family),
+                ),
+              ),
+          ],
+        ),
+        const SizedBox(height: AppSpacing.x2),
+        Text('Color', style: Theme.of(context).textTheme.labelMedium),
+        _ColorSwatchRow(
+          colorsArgb: _swatchPalette(context),
+          selected: layer.colorArgb,
+          onSelected: (argb) =>
+              controller.updateTextLayer(layer.copyWith(colorArgb: argb)),
+        ),
+        Row(
+          children: [
+            Expanded(
+              child: Text(
+                'Stroke',
+                style: Theme.of(context).textTheme.labelMedium,
+              ),
+            ),
+            Switch(
+              key: const Key('editorStrokeSwitch'),
+              value: hasStroke,
+              onChanged: (value) => controller.updateTextLayer(
+                layer.copyWith(
+                  strokeColorArgb: () => value ? 0xFF000000 : null,
+                  strokeWidth: value ? 4.0 : 0.0,
+                ),
+              ),
+            ),
+          ],
+        ),
+        if (hasStroke)
+          _ColorSwatchRow(
+            colorsArgb: _swatchPalette(context),
+            selected: layer.strokeColorArgb!,
+            onSelected: (argb) => controller.updateTextLayer(
+              layer.copyWith(strokeColorArgb: () => argb),
+            ),
+          ),
+      ],
+    );
+  }
+
+  Future<void> _editText(
+    BuildContext context,
+    EditorController controller,
+  ) async {
+    final result = await showDialog<String>(
+      context: context,
+      builder: (dialogContext) => _TextEditDialog(initialText: layer.text),
+    );
+    if (result != null) {
+      controller.updateTextLayer(layer.copyWith(text: result));
+    }
+  }
+}
+
+/// Tap-to-edit dialog for a text layer's contents; a dedicated
+/// [StatefulWidget] so its [TextEditingController] is disposed with the
+/// dialog rather than leaking on every open.
+class _TextEditDialog extends StatefulWidget {
+  const _TextEditDialog({required this.initialText});
+
+  final String initialText;
+
+  @override
+  State<_TextEditDialog> createState() => _TextEditDialogState();
+}
+
+class _TextEditDialogState extends State<_TextEditDialog> {
+  late final TextEditingController _controller;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = TextEditingController(text: widget.initialText);
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: const Text('Edit text'),
+      content: TextField(
+        key: const Key('editorTextLayerField'),
+        controller: _controller,
+        autofocus: true,
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('Cancel'),
+        ),
+        FilledButton(
+          onPressed: () => Navigator.of(context).pop(_controller.text),
+          child: const Text('Save'),
+        ),
+      ],
+    );
+  }
+}
+
+// --- Save flow ---------------------------------------------------------------
+
+class _SaveButton extends ConsumerStatefulWidget {
+  const _SaveButton({required this.args});
+
+  final EditorArgs args;
+
+  @override
+  ConsumerState<_SaveButton> createState() => _SaveButtonState();
+}
+
+class _SaveButtonState extends ConsumerState<_SaveButton> {
+  /// Guards a save already in flight against a second tap landing before it
+  /// resolves — same pattern as pack_detail_screen's `_sending`. Not
+  /// surfaced through `setState`: the modal progress dialog already tells
+  /// the user something is happening.
+  bool _saving = false;
+
+  @override
+  Widget build(BuildContext context) {
+    return TextButton(
+      key: const Key('editorSaveButton'),
+      onPressed: _handleTap,
+      child: const Text('Save'),
+    );
+  }
+
+  Future<void> _handleTap() async {
+    if (_saving) return;
+    _saving = true;
+    try {
+      await _save();
+    } finally {
+      _saving = false;
+    }
+  }
+
+  Future<void> _save() async {
+    final navigator = Navigator.of(context, rootNavigator: true);
+    unawaited(
+      showDialog<void>(
+        context: context,
+        barrierDismissible: false,
+        builder: (context) => const _SavingDialog(),
+      ),
+    );
+
+    EditorExportException? failure;
+    try {
+      final controller = ref.read(
+        editorControllerProvider(widget.args).notifier,
+      );
+      final project = await controller.persistWorkingState();
+      await ref
+          .read(editorExportServiceProvider)
+          .renderAndSave(
+            packIdentifier: widget.args.packIdentifier,
+            stickerId: widget.args.stickerId,
+            project: project,
+          );
+    } on EditorExportException catch (error) {
+      failure = error;
+    } finally {
+      if (navigator.mounted) navigator.pop();
+    }
+
+    if (!mounted) return;
+
+    if (failure != null) {
+      final retry = await _showSaveFailure(failure);
+      if (retry == true && mounted) await _save();
+      return;
+    }
+
+    if (context.mounted) context.pop(true);
+  }
+
+  Future<bool?> _showSaveFailure(EditorExportException failure) {
+    return showModalBottomSheet<bool>(
+      context: context,
+      useSafeArea: true,
+      builder: (sheetContext) => _SheetShell(
+        title: 'This sticker did not save',
+        children: [
+          Text(
+            failure.message,
+            style: Theme.of(sheetContext).textTheme.bodyMedium,
+          ),
+          const SizedBox(height: AppSpacing.x5),
+          Row(
+            children: [
+              Expanded(
+                child: TextButton(
+                  key: const Key('editorSaveFailureCloseButton'),
+                  onPressed: () => Navigator.of(sheetContext).pop(false),
+                  child: const Text('Close'),
+                ),
+              ),
+              const SizedBox(width: AppSpacing.x3),
+              Expanded(
+                child: FilledButton(
+                  key: const Key('editorSaveFailureRetryButton'),
+                  onPressed: () => Navigator.of(sheetContext).pop(true),
+                  child: const Text('Try again'),
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _SavingDialog extends StatelessWidget {
+  const _SavingDialog();
+
+  @override
+  Widget build(BuildContext context) {
+    return PopScope(
+      canPop: false,
+      child: Dialog(
+        child: Padding(
+          padding: const EdgeInsets.all(AppSpacing.x5),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const SizedBox(
+                width: AppSpacing.x6,
+                height: AppSpacing.x6,
+                child: CircularProgressIndicator(strokeWidth: 2),
+              ),
+              const SizedBox(width: AppSpacing.x4),
+              Flexible(
+                child: Text(
+                  'Saving sticker',
+                  style: Theme.of(context).textTheme.bodyMedium,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _DiscardChangesSheet extends StatelessWidget {
+  const _DiscardChangesSheet();
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.colors;
+    return _SheetShell(
+      title: 'Discard changes?',
+      children: [
+        Text(
+          "Changes you haven't saved will be lost.",
+          style: Theme.of(context).textTheme.bodyMedium,
+        ),
+        const SizedBox(height: AppSpacing.x5),
+        Row(
+          children: [
+            Expanded(
+              child: TextButton(
+                key: const Key('editorKeepEditingButton'),
+                onPressed: () => Navigator.of(context).pop(false),
+                child: const Text('Keep editing'),
+              ),
+            ),
+            const SizedBox(width: AppSpacing.x3),
+            Expanded(
+              child: TextButton(
+                key: const Key('editorDiscardButton'),
+                onPressed: () => Navigator.of(context).pop(true),
+                style: TextButton.styleFrom(foregroundColor: colors.danger),
+                child: const Text('Discard'),
+              ),
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+}
+
+/// Shared bottom-sheet frame: title, padded scrollable body, safe bottom —
+/// mirrors pack_detail_screen's `_SheetShell` convention.
+class _SheetShell extends StatelessWidget {
+  const _SheetShell({required this.title, required this.children});
+
+  final String title;
+  final List<Widget> children;
+
+  @override
+  Widget build(BuildContext context) {
+    return SafeArea(
+      top: false,
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.all(AppSpacing.x5),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(title, style: Theme.of(context).textTheme.titleMedium),
+            const SizedBox(height: AppSpacing.x4),
+            ...children,
+          ],
+        ),
+      ),
+    );
   }
 }
