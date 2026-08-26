@@ -19,8 +19,11 @@ import 'package:sticker_forge/data/database.dart';
 import 'package:sticker_forge/data/file_storage_service.dart';
 import 'package:sticker_forge/data/pack_dao.dart';
 import 'package:sticker_forge/domain/models.dart';
+import 'package:sticker_forge/features/export/pack_publisher.dart';
 import 'package:sticker_forge/features/export/sticker_import_service.dart';
 import 'package:sticker_forge/features/export/webp_encoder.dart';
+import 'package:sticker_forge/features/whatsapp/providers.dart';
+import 'package:sticker_forge/features/whatsapp/whatsapp_service.dart';
 
 typedef UpsertStickerCall = ({String packId, Sticker sticker});
 typedef DeleteStickerCall = ({String packId, String stickerId});
@@ -176,6 +179,67 @@ class FakeStickerImportService extends StickerImportService {
   }) async {
     trayCalls.add(imageBytes);
     return trayPathResult;
+  }
+}
+
+typedef AddPackCall = ({String identifier, WhatsAppTarget target});
+
+/// Never touches the platform channel; hands back a configured
+/// [AddPackResult] or throws a configured [WhatsAppException], recording
+/// every call. [addPackDelay] mirrors [FakeStickerImportService.importDelay]:
+/// a real (`tester.pump`-advanced) gap so a test can act while a handoff is
+/// still in flight, e.g. to assert a second tap is ignored.
+class FakeWhatsAppService extends WhatsAppService {
+  FakeWhatsAppService({
+    this.result,
+    this.exception,
+    this.addPackDelay = Duration.zero,
+  }) : super(
+         dao: PackDao(AppDatabase(NativeDatabase.memory())),
+         storage: FileStorageService(
+           rootProvider: () async => Directory.systemTemp,
+         ),
+       );
+
+  AddPackResult? result;
+  WhatsAppException? exception;
+  Duration addPackDelay;
+
+  final List<AddPackCall> addPackCalls = [];
+
+  @override
+  Future<AddPackResult> addPack(
+    String identifier,
+    WhatsAppTarget target,
+  ) async {
+    addPackCalls.add((identifier: identifier, target: target));
+    if (addPackDelay > Duration.zero) await Future<void>.delayed(addPackDelay);
+    final error = exception;
+    if (error != null) throw error;
+    final addResult = result;
+    if (addResult == null) {
+      throw StateError('FakeWhatsAppService.result was not set');
+    }
+    return addResult;
+  }
+}
+
+/// Never touches disk; just records how many times [publishAll] was called.
+class FakePackPublisher extends PackPublisher {
+  FakePackPublisher()
+    : super(
+        dao: PackDao(AppDatabase(NativeDatabase.memory())),
+        storage: FileStorageService(
+          rootProvider: () async => Directory.systemTemp,
+        ),
+        publishRootProvider: () async => Directory.systemTemp,
+      );
+
+  int publishAllCalls = 0;
+
+  @override
+  Future<void> publishAll() async {
+    publishAllCalls++;
   }
 }
 

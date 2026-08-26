@@ -6,6 +6,7 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -17,6 +18,7 @@ import '../../domain/models.dart';
 import '../../domain/pack_validator.dart';
 import '../export/sticker_import_service.dart';
 import '../whatsapp/providers.dart';
+import '../whatsapp/whatsapp_service.dart';
 import 'providers.dart';
 import 'widgets/sticker_grid.dart';
 
@@ -529,6 +531,8 @@ class _AddToWhatsAppRow extends ConsumerWidget {
                 if (showWhatsApp)
                   Expanded(
                     child: _TargetButton(
+                      packIdentifier: packIdentifier,
+                      target: WhatsAppTarget.whatsapp,
                       state: whatsapp!,
                       installable: installable,
                       addLabel: 'Add to WhatsApp',
@@ -540,6 +544,8 @@ class _AddToWhatsAppRow extends ConsumerWidget {
                 if (showBusiness)
                   Expanded(
                     child: _TargetButton(
+                      packIdentifier: packIdentifier,
+                      target: WhatsAppTarget.whatsappBusiness,
                       state: business!,
                       installable: installable,
                       addLabel: 'Add to WA Business',
@@ -558,26 +564,40 @@ class _AddToWhatsAppRow extends ConsumerWidget {
       state != null && state != PackInstallState.whatsappUnavailable;
 }
 
-class _TargetButton extends StatelessWidget {
+class _TargetButton extends ConsumerStatefulWidget {
   const _TargetButton({
+    required this.packIdentifier,
+    required this.target,
     required this.state,
     required this.installable,
     required this.addLabel,
     required this.installedLabel,
   });
 
+  final String packIdentifier;
+  final WhatsAppTarget target;
   final PackInstallState state;
   final bool installable;
   final String addLabel;
   final String installedLabel;
 
   @override
+  ConsumerState<_TargetButton> createState() => _TargetButtonState();
+}
+
+class _TargetButtonState extends ConsumerState<_TargetButton> {
+  /// Guards a handoff already in flight against a second tap landing before
+  /// it resolves. Deliberately not surfaced through `setState` — the modal
+  /// progress dialog already tells the user something is happening.
+  bool _sending = false;
+
+  @override
   Widget build(BuildContext context) {
     final colors = context.colors;
 
-    if (state == PackInstallState.installed) {
+    if (widget.state == PackInstallState.installed) {
       return Semantics(
-        label: '$installedLabel, already added',
+        label: '${widget.installedLabel}, already added',
         child: OutlinedButton(
           onPressed: null,
           style: OutlinedButton.styleFrom(
@@ -585,37 +605,151 @@ class _TargetButton extends StatelessWidget {
             disabledForegroundColor: colors.success,
             side: BorderSide(color: colors.success),
           ),
-          child: Text(installedLabel),
+          child: Text(widget.installedLabel),
         ),
       );
     }
 
     return Semantics(
       button: true,
-      label: addLabel,
+      label: widget.addLabel,
       child: FilledButton(
-        onPressed: installable ? () => _showComingSoon(context) : null,
+        onPressed: widget.installable ? _handleTap : null,
         style: FilledButton.styleFrom(
           disabledBackgroundColor: colors.surfaceRaised,
           disabledForegroundColor: colors.inkMuted,
         ),
-        child: Text(addLabel),
+        child: Text(widget.addLabel),
       ),
     );
   }
 
-  Future<void> _showComingSoon(BuildContext context) {
-    return showModalBottomSheet<void>(
+  Future<void> _handleTap() async {
+    if (_sending) return;
+    _sending = true;
+    try {
+      await _addToWhatsApp();
+    } finally {
+      _sending = false;
+    }
+  }
+
+  Future<void> _addToWhatsApp() async {
+    final navigator = Navigator.of(context, rootNavigator: true);
+    unawaited(
+      showDialog<void>(
+        context: context,
+        barrierDismissible: false,
+        builder: (context) => const _WhatsAppProgressDialog(),
+      ),
+    );
+
+    AddPackResult? result;
+    WhatsAppException? failure;
+    try {
+      // Android only: publish current bytes first so the ContentProvider
+      // WhatsApp queries mid-handoff serves up-to-date data.
+      if (!kIsWeb && Platform.isAndroid) {
+        await ref.read(packPublisherProvider).publishAll();
+      }
+      result = await ref
+          .read(whatsAppServiceProvider)
+          .addPack(widget.packIdentifier, widget.target);
+    } on WhatsAppException catch (error) {
+      failure = error;
+    } finally {
+      if (navigator.mounted) navigator.pop();
+    }
+
+    if (!mounted) return;
+
+    if (failure != null) {
+      final retry = await _showOutcomeSheet(
+        message: failure.message,
+        actionLabel: 'Try again',
+      );
+      if (retry == true && mounted) await _addToWhatsApp();
+      return;
+    }
+
+    // Both targets may have changed regardless of outcome: added flips this
+    // button, and even a user-initiated cancel can leave WhatsApp's
+    // whitelist in a new state.
+    _invalidateInstallStates();
+
+    final outcome = result!;
+    if (outcome.status != AddPackStatus.cancelled) return;
+    final message = outcome.message;
+    if (message != null && mounted) {
+      await _showOutcomeSheet(message: message, actionLabel: 'Close');
+    }
+  }
+
+  void _invalidateInstallStates() {
+    ref.invalidate(
+      packInstallStateProvider((
+        packId: widget.packIdentifier,
+        target: WhatsAppTarget.whatsapp,
+      )),
+    );
+    ref.invalidate(
+      packInstallStateProvider((
+        packId: widget.packIdentifier,
+        target: WhatsAppTarget.whatsappBusiness,
+      )),
+    );
+  }
+
+  Future<bool?> _showOutcomeSheet({
+    required String message,
+    required String actionLabel,
+  }) {
+    return showModalBottomSheet<bool>(
       context: context,
       useSafeArea: true,
       builder: (sheetContext) => _SheetShell(
-        title: 'Coming with the WhatsApp connection',
+        title: 'WhatsApp said no',
         children: [
-          Text(
-            'Your pack goes straight to WhatsApp once this connection lands.',
-            style: Theme.of(sheetContext).textTheme.bodyMedium,
+          Text(message, style: Theme.of(sheetContext).textTheme.bodyMedium),
+          const SizedBox(height: AppSpacing.x5),
+          FilledButton(
+            onPressed: () => Navigator.of(sheetContext).pop(true),
+            child: Text(actionLabel),
           ),
         ],
+      ),
+    );
+  }
+}
+
+class _WhatsAppProgressDialog extends StatelessWidget {
+  const _WhatsAppProgressDialog();
+
+  @override
+  Widget build(BuildContext context) {
+    return PopScope(
+      canPop: false,
+      child: Dialog(
+        child: Padding(
+          padding: const EdgeInsets.all(AppSpacing.x5),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const SizedBox(
+                width: AppSpacing.x6,
+                height: AppSpacing.x6,
+                child: CircularProgressIndicator(strokeWidth: 2),
+              ),
+              const SizedBox(width: AppSpacing.x4),
+              Flexible(
+                child: Text(
+                  'Sending to WhatsApp',
+                  style: Theme.of(context).textTheme.bodyMedium,
+                ),
+              ),
+            ],
+          ),
+        ),
       ),
     );
   }

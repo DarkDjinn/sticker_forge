@@ -37,6 +37,7 @@ import 'package:sticker_forge/features/packs/pack_list_screen.dart';
 import 'package:sticker_forge/features/packs/providers.dart';
 import 'package:sticker_forge/features/export/sticker_import_service.dart';
 import 'package:sticker_forge/features/whatsapp/providers.dart';
+import 'package:sticker_forge/features/whatsapp/whatsapp_service.dart';
 import 'package:sticker_forge/main.dart';
 
 import 'fakes.dart';
@@ -70,6 +71,8 @@ Future<FakePackDao> _pumpDetail(
   PackInstallState business = PackInstallState.whatsappUnavailable,
   FakeImagePickService? imagePick,
   FakeStickerImportService? importService,
+  FakeWhatsAppService? whatsAppService,
+  FakePackPublisher? packPublisher,
 }) async {
   final fakeDao = FakePackDao(packsStream: Stream.value([pack]));
   addTearDown(fakeDao.database.close);
@@ -99,6 +102,10 @@ Future<FakePackDao> _pumpDetail(
           imagePickServiceProvider.overrideWithValue(imagePick),
         if (importService != null)
           stickerImportServiceProvider.overrideWithValue(importService),
+        if (whatsAppService != null)
+          whatsAppServiceProvider.overrideWithValue(whatsAppService),
+        if (packPublisher != null)
+          packPublisherProvider.overrideWithValue(packPublisher),
       ],
       child: MaterialApp(
         theme: buildAppTheme(Brightness.light),
@@ -450,5 +457,169 @@ void main() {
     expect(fakeDao.deleteStickerCalls, [(packId: 'p1', stickerId: 'a')]);
 
     await _endTest(tester);
+  });
+
+  group('add to WhatsApp', () {
+    const installableReport = ValidationReport(<ValidationIssue>[]);
+
+    testWidgets(
+      'tapping add hands the pack to the target app, no error sheet on added',
+      (tester) async {
+        final pack = buildPack(identifier: 'p1', name: 'Cats', stickerCount: 3);
+        final fakeWhatsApp = FakeWhatsAppService(
+          result: const AddPackResult(AddPackStatus.added),
+        );
+
+        await _pumpDetail(
+          tester,
+          pack: pack,
+          report: installableReport,
+          whatsapp: PackInstallState.notInstalled,
+          whatsAppService: fakeWhatsApp,
+        );
+
+        await tester.tap(find.widgetWithText(FilledButton, 'Add to WhatsApp'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 400));
+
+        expect(fakeWhatsApp.addPackCalls, hasLength(1));
+        expect(fakeWhatsApp.addPackCalls.single.identifier, 'p1');
+        expect(
+          fakeWhatsApp.addPackCalls.single.target,
+          WhatsAppTarget.whatsapp,
+        );
+        expect(find.text('WhatsApp said no'), findsNothing);
+
+        await _endTest(tester);
+      },
+    );
+
+    testWidgets(
+      'a cancelled add with a validation message shows it verbatim',
+      (tester) async {
+        final pack = buildPack(identifier: 'p1', name: 'Cats', stickerCount: 3);
+        const failureMessage = 'Sticker pack contains less than 3 stickers';
+        final fakeWhatsApp = FakeWhatsAppService(
+          result: const AddPackResult(
+            AddPackStatus.cancelled,
+            failureMessage,
+          ),
+        );
+
+        await _pumpDetail(
+          tester,
+          pack: pack,
+          report: installableReport,
+          whatsapp: PackInstallState.notInstalled,
+          whatsAppService: fakeWhatsApp,
+        );
+
+        await tester.tap(find.widgetWithText(FilledButton, 'Add to WhatsApp'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 400));
+
+        expect(find.text('WhatsApp said no'), findsOneWidget);
+        expect(find.text(failureMessage), findsOneWidget);
+
+        await _endTest(tester);
+      },
+    );
+
+    testWidgets(
+      'a cancelled add with no message (the user backed out) shows nothing',
+      (tester) async {
+        final pack = buildPack(identifier: 'p1', name: 'Cats', stickerCount: 3);
+        final fakeWhatsApp = FakeWhatsAppService(
+          result: const AddPackResult(AddPackStatus.cancelled),
+        );
+
+        await _pumpDetail(
+          tester,
+          pack: pack,
+          report: installableReport,
+          whatsapp: PackInstallState.notInstalled,
+          whatsAppService: fakeWhatsApp,
+        );
+
+        await tester.tap(find.widgetWithText(FilledButton, 'Add to WhatsApp'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 400));
+
+        expect(fakeWhatsApp.addPackCalls, hasLength(1));
+        expect(find.text('WhatsApp said no'), findsNothing);
+
+        await _endTest(tester);
+      },
+    );
+
+    testWidgets(
+      'a WhatsAppException shows its message with a way to try again, which reruns the flow',
+      (tester) async {
+        final pack = buildPack(identifier: 'p1', name: 'Cats', stickerCount: 3);
+        const failureMessage = "WhatsApp isn't available on this device";
+        final fakeWhatsApp = FakeWhatsAppService(
+          exception: const WhatsAppException(
+            'activity_not_found',
+            failureMessage,
+          ),
+        );
+
+        await _pumpDetail(
+          tester,
+          pack: pack,
+          report: installableReport,
+          whatsapp: PackInstallState.notInstalled,
+          whatsAppService: fakeWhatsApp,
+        );
+
+        await tester.tap(find.widgetWithText(FilledButton, 'Add to WhatsApp'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 400));
+
+        expect(find.text('WhatsApp said no'), findsOneWidget);
+        expect(find.text(failureMessage), findsOneWidget);
+        expect(fakeWhatsApp.addPackCalls, hasLength(1));
+
+        await tester.tap(find.widgetWithText(FilledButton, 'Try again'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 400));
+
+        expect(fakeWhatsApp.addPackCalls, hasLength(2));
+
+        await _endTest(tester);
+      },
+    );
+
+    testWidgets(
+      'a second tap while a handoff is in flight is ignored',
+      (tester) async {
+        final pack = buildPack(identifier: 'p1', name: 'Cats', stickerCount: 3);
+        final fakeWhatsApp = FakeWhatsAppService(
+          result: const AddPackResult(AddPackStatus.added),
+          addPackDelay: const Duration(milliseconds: 50),
+        );
+
+        await _pumpDetail(
+          tester,
+          pack: pack,
+          report: installableReport,
+          whatsapp: PackInstallState.notInstalled,
+          whatsAppService: fakeWhatsApp,
+        );
+
+        final addButton = find.widgetWithText(FilledButton, 'Add to WhatsApp');
+        await tester.tap(addButton);
+        // The progress dialog's barrier now covers this button — the second
+        // tap can't even hit it, which is corroborating evidence for the
+        // guard this test targets, not something to warn about.
+        await tester.tap(addButton, warnIfMissed: false);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 400));
+
+        expect(fakeWhatsApp.addPackCalls, hasLength(1));
+
+        await _endTest(tester);
+      },
+    );
   });
 }
