@@ -544,6 +544,59 @@ void main() {
   );
 
   testWidgets(
+    'a transform drag still commits when a second finger arrives and leaves '
+    'mid-gesture',
+    (tester) async {
+      final harness = await pumpCanvas(tester);
+      harness.controller.selectTool(EditorTool.transform);
+      await tester.pump();
+
+      // The scale recogniser restarts on every pointer-count change, and the
+      // restart rebases the sub-gesture baseline onto the live preview. The
+      // commit decision must NOT be made against that rebased baseline, or
+      // this whole drag concludes "nothing changed" and silently reverts.
+      final first = await tester.startGesture(
+        const Offset(200, 200),
+        pointer: 11,
+      );
+      await tester.pump();
+      await first.moveTo(const Offset(300, 260));
+      await tester.pump();
+
+      final second = await tester.startGesture(
+        const Offset(400, 400),
+        pointer: 12,
+      );
+      await tester.pump();
+      // A move is what makes the recogniser emit the restarted onScaleStart
+      // (a pointer-down alone only ends the previous sub-gesture). Zero delta,
+      // so the preview must not budge.
+      await second.moveTo(const Offset(400, 400));
+      await tester.pump();
+      await second.up();
+      await tester.pump();
+      await first.up();
+      await tester.pump();
+
+      // Same drag, same delta as the single-finger case: the detour through
+      // two pointers changes nothing about what the user asked for.
+      expect(
+        harness.session.project.subjectTransform.offset,
+        const Offset(100, 60),
+      );
+      expect(harness.session.project.subjectTransform.scale, 1.0);
+      expect(harness.session.canUndo, isTrue);
+
+      await tester.runAsync(harness.controller.undo);
+      await tester.pump();
+      expect(harness.session.project.subjectTransform.offset, Offset.zero);
+      expect(harness.session.canUndo, isFalse);
+
+      await _endTest(tester);
+    },
+  );
+
+  testWidgets(
     'in the text tool a tap selects the layer under it and a miss clears the '
     'selection',
     (tester) async {
@@ -568,6 +621,65 @@ void main() {
       await tester.tapAt(const Offset(256, 470));
       await tester.pump();
       expect(harness.session.selectedTextLayerId, isNull);
+
+      await _endTest(tester);
+    },
+  );
+
+  testWidgets(
+    'a text layer drag commits once through the same pointer-count detour',
+    (tester) async {
+      final harness = await pumpCanvas(tester);
+      final id = harness.controller.addTextLayer();
+      harness.controller.selectTool(EditorTool.text);
+      harness.controller.selectTextLayer(id);
+      await tester.pump();
+
+      // Text-layer drags go through the same commit path as subject drags, so
+      // the rebased-baseline bug applied here too.
+      //
+      // The text tool is the one tool with a tap recogniser in the arena, so
+      // the scale gesture only wins once this first leg passes the tap slop —
+      // and the drag the widget sees therefore starts at (306,256), not at the
+      // touch-down point. Kept horizontal so the focal point stays inside the
+      // layer's box (half a line of 64-unit text is ~44 units tall).
+      final first = await tester.startGesture(
+        const Offset(256, 256),
+        pointer: 21,
+      );
+      await tester.pump();
+      await first.moveTo(const Offset(306, 256));
+      await tester.pump();
+      await first.moveTo(const Offset(356, 306));
+      await tester.pump();
+      final second = await tester.startGesture(
+        const Offset(120, 120),
+        pointer: 22,
+      );
+      await tester.pump();
+      await second.moveTo(const Offset(120, 120));
+      await tester.pump();
+      await second.up();
+      await tester.pump();
+      await first.up();
+      await tester.pump();
+
+      // Moved by the post-handoff leg, (356,306) - (306,256), and by nothing
+      // the two-finger detour contributed.
+      final layer = harness.session.project.textLayers.single;
+      expect(layer.id, id);
+      expect(layer.transform.offset, const Offset(306, 306));
+      expect(layer.transform.scale, 1.0);
+
+      // One entry for the drag, on top of the one that added the layer: a
+      // single undo puts the layer back where it started without removing it.
+      await tester.runAsync(harness.controller.undo);
+      await tester.pump();
+      expect(
+        harness.session.project.textLayers.single.transform.offset,
+        const Offset(256, 256),
+      );
+      expect(harness.session.canUndo, isTrue);
 
       await _endTest(tester);
     },

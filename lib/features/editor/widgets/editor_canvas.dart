@@ -248,11 +248,24 @@ class _EditorCanvasSurfaceState extends State<_EditorCanvasSurface> {
 
   /// Baselines for the current scale sub-gesture. The recogniser rebases its
   /// own scale/rotation whenever the pointer count changes, so these are
-  /// simply re-taken in [_handleScaleStart].
+  /// simply re-taken in [_handleScaleStart]. They drive the preview delta math
+  /// only — never the commit decision, which needs
+  /// [_gestureOriginTransform].
   double _startZoom = _minZoom;
   Offset _startFocal = Offset.zero;
   Offset _startFocalCanvas = Offset.zero;
   LayerTransform? _startTransform;
+
+  /// The dragged layer's transform as the SESSION had it when this gesture
+  /// truly began (first pointer down), captured once and never rebased.
+  ///
+  /// [_startTransform] cannot serve as the commit baseline: a pointer-count
+  /// change restarts the recogniser, and the restart deliberately rebases
+  /// [_startTransform] onto the live preview to keep the delta math smooth.
+  /// Comparing against a rebased baseline concludes "nothing changed" for a
+  /// drag → second finger → release sequence, which would drop the whole drag
+  /// on the floor.
+  LayerTransform? _gestureOriginTransform;
 
   /// Live previews painted over the session's own values, so the controller
   /// sees exactly one mutation (one undo entry) per gesture.
@@ -408,12 +421,14 @@ class _EditorCanvasSurfaceState extends State<_EditorCanvasSurface> {
           _startTransform =
               _pendingSubjectTransform ??
               widget.session.project.subjectTransform;
+          _gestureOriginTransform ??= widget.session.project.subjectTransform;
           _pendingSubjectTransform = _startTransform;
         case _GestureMode.textLayer:
           final layer =
               _textLayerById(_draggedTextLayerId) ?? _selectedTextLayer()!;
           _draggedTextLayerId = layer.id;
           _startTransform = _pendingTextTransform ?? layer.transform;
+          _gestureOriginTransform ??= layer.transform;
           _pendingTextTransform = _startTransform;
         case _GestureMode.viewport:
         case _GestureMode.none:
@@ -556,14 +571,16 @@ class _EditorCanvasSurfaceState extends State<_EditorCanvasSurface> {
   }
 
   void _commitDraggedTransform() {
-    final start = _startTransform;
-    if (start == null) return;
+    // Where the gesture began, not where its last sub-gesture began — see
+    // [_gestureOriginTransform].
+    final origin = _gestureOriginTransform;
+    if (origin == null) return;
     final subject = _pendingSubjectTransform;
     final text = _pendingTextTransform;
-    if (subject != null && !_sameTransform(subject, start)) {
+    if (subject != null && !_sameTransform(subject, origin)) {
       widget.controller.setSubjectTransform(subject);
     }
-    if (text != null && !_sameTransform(text, start)) {
+    if (text != null && !_sameTransform(text, origin)) {
       final layer = _textLayerById(_draggedTextLayerId);
       if (layer != null) {
         widget.controller.updateTextLayer(layer.copyWith(transform: text));
@@ -574,6 +591,7 @@ class _EditorCanvasSurfaceState extends State<_EditorCanvasSurface> {
       _pendingTextTransform = null;
       _draggedTextLayerId = null;
       _startTransform = null;
+      _gestureOriginTransform = null;
     });
   }
 
