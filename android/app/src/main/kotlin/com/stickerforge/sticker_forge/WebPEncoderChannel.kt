@@ -95,6 +95,11 @@ object WebPEncoderChannel {
     private fun encodeToWebp(rgba: ByteArray, width: Int, height: Int, quality: Int): ByteArray {
         val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
         try {
+            // The channel contract (webp_encoder.dart) sends STRAIGHT alpha.
+            // ARGB_8888 bitmaps default to premultiplied, which would make
+            // compress() mis-encode every semi-transparent pixel — mark the
+            // bitmap unpremultiplied before the copy.
+            bitmap.setPremultiplied(false)
             // ARGB_8888's in-memory byte layout is RGBA, so the buffer copies directly.
             bitmap.copyPixelsFromBuffer(ByteBuffer.wrap(rgba))
 

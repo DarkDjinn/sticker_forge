@@ -231,8 +231,10 @@ class StickerImportService {
     ui.Image? rendered;
     try {
       rendered = await picture.toImage(side, side);
+      // Straight alpha per the channel contract in webp_encoder.dart —
+      // rawRgba would hand the encoder premultiplied bytes.
       final pixels = await rendered.toByteData(
-        format: ui.ImageByteFormat.rawRgba,
+        format: ui.ImageByteFormat.rawStraightRgba,
       );
       if (pixels == null) {
         throw const StickerImportException(

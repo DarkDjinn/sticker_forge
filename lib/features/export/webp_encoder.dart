@@ -8,6 +8,10 @@
 /// Channel contract (must match WebPEncoderChannel.kt / WebPEncoderChannel.swift):
 /// - channel:  com.stickerforge/webp_encoder
 /// - method:   encodeRgbaToWebp
+/// - alpha:    STRAIGHT (unpremultiplied) — what WebP itself stores. Dart
+///   callers must read pixels back with ImageByteFormat.rawStraightRgba;
+///   the Android channel un-premultiplies nothing (it marks its bitmap
+///   non-premultiplied), and iOS WebPEncodeRGBA takes straight input as-is.
 /// - args:     {'rgba': Uint8List(w*h*4, RGBA order), 'width': int,
 ///              'height': int, 'quality': int 0-100}
 /// - returns:  Uint8List (encoded WebP bytes)
