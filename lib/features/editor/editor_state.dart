@@ -17,10 +17,10 @@ import 'package:uuid/uuid.dart';
 import '../../app/di.dart';
 import '../../data/file_storage_service.dart';
 import '../../data/pack_dao.dart';
-import '../../domain/sticker_specs.dart';
 import 'editor_project.dart';
 import 'mask_ops.dart';
 import 'segmentation_service.dart';
+import 'subject_geometry.dart';
 
 /// Editor asset file names (see [FileStorageService.saveEditorAssetBytes]).
 const String _sourceAssetName = 'source.png';
@@ -237,7 +237,10 @@ class EditorController extends AsyncNotifier<EditorSession> {
       text: _defaultTextLayerText,
       fontFamily: EditorFonts.families.first,
       transform: const LayerTransform(
-        offset: ui.Offset(_canvasCentre, _canvasCentre),
+        offset: ui.Offset(
+          SubjectGeometry.canvasCentre,
+          SubjectGeometry.canvasCentre,
+        ),
       ),
     );
     _selectedTextLayerId = id;
@@ -349,9 +352,6 @@ class EditorController extends AsyncNotifier<EditorSession> {
   Future<Uint8List> _readMaskAsset(String fileName, ui.Image source) async {
     final maskBytes = await _readEditorAsset(fileName);
     // segmentation_service.dart marks its PNG/mask conversions
-    // @visibleForTesting, but they are exactly the encoding the controller
-    // has to match — reimplementing them here would be the real risk.
-    // ignore: invalid_use_of_visible_for_testing_member
     final decoded = await decodePngToRgba(maskBytes);
     if (decoded.width != source.width || decoded.height != source.height) {
       throw StateError(
@@ -359,7 +359,6 @@ class EditorController extends AsyncNotifier<EditorSession> {
         'its source image is ${source.width}x${source.height}',
       );
     }
-    // ignore: invalid_use_of_visible_for_testing_member
     return maskFromDecodedRgba(decoded.rgba, decoded.width, decoded.height);
   }
 
@@ -523,34 +522,21 @@ class EditorController extends AsyncNotifier<EditorSession> {
   _SourceSpaceStroke? _strokeInSourceSpace(List<double> points) {
     final source = _requireSourceImage();
     final project = _requireProject();
-    final crop = project.cropRect;
-    final cropLeft = crop?.left ?? 0.0;
-    final cropTop = crop?.top ?? 0.0;
-    final cropWidth = crop?.width ?? source.width.toDouble();
-    final cropHeight = crop?.height ?? source.height.toDouble();
-    final longestSide = math.max(cropWidth, cropHeight);
-    if (longestSide <= 0) return null;
+    final geometry = SubjectGeometry.of(project, source);
+    if (!geometry.isInvertible) return null;
 
-    final baseScale = _canvasSide / longestSide;
-    final transform = project.subjectTransform;
-    final effectiveScale = baseScale * transform.scale;
-    if (!effectiveScale.isFinite || effectiveScale.abs() < 1e-9) return null;
-
-    // Undo the rotation, hence the negated angle.
-    final cosine = math.cos(-transform.rotationRad);
-    final sine = math.sin(-transform.rotationRad);
     final mapped = Float64List(points.length);
     for (var i = 0; i < points.length; i += 2) {
-      final canvasX = points[i] - _canvasCentre - transform.offset.dx;
-      final canvasY = points[i + 1] - _canvasCentre - transform.offset.dy;
-      var x = (canvasX * cosine - canvasY * sine) / transform.scale;
-      var y = (canvasX * sine + canvasY * cosine) / transform.scale;
-      if (transform.flipH) x = -x;
-      if (transform.flipV) y = -y;
-      mapped[i] = x / baseScale + cropLeft + cropWidth / 2;
-      mapped[i + 1] = y / baseScale + cropTop + cropHeight / 2;
+      final mappedPoint = geometry.canvasToSource(
+        ui.Offset(points[i], points[i + 1]),
+      );
+      mapped[i] = mappedPoint.dx;
+      mapped[i + 1] = mappedPoint.dy;
     }
-    return _SourceSpaceStroke(mapped, _brushRadius / effectiveScale.abs());
+    return _SourceSpaceStroke(
+      mapped,
+      geometry.canvasLengthToSource(_brushRadius),
+    );
   }
 
   Future<void> _regenerateMaskImage() async {
@@ -584,6 +570,7 @@ class EditorController extends AsyncNotifier<EditorSession> {
       return frame.image;
     } finally {
       codec?.dispose();
+      descriptor.dispose();
       buffer.dispose();
     }
   }
@@ -669,7 +656,6 @@ class EditorController extends AsyncNotifier<EditorSession> {
     final source = _requireSourceImage();
     final mask = _mask;
     if (mask != null) {
-      // ignore: invalid_use_of_visible_for_testing_member
       final maskPng = await encodeRgbaToPng(
         _maskToRgba(mask),
         source.width,
@@ -789,8 +775,6 @@ class _SourceSpaceStroke {
   final double radius;
 }
 
-const double _canvasSide = StickerSpecs.stickerSidePx * 1.0;
-const double _canvasCentre = _canvasSide / 2;
 
 class EditorArgs {
   const EditorArgs({

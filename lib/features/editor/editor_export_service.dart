@@ -16,7 +16,7 @@ import '../../domain/sticker_specs.dart';
 import '../export/webp_encoder.dart';
 import 'editor_project.dart';
 import 'mask_ops.dart';
-// ignore: invalid_use_of_visible_for_testing_member
+import 'subject_geometry.dart';
 import 'segmentation_service.dart' show maskFromDecodedRgba;
 
 /// Thrown on export failures; [message] is user-facing (copy rules apply).
@@ -150,43 +150,16 @@ class EditorExportService {
         subjectImage = sourceImage;
       }
 
-      final cropRect = project.cropRect;
-      final cropWidth = cropRect?.width ?? sourceImage.width.toDouble();
-      final cropHeight = cropRect?.height ?? sourceImage.height.toDouble();
-      if (cropWidth <= 0 || cropHeight <= 0) {
+      final geometry = SubjectGeometry.of(project, sourceImage);
+      if (!geometry.isValid) {
         throw const EditorExportException(
           'render_failed',
           'Rendering failed — try again',
         );
       }
-      final s0 = StickerSpecs.stickerSidePx / math.max(cropWidth, cropHeight);
-      final srcRect = cropRect != null
-          ? ui.Rect.fromLTWH(
-              cropRect.left,
-              cropRect.top,
-              cropRect.width,
-              cropRect.height,
-            )
-          : ui.Rect.fromLTWH(
-              0,
-              0,
-              sourceImage.width.toDouble(),
-              sourceImage.height.toDouble(),
-            );
-      final destWidth = cropWidth * s0;
-      final destHeight = cropHeight * s0;
-      final destRect = ui.Rect.fromLTWH(
-        (StickerSpecs.stickerSidePx - destWidth) / 2,
-        (StickerSpecs.stickerSidePx - destHeight) / 2,
-        destWidth,
-        destHeight,
-      );
-
-      final transform = project.subjectTransform;
-      final effectiveScale = s0 * transform.scale;
 
       if (project.outline.enabled && mask != null) {
-        final radius = project.outline.width / effectiveScale;
+        final radius = geometry.canvasLengthToSource(project.outline.width);
         final dilated = dilateMask(
           mask,
           sourceImage.width,
@@ -209,9 +182,9 @@ class EditorExportService {
       final canvas = ui.Canvas(recorder);
 
       if (outlineImage != null) {
-        _drawSubjectLayer(canvas, outlineImage, srcRect, destRect, transform);
+        _drawSubjectLayer(canvas, outlineImage, geometry);
       }
-      _drawSubjectLayer(canvas, subjectImage, srcRect, destRect, transform);
+      _drawSubjectLayer(canvas, subjectImage, geometry);
 
       for (final layer in project.textLayers) {
         _drawTextLayer(canvas, layer);
@@ -303,7 +276,6 @@ class EditorExportService {
         );
       }
       final maskRgba = await _toStraightRgba(maskImage);
-      // ignore: invalid_use_of_visible_for_testing_member
       return maskFromDecodedRgba(maskRgba, maskImage.width, maskImage.height);
     } finally {
       maskImage.dispose();
@@ -354,19 +326,20 @@ class EditorExportService {
     final buffer = await ui.ImmutableBuffer.fromUint8List(
       _premultiplyRgba(straightRgba),
     );
+    final descriptor = ui.ImageDescriptor.raw(
+      buffer,
+      width: width,
+      height: height,
+      pixelFormat: ui.PixelFormat.rgba8888,
+    );
     ui.Codec? codec;
     try {
-      final descriptor = ui.ImageDescriptor.raw(
-        buffer,
-        width: width,
-        height: height,
-        pixelFormat: ui.PixelFormat.rgba8888,
-      );
       codec = await descriptor.instantiateCodec();
       final frame = await codec.getNextFrame();
       return frame.image;
     } finally {
       codec?.dispose();
+      descriptor.dispose();
       buffer.dispose();
     }
   }
@@ -390,30 +363,19 @@ class EditorExportService {
   // --- Drawing ------------------------------------------------------------
 
   /// Draws [image] (the masked subject or the outline raster, both living in
-  /// source space) cropped to [srcRect], base-fit into [destRect], then
-  /// transformed about the 512-space canvas center per the frozen render
-  /// semantics: translate by offset, rotate, scale (flips as a pre-rotation
-  /// negative axis scale).
+  /// source space) through the shared frozen render chain: crop subrect,
+  /// contain-fit, subject transform about the 512-space canvas centre.
   void _drawSubjectLayer(
     ui.Canvas canvas,
     ui.Image image,
-    ui.Rect srcRect,
-    ui.Rect destRect,
-    LayerTransform transform,
+    SubjectGeometry geometry,
   ) {
-    const center = StickerSpecs.stickerSidePx / 2;
     canvas.save();
-    canvas.translate(center + transform.offset.dx, center + transform.offset.dy);
-    canvas.rotate(transform.rotationRad);
-    canvas.scale(
-      transform.scale * (transform.flipH ? -1.0 : 1.0),
-      transform.scale * (transform.flipV ? -1.0 : 1.0),
-    );
-    canvas.translate(-center, -center);
+    geometry.applyCanvasTransform(canvas);
     canvas.drawImageRect(
       image,
-      srcRect,
-      destRect,
+      geometry.sourceRect,
+      geometry.destRect,
       ui.Paint()..filterQuality = ui.FilterQuality.high,
     );
     canvas.restore();

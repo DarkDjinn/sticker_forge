@@ -196,13 +196,20 @@ SegmentationException mapSegmentationPlatformException(PlatformException e) {
 }
 
 // --- RGBA <-> PNG conversion helpers (dart:ui, so they can't live in the
-// pure-Dart mask_ops.dart). ------------------------------------------------
+// pure-Dart mask_ops.dart). Production API — the editor controller and
+// export service use them too; keep them the single encode/decode pair so
+// masks round-trip byte-exact. ----------------------------------------------
 
 /// Encodes tightly-packed straight-alpha [rgba] pixels ([width] x [height])
 /// as PNG bytes, for handing to the ML Kit file API or the iOS channel.
-@visibleForTesting
+///
+/// [ui.PixelFormat.rgba8888] is premultiplied, so the straight bytes are
+/// premultiplied before upload; the engine un-premultiplies on PNG encode,
+/// giving a PNG that faithfully stores the original straight pixels.
 Future<Uint8List> encodeRgbaToPng(Uint8List rgba, int width, int height) async {
-  final buffer = await ui.ImmutableBuffer.fromUint8List(rgba);
+  final buffer = await ui.ImmutableBuffer.fromUint8List(
+    _premultiplyRgba(rgba),
+  );
   final descriptor = ui.ImageDescriptor.raw(
     buffer,
     width: width,
@@ -226,12 +233,26 @@ Future<Uint8List> encodeRgbaToPng(Uint8List rgba, int width, int height) async {
   } finally {
     image?.dispose();
     codec?.dispose();
+    descriptor.dispose();
     buffer.dispose();
   }
 }
 
+/// Returns a new buffer with RGB premultiplied by alpha; never mutates the
+/// input. Opaque pixels are skipped.
+Uint8List _premultiplyRgba(Uint8List straightRgba) {
+  final premultiplied = Uint8List.fromList(straightRgba);
+  for (var i = 0; i < premultiplied.length; i += 4) {
+    final alpha = premultiplied[i + 3];
+    if (alpha == 255) continue;
+    premultiplied[i] = premultiplied[i] * alpha ~/ 255;
+    premultiplied[i + 1] = premultiplied[i + 1] * alpha ~/ 255;
+    premultiplied[i + 2] = premultiplied[i + 2] * alpha ~/ 255;
+  }
+  return premultiplied;
+}
+
 /// A decoded PNG's raw straight-alpha RGBA pixels plus its dimensions.
-@visibleForTesting
 class DecodedRgbaImage {
   const DecodedRgbaImage({required this.rgba, required this.width, required this.height});
   final Uint8List rgba;
@@ -240,7 +261,6 @@ class DecodedRgbaImage {
 }
 
 /// Decodes [pngBytes] back to tightly-packed straight-alpha RGBA pixels.
-@visibleForTesting
 Future<DecodedRgbaImage> decodePngToRgba(Uint8List pngBytes) async {
   ui.Codec? codec;
   ui.Image? image;
@@ -270,7 +290,6 @@ Future<DecodedRgbaImage> decodePngToRgba(Uint8List pngBytes) async {
 
 /// Scales a 0..1 confidence mask (ML Kit's convention) to the 0..255 alpha
 /// mask convention used by mask_ops.dart, clamping out-of-range inputs.
-@visibleForTesting
 Uint8List floatMaskToByteMask(List<double> confidenceMask) {
   final bytes = Uint8List(confidenceMask.length);
   for (var i = 0; i < confidenceMask.length; i++) {
@@ -283,7 +302,6 @@ Uint8List floatMaskToByteMask(List<double> confidenceMask) {
 /// Extracts a mask from decoded RGBA pixels: the alpha channel when it
 /// varies (the mask was encoded as transparency), otherwise the red channel
 /// (the mask was encoded as an opaque grayscale image).
-@visibleForTesting
 Uint8List maskFromDecodedRgba(Uint8List rgba, int width, int height) {
   final pixelCount = width * height;
   final mask = Uint8List(pixelCount);
