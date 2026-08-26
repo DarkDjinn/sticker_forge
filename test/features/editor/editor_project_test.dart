@@ -1,0 +1,227 @@
+import 'package:flutter_test/flutter_test.dart';
+import 'package:sticker_forge/features/editor/editor_project.dart';
+
+void _expectTransform(LayerTransform actual, LayerTransform expected) {
+  expect(actual.offset.dx, expected.offset.dx);
+  expect(actual.offset.dy, expected.offset.dy);
+  expect(actual.scale, expected.scale);
+  expect(actual.rotationRad, expected.rotationRad);
+  expect(actual.flipH, expected.flipH);
+  expect(actual.flipV, expected.flipV);
+}
+
+void _expectCropRect(CropRect? actual, CropRect? expected) {
+  if (expected == null) {
+    expect(actual, isNull);
+    return;
+  }
+  expect(actual, isNotNull);
+  expect(actual!.left, expected.left);
+  expect(actual.top, expected.top);
+  expect(actual.width, expected.width);
+  expect(actual.height, expected.height);
+}
+
+void _expectOutline(OutlineSettings actual, OutlineSettings expected) {
+  expect(actual.enabled, expected.enabled);
+  expect(actual.width, expected.width);
+  expect(actual.colorArgb, expected.colorArgb);
+}
+
+void _expectTextLayer(TextLayer actual, TextLayer expected) {
+  expect(actual.id, expected.id);
+  expect(actual.text, expected.text);
+  expect(actual.fontFamily, expected.fontFamily);
+  expect(actual.fontSize, expected.fontSize);
+  expect(actual.colorArgb, expected.colorArgb);
+  expect(actual.strokeColorArgb, expected.strokeColorArgb);
+  expect(actual.strokeWidth, expected.strokeWidth);
+  _expectTransform(actual.transform, expected.transform);
+}
+
+void _expectProject(EditorProject actual, EditorProject expected) {
+  expect(actual.schemaVersion, expected.schemaVersion);
+  expect(actual.sourceImageName, expected.sourceImageName);
+  expect(actual.maskImageName, expected.maskImageName);
+  _expectCropRect(actual.cropRect, expected.cropRect);
+  _expectTransform(actual.subjectTransform, expected.subjectTransform);
+  _expectOutline(actual.outline, expected.outline);
+  expect(actual.textLayers.length, expected.textLayers.length);
+  for (var i = 0; i < expected.textLayers.length; i++) {
+    _expectTextLayer(actual.textLayers[i], expected.textLayers[i]);
+  }
+}
+
+EditorProject _maximalProject() {
+  return EditorProject(
+    schemaVersion: 1,
+    sourceImageName: 'source.png',
+    maskImageName: 'mask.png',
+    cropRect: const CropRect(12.5, 20.0, 400.0, 380.0),
+    subjectTransform: const LayerTransform(
+      offset: Offset(64.0, -32.0),
+      scale: 1.25,
+      rotationRad: 0.785,
+      flipH: true,
+      flipV: false,
+    ),
+    outline: const OutlineSettings(
+      enabled: true,
+      width: 12.0,
+      colorArgb: 0xFFFF0000,
+    ),
+    textLayers: [
+      TextLayer(
+        id: 'text-1',
+        text: 'Hello',
+        fontFamily: 'Inter',
+        fontSize: 72.0,
+        colorArgb: 0xFF00FF00,
+        strokeColorArgb: 0xFF000000,
+        strokeWidth: 4.0,
+        transform: const LayerTransform(
+          offset: Offset(100.0, 200.0),
+          scale: 1.5,
+          rotationRad: -0.5,
+          flipH: false,
+          flipV: true,
+        ),
+      ),
+      const TextLayer(
+        id: 'text-2',
+        text: 'World',
+        fontFamily: 'Caveat',
+        fontSize: 48.0,
+        colorArgb: 0xFFFFFFFF,
+        strokeWidth: 0.0,
+        transform: LayerTransform(
+          offset: Offset(256.0, 256.0),
+          scale: 0.75,
+        ),
+      ),
+    ],
+  );
+}
+
+void main() {
+  group('EditorProject encode/decode', () {
+    test('maximal project round-trips field-by-field', () {
+      final original = _maximalProject();
+      final decoded = EditorProject.decode(original.encode());
+      _expectProject(decoded, original);
+    });
+
+    test('minimal project defaults round-trip with absent optional keys', () {
+      const original = EditorProject(sourceImageName: 'source.png');
+      final encoded = original.encode();
+      final decoded = EditorProject.decode(encoded);
+      _expectProject(decoded, original);
+
+      final json = original.toJson();
+      expect(json['mask_image_name'], isNull);
+      expect(json['crop_rect'], isNull);
+      expect(json.containsKey('schema_version'), isTrue);
+
+      final fromSparse = EditorProject.fromJson(<String, Object?>{
+        'source_image_name': 'source.png',
+      });
+      _expectProject(fromSparse, original);
+    });
+
+    test('decode of empty object throws FormatException naming source_image_name',
+        () {
+      expect(
+        () => EditorProject.decode('{}'),
+        throwsA(
+          isA<FormatException>().having(
+            (e) => e.message,
+            'message',
+            contains('source_image_name'),
+          ),
+        ),
+      );
+    });
+
+    test('mistyped font_size throws FormatException', () {
+      expect(
+        () => EditorProject.decode('''
+{
+  "source_image_name": "source.png",
+  "text_layers": [
+    {
+      "id": "t1",
+      "text": "x",
+      "font_family": "Inter",
+      "font_size": "big"
+    }
+  ]
+}
+'''),
+        throwsA(
+          isA<FormatException>().having(
+            (e) => e.message,
+            'message',
+            contains('font_size'),
+          ),
+        ),
+      );
+    });
+
+    test('unknown keys are ignored on read', () {
+      const expected = EditorProject(sourceImageName: 'source.png');
+      final decoded = EditorProject.decode('''
+{
+  "source_image_name": "source.png",
+  "future_field": 42,
+  "another_unknown": {"nested": true}
+}
+''');
+      _expectProject(decoded, expected);
+    });
+
+    test('schema_version is preserved', () {
+      const original = EditorProject(
+        schemaVersion: 99,
+        sourceImageName: 'source.png',
+      );
+      final decoded = EditorProject.decode(original.encode());
+      expect(decoded.schemaVersion, 99);
+    });
+
+    test('nullable optional fields round-trip as explicit null', () {
+      const original = EditorProject(
+        sourceImageName: 'source.png',
+        maskImageName: null,
+        cropRect: null,
+        textLayers: [
+          TextLayer(
+            id: 't1',
+            text: 'plain',
+            fontFamily: 'Inter',
+            strokeColorArgb: null,
+          ),
+        ],
+      );
+      final json = original.toJson();
+      expect(json['mask_image_name'], isNull);
+      expect(json['crop_rect'], isNull);
+      expect(
+        (json['text_layers'] as List).first as Map<String, Object?>,
+        containsPair('stroke_color_argb', isNull),
+      );
+
+      final decoded = EditorProject.decode(original.encode());
+      _expectProject(decoded, original);
+    });
+
+    test('accepts null optional keys on read same as absent', () {
+      final fromNulls = EditorProject.fromJson(<String, Object?>{
+        'source_image_name': 'source.png',
+        'mask_image_name': null,
+        'crop_rect': null,
+      });
+      const expected = EditorProject(sourceImageName: 'source.png');
+      _expectProject(fromNulls, expected);
+    });
+  });
+}

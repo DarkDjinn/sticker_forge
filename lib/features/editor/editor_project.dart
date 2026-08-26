@@ -14,6 +14,7 @@
 ///   forward migrations. Unknown keys are ignored on read.
 library;
 
+import 'dart:convert';
 import 'dart:ui' show Offset;
 
 /// Position/scale/rotation/mirroring of a layer in 512-space.
@@ -48,10 +49,27 @@ class LayerTransform {
     );
   }
 
-  Map<String, Object?> toJson() => throw UnimplementedError('T2');
+  Map<String, Object?> toJson() => {
+        'dx': offset.dx,
+        'dy': offset.dy,
+        'scale': scale,
+        'rotation_rad': rotationRad,
+        'flip_h': flipH,
+        'flip_v': flipV,
+      };
 
-  factory LayerTransform.fromJson(Map<String, Object?> json) =>
-      throw UnimplementedError('T2');
+  factory LayerTransform.fromJson(Map<String, Object?> json) {
+    return LayerTransform(
+      offset: Offset(
+        _readDouble(json, 'dx', defaultValue: 0.0),
+        _readDouble(json, 'dy', defaultValue: 0.0),
+      ),
+      scale: _readDouble(json, 'scale', defaultValue: 1.0),
+      rotationRad: _readDouble(json, 'rotation_rad', defaultValue: 0.0),
+      flipH: _readBool(json, 'flip_h', defaultValue: false),
+      flipV: _readBool(json, 'flip_v', defaultValue: false),
+    );
+  }
 }
 
 /// Crop rect in SOURCE image pixel space; null = uncropped.
@@ -63,10 +81,21 @@ class CropRect {
   final double width;
   final double height;
 
-  Map<String, Object?> toJson() => throw UnimplementedError('T2');
+  Map<String, Object?> toJson() => {
+        'left': left,
+        'top': top,
+        'width': width,
+        'height': height,
+      };
 
-  factory CropRect.fromJson(Map<String, Object?> json) =>
-      throw UnimplementedError('T2');
+  factory CropRect.fromJson(Map<String, Object?> json) {
+    return CropRect(
+      _requireDouble(json, 'left'),
+      _requireDouble(json, 'top'),
+      _requireDouble(json, 'width'),
+      _requireDouble(json, 'height'),
+    );
+  }
 }
 
 /// Sticker outline: the mask silhouette dilated by [width] px (512-space)
@@ -91,10 +120,19 @@ class OutlineSettings {
     );
   }
 
-  Map<String, Object?> toJson() => throw UnimplementedError('T2');
+  Map<String, Object?> toJson() => {
+        'enabled': enabled,
+        'width': width,
+        'color_argb': colorArgb,
+      };
 
-  factory OutlineSettings.fromJson(Map<String, Object?> json) =>
-      throw UnimplementedError('T2');
+  factory OutlineSettings.fromJson(Map<String, Object?> json) {
+    return OutlineSettings(
+      enabled: _readBool(json, 'enabled', defaultValue: true),
+      width: _readDouble(json, 'width', defaultValue: 8.0),
+      colorArgb: _readInt(json, 'color_argb', defaultValue: 0xFFFFFFFF),
+    );
+  }
 }
 
 /// One text layer. [fontFamily] must be one of [EditorFonts.families].
@@ -143,10 +181,38 @@ class TextLayer {
     );
   }
 
-  Map<String, Object?> toJson() => throw UnimplementedError('T2');
+  Map<String, Object?> toJson() => {
+        'id': id,
+        'text': text,
+        'font_family': fontFamily,
+        'font_size': fontSize,
+        'color_argb': colorArgb,
+        'stroke_color_argb': strokeColorArgb,
+        'stroke_width': strokeWidth,
+        'transform': transform.toJson(),
+      };
 
-  factory TextLayer.fromJson(Map<String, Object?> json) =>
-      throw UnimplementedError('T2');
+  factory TextLayer.fromJson(Map<String, Object?> json) {
+    LayerTransform transform = const LayerTransform();
+    if (json.containsKey('transform') && json['transform'] != null) {
+      final raw = json['transform'];
+      if (raw is! Map) {
+        throw FormatException('invalid value for key: transform');
+      }
+      transform = LayerTransform.fromJson(Map<String, Object?>.from(raw));
+    }
+
+    return TextLayer(
+      id: _requireString(json, 'id'),
+      text: _requireString(json, 'text'),
+      fontFamily: _requireString(json, 'font_family'),
+      fontSize: _readDouble(json, 'font_size', defaultValue: 64.0),
+      colorArgb: _readInt(json, 'color_argb', defaultValue: 0xFFFFFFFF),
+      strokeColorArgb: _readNullableInt(json, 'stroke_color_argb'),
+      strokeWidth: _readDouble(json, 'stroke_width', defaultValue: 0.0),
+      transform: transform,
+    );
+  }
 }
 
 /// The whole editable document.
@@ -195,16 +261,146 @@ class EditorProject {
 
   /// Round-trips through [encode]/[decode]. Throws [FormatException] with a
   /// clear message on malformed input; unknown keys are ignored.
-  Map<String, Object?> toJson() => throw UnimplementedError('T2');
+  Map<String, Object?> toJson() => {
+        'schema_version': schemaVersion,
+        'source_image_name': sourceImageName,
+        'mask_image_name': maskImageName,
+        'crop_rect': cropRect?.toJson(),
+        'subject_transform': subjectTransform.toJson(),
+        'outline': outline.toJson(),
+        'text_layers': textLayers.map((layer) => layer.toJson()).toList(),
+      };
 
-  factory EditorProject.fromJson(Map<String, Object?> json) =>
-      throw UnimplementedError('T2');
+  factory EditorProject.fromJson(Map<String, Object?> json) {
+    CropRect? cropRect;
+    if (json.containsKey('crop_rect') && json['crop_rect'] != null) {
+      final raw = json['crop_rect'];
+      if (raw is! Map) {
+        throw FormatException('invalid value for key: crop_rect');
+      }
+      cropRect = CropRect.fromJson(Map<String, Object?>.from(raw));
+    }
+
+    LayerTransform subjectTransform = const LayerTransform();
+    if (json.containsKey('subject_transform') &&
+        json['subject_transform'] != null) {
+      final raw = json['subject_transform'];
+      if (raw is! Map) {
+        throw FormatException('invalid value for key: subject_transform');
+      }
+      subjectTransform =
+          LayerTransform.fromJson(Map<String, Object?>.from(raw));
+    }
+
+    OutlineSettings outline = const OutlineSettings();
+    if (json.containsKey('outline') && json['outline'] != null) {
+      final raw = json['outline'];
+      if (raw is! Map) {
+        throw FormatException('invalid value for key: outline');
+      }
+      outline = OutlineSettings.fromJson(Map<String, Object?>.from(raw));
+    }
+
+    final List<TextLayer> textLayers = [];
+    if (json.containsKey('text_layers') && json['text_layers'] != null) {
+      final raw = json['text_layers'];
+      if (raw is! List) {
+        throw FormatException('invalid value for key: text_layers');
+      }
+      for (final entry in raw) {
+        if (entry is! Map) {
+          throw FormatException('invalid value for key: text_layers');
+        }
+        textLayers.add(TextLayer.fromJson(Map<String, Object?>.from(entry)));
+      }
+    }
+
+    return EditorProject(
+      schemaVersion: _readInt(json, 'schema_version', defaultValue: 1),
+      sourceImageName: _requireString(json, 'source_image_name'),
+      maskImageName: _readNullableString(json, 'mask_image_name'),
+      cropRect: cropRect,
+      subjectTransform: subjectTransform,
+      outline: outline,
+      textLayers: textLayers,
+    );
+  }
 
   /// JSON string for Sticker.projectJson.
-  String encode() => throw UnimplementedError('T2');
+  String encode() => jsonEncode(toJson());
 
-  static EditorProject decode(String projectJson) =>
-      throw UnimplementedError('T2');
+  static EditorProject decode(String projectJson) {
+    final decoded = jsonDecode(projectJson);
+    if (decoded is! Map) {
+      throw FormatException('expected JSON object');
+    }
+    return EditorProject.fromJson(Map<String, Object?>.from(decoded));
+  }
+}
+
+double _readDouble(
+  Map<String, Object?> json,
+  String key, {
+  required double defaultValue,
+}) {
+  final value = json[key];
+  if (value == null) return defaultValue;
+  if (value is num) return value.toDouble();
+  throw FormatException('invalid value for key: $key');
+}
+
+double _requireDouble(Map<String, Object?> json, String key) {
+  final value = json[key];
+  if (value == null) {
+    throw FormatException('missing required key: $key');
+  }
+  if (value is num) return value.toDouble();
+  throw FormatException('invalid value for key: $key');
+}
+
+int _readInt(
+  Map<String, Object?> json,
+  String key, {
+  required int defaultValue,
+}) {
+  final value = json[key];
+  if (value == null) return defaultValue;
+  if (value is num) return value.toInt();
+  throw FormatException('invalid value for key: $key');
+}
+
+bool _readBool(
+  Map<String, Object?> json,
+  String key, {
+  required bool defaultValue,
+}) {
+  final value = json[key];
+  if (value == null) return defaultValue;
+  if (value is bool) return value;
+  throw FormatException('invalid value for key: $key');
+}
+
+String _requireString(Map<String, Object?> json, String key) {
+  final value = json[key];
+  if (value == null) {
+    throw FormatException('missing required key: $key');
+  }
+  if (value is String) return value;
+  throw FormatException('invalid value for key: $key');
+}
+
+int? _readNullableInt(Map<String, Object?> json, String key) {
+  if (!json.containsKey(key) || json[key] == null) return null;
+  final value = json[key];
+  if (value is num) return value.toInt();
+  throw FormatException('invalid value for key: $key');
+}
+
+String? _readNullableString(Map<String, Object?> json, String key) {
+  if (!json.containsKey(key) || json[key] == null) return null;
+  final value = json[key];
+  if (value is String) return value;
+  throw FormatException('invalid value for key: $key');
 }
 
 /// The five bundled OFL font families (loaded via google_fonts).
