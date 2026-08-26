@@ -19,6 +19,7 @@
 		A1B2C3D52F1A4B5C6D7E8F91 /* WhatsAppBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D42F1A4B5C6D7E8F90 /* WhatsAppBridge.swift */; };
 		A1B2C3D72F1A4B5C6D7E8F93 /* StickerPasteboard.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D62F1A4B5C6D7E8F92 /* StickerPasteboard.swift */; };
 		A1B2C3D92F1A4B5C6D7E8F95 /* WebPEncoderChannel.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D82F1A4B5C6D7E8F94 /* WebPEncoderChannel.swift */; };
+		9377C87BB8105AE18AFEFA2A /* SegmentationChannel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 23FAC5E1421BE9C88FD91D84 /* SegmentationChannel.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -65,6 +66,7 @@
 		A1B2C3D42F1A4B5C6D7E8F90 /* WhatsAppBridge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WhatsAppBridge.swift; sourceTree = "<group>"; };
 		A1B2C3D62F1A4B5C6D7E8F92 /* StickerPasteboard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StickerPasteboard.swift; sourceTree = "<group>"; };
 		A1B2C3D82F1A4B5C6D7E8F94 /* WebPEncoderChannel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WebPEncoderChannel.swift; sourceTree = "<group>"; };
+		23FAC5E1421BE9C88FD91D84 /* SegmentationChannel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SegmentationChannel.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -132,6 +134,7 @@
 				A1B2C3D42F1A4B5C6D7E8F90 /* WhatsAppBridge.swift */,
 				A1B2C3D62F1A4B5C6D7E8F92 /* StickerPasteboard.swift */,
 				A1B2C3D82F1A4B5C6D7E8F94 /* WebPEncoderChannel.swift */,
+				23FAC5E1421BE9C88FD91D84 /* SegmentationChannel.swift */,
 				74858FAD1ED2DC5600515810 /* Runner-Bridging-Header.h */,
 			);
 			path = Runner;
@@ -296,6 +299,7 @@
 				A1B2C3D52F1A4B5C6D7E8F91 /* WhatsAppBridge.swift in Sources */,
 				A1B2C3D72F1A4B5C6D7E8F93 /* StickerPasteboard.swift in Sources */,
 				A1B2C3D92F1A4B5C6D7E8F95 /* WebPEncoderChannel.swift in Sources */,
+				9377C87BB8105AE18AFEFA2A /* SegmentationChannel.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
