@@ -66,6 +66,27 @@ class FileStorageService {
     return file.path;
   }
 
+  /// Absolute path of an editor asset (whether or not it exists yet); same
+  /// layout as [saveEditorAssetBytes]. Resolves the root, no other I/O.
+  Future<String> editorAssetPath(
+    String packIdentifier,
+    String stickerId,
+    String fileName,
+  ) async {
+    _requireSafePathSegment(packIdentifier, 'packIdentifier');
+    _requireSafePathSegment(stickerId, 'stickerId');
+    _requireSafePathSegment(fileName, 'fileName');
+    final root = await _rootProvider();
+    return p.join(
+      root.path,
+      'packs',
+      packIdentifier,
+      'editor',
+      stickerId,
+      fileName,
+    );
+  }
+
   /// Removes all editor working assets for one sticker (call on sticker
   /// delete; harmless when none exist).
   Future<void> deleteEditorAssets(
