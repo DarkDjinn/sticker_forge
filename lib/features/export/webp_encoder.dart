@@ -17,6 +17,7 @@ library;
 import 'package:flutter/services.dart';
 
 import '../../domain/asset_inspector.dart';
+import '../../domain/pack_validator.dart' show StickerAssetInfo, ImageFormat;
 
 /// Raised when encoding cannot produce a spec-compliant file.
 class WebpEncodeException implements Exception {
@@ -75,7 +76,144 @@ class WebPEncoder {
     required int maxBytes,
     bool requireAlpha = true,
     List<int> qualityLadder = defaultQualityLadder,
+  }) async {
+    _validateInput(rgba, width: width, height: height, qualityLadder: qualityLadder);
+
+    for (final quality in qualityLadder) {
+      final bytes = await _encodeAtQuality(
+        rgba,
+        width: width,
+        height: height,
+        quality: quality,
+      );
+      if (bytes.length <= maxBytes) {
+        _verify(
+          bytes,
+          width: width,
+          height: height,
+          maxBytes: maxBytes,
+          requireAlpha: requireAlpha,
+        );
+        return EncodedWebp(bytes: bytes, quality: quality);
+      }
+    }
+
+    throw const WebpEncodeException(
+      'too_large',
+      'Over 100 KB even at lowest quality — simplify the image or reduce '
+          'detail',
+    );
+  }
+
+  void _validateInput(
+    Uint8List rgba, {
+    required int width,
+    required int height,
+    required List<int> qualityLadder,
   }) {
-    throw UnimplementedError('T1');
+    if (width <= 0 || height <= 0) {
+      throw const WebpEncodeException(
+        'bad_input',
+        'Image has invalid dimensions — width and height must be positive',
+      );
+    }
+    if (rgba.length != width * height * 4) {
+      throw const WebpEncodeException(
+        'bad_input',
+        'Pixel data does not match the given dimensions — expected '
+            'width * height * 4 bytes',
+      );
+    }
+    if (qualityLadder.isEmpty) {
+      throw const WebpEncodeException(
+        'bad_input',
+        'No quality levels to try — provide at least one quality',
+      );
+    }
+  }
+
+  Future<Uint8List> _encodeAtQuality(
+    Uint8List rgba, {
+    required int width,
+    required int height,
+    required int quality,
+  }) async {
+    Object? result;
+    try {
+      result = await _channel.invokeMethod<Object?>(encodeMethod, {
+        'rgba': rgba,
+        'width': width,
+        'height': height,
+        'quality': quality,
+      });
+    } on PlatformException catch (e) {
+      throw WebpEncodeException(
+        'encode_failed',
+        e.message ?? 'The encoder failed — try again or use a different image',
+      );
+    }
+
+    if (result == null) {
+      throw const WebpEncodeException(
+        'encode_failed',
+        'The encoder returned no data — try again or use a different image',
+      );
+    }
+
+    return result is Uint8List ? result : Uint8List.fromList(result as List<int>);
+  }
+
+  void _verify(
+    Uint8List bytes, {
+    required int width,
+    required int height,
+    required int maxBytes,
+    required bool requireAlpha,
+  }) {
+    final StickerAssetInfo info;
+    try {
+      info = _inspector.inspect(bytes);
+    } on UnsupportedImageFormatException {
+      throw const WebpEncodeException(
+        'verify_failed',
+        'The encoded file is not a valid WebP — try again or use a '
+            'different image',
+      );
+    }
+
+    if (info.format != ImageFormat.webp) {
+      throw const WebpEncodeException(
+        'verify_failed',
+        'The encoded file is not a valid WebP — try again or use a '
+            'different image',
+      );
+    }
+    if (info.width != width || info.height != height) {
+      throw WebpEncodeException(
+        'verify_failed',
+        'The encoded file is ${info.width}x${info.height} but should be '
+            '${width}x$height — try again',
+      );
+    }
+    if (info.sizeInBytes > maxBytes) {
+      throw const WebpEncodeException(
+        'verify_failed',
+        'The encoded file is larger than the size limit — simplify the '
+            'image or reduce detail',
+      );
+    }
+    if (info.isAnimated) {
+      throw const WebpEncodeException(
+        'verify_failed',
+        'The encoded file is animated but a static image was expected',
+      );
+    }
+    if (requireAlpha && !info.hasAlpha) {
+      throw const WebpEncodeException(
+        'verify_failed',
+        'The encoded file lost its transparency — try again or use a '
+            'different image',
+      );
+    }
   }
 }

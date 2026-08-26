@@ -12,5 +12,9 @@ import UIKit
 
   func didInitializeImplicitFlutterEngine(_ engineBridge: FlutterImplicitEngineBridge) {
     GeneratedPluginRegistrant.register(with: engineBridge.pluginRegistry)
+    // `applicationRegistrar.messenger()` is the app-level `FlutterBinaryMessenger`
+    // (FlutterEngine.h: `FlutterImplicitEngineBridge.applicationRegistrar`,
+    // FlutterPlugin.h: `FlutterBaseRegistrar.messenger()`).
+    WebPEncoderChannel.register(with: engineBridge.applicationRegistrar.messenger())
   }
 }
