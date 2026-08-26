@@ -14,8 +14,6 @@
 /// - errors:   PlatformException code 'bad_args' | 'encode_failed'
 library;
 
-import 'dart:typed_data';
-
 import 'package:flutter/services.dart';
 
 import '../../domain/asset_inspector.dart';
