@@ -2,8 +2,23 @@
 /// per-app add-to-WhatsApp buttons.
 library;
 
+import 'dart:async';
+import 'dart:io';
+import 'dart:typed_data';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
+
+import '../../app/di.dart';
+import '../../app/theme/tokens.dart';
+import '../../common/widgets/checkerboard.dart';
+import '../../domain/models.dart';
+import '../../domain/pack_validator.dart';
+import '../export/sticker_import_service.dart';
+import '../whatsapp/providers.dart';
+import 'providers.dart';
+import 'widgets/sticker_grid.dart';
 
 class PackDetailScreen extends ConsumerWidget {
   const PackDetailScreen({super.key, required this.packIdentifier});
@@ -12,7 +27,698 @@ class PackDetailScreen extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    // T3 fills this in.
-    return const Scaffold(body: SizedBox.shrink());
+    final packState = ref.watch(packDetailProvider(packIdentifier));
+
+    return packState.when(
+      loading: () => const _QuietScaffold(child: CircularProgressIndicator()),
+      error: (error, stackTrace) =>
+          const _GoneView(headline: 'This pack did not load'),
+      data: (pack) => pack == null
+          ? const _GoneView(headline: 'This pack is gone')
+          : _PackDetailView(pack: pack),
+    );
+  }
+}
+
+class _PackDetailView extends ConsumerWidget {
+  const _PackDetailView({required this.pack});
+
+  final StickerPack pack;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    // Validation reads files, so it lands a beat after the pack itself; until
+    // then there is nothing to warn about and nothing to install.
+    final report = ref.watch(packValidationProvider(pack.identifier)).value;
+
+    return Scaffold(
+      appBar: AppBar(
+        title: Text(pack.name),
+        actions: [
+          IconButton(
+            icon: const Icon(Icons.edit_outlined),
+            tooltip: 'Edit pack details',
+            onPressed: () => context.pushNamed(
+              'packEdit',
+              pathParameters: {'id': pack.identifier},
+            ),
+          ),
+        ],
+      ),
+      body: Column(
+        children: [
+          if (report != null && report.issues.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(
+                AppSpacing.x4,
+                AppSpacing.x2,
+                AppSpacing.x4,
+                0,
+              ),
+              child: _ValidationBanner(
+                report: report,
+                onTap: () => _showIssues(context, report),
+              ),
+            ),
+          Expanded(
+            child: StickerGrid(
+              stickers: pack.stickers,
+              errorStickerIds: _stickerIdsWithErrors(report),
+              onStickerTap: (sticker) =>
+                  _openSticker(context, ref, sticker, report),
+              onAddSticker: () => _pickAndImport(context, ref),
+              onReorder: (orderedIds) => _reorder(ref, orderedIds),
+            ),
+          ),
+          _AddToWhatsAppRow(packIdentifier: pack.identifier, report: report),
+        ],
+      ),
+    );
+  }
+
+  Set<String> _stickerIdsWithErrors(ValidationReport? report) {
+    if (report == null) return const <String>{};
+    return {
+      for (final issue in report.errors)
+        if (issue.stickerId != null) issue.stickerId!,
+    };
+  }
+
+  Future<void> _reorder(WidgetRef ref, List<String> orderedIds) {
+    return ref
+        .read(packDaoProvider)
+        .reorderStickers(pack.identifier, orderedIds);
+  }
+
+  // --- Add a sticker --------------------------------------------------------
+
+  Future<void> _pickAndImport(BuildContext context, WidgetRef ref) async {
+    final bytes = await ref.read(imagePickServiceProvider).pickImageBytes();
+    if (bytes == null || !context.mounted) return;
+    await _import(context, ref, bytes);
+  }
+
+  Future<void> _import(
+    BuildContext context,
+    WidgetRef ref,
+    Uint8List bytes,
+  ) async {
+    final navigator = Navigator.of(context, rootNavigator: true);
+    unawaited(
+      showDialog<void>(
+        context: context,
+        barrierDismissible: false,
+        builder: (context) => const _ImportProgressDialog(),
+      ),
+    );
+
+    StickerImportException? failure;
+    try {
+      await ref
+          .read(stickerImportServiceProvider)
+          .importImageAsSticker(
+            packIdentifier: pack.identifier,
+            imageBytes: bytes,
+          );
+    } on StickerImportException catch (error) {
+      failure = error;
+    } finally {
+      if (navigator.mounted) navigator.pop();
+    }
+
+    // Success needs no toast: the new cell scaling into the grid is the
+    // feedback.
+    if (failure == null || !context.mounted) return;
+    final retry = await _showImportFailure(context, failure);
+    if (retry != true || !context.mounted) return;
+    await _pickAndImport(context, ref);
+  }
+
+  Future<bool?> _showImportFailure(
+    BuildContext context,
+    StickerImportException failure,
+  ) {
+    return showModalBottomSheet<bool>(
+      context: context,
+      useSafeArea: true,
+      builder: (sheetContext) => _SheetShell(
+        title: 'This photo did not become a sticker',
+        children: [
+          Text(
+            failure.message,
+            style: Theme.of(sheetContext).textTheme.bodyMedium,
+          ),
+          const SizedBox(height: AppSpacing.x5),
+          FilledButton(
+            onPressed: () => Navigator.of(sheetContext).pop(true),
+            child: const Text('Try again'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  // --- Remove a sticker -----------------------------------------------------
+
+  Future<void> _openSticker(
+    BuildContext context,
+    WidgetRef ref,
+    Sticker sticker,
+    ValidationReport? report,
+  ) async {
+    final removeRequested = await showModalBottomSheet<bool>(
+      context: context,
+      useSafeArea: true,
+      builder: (sheetContext) => _StickerSheet(
+        sticker: sticker,
+        issues: report?.issuesFor(sticker.id) ?? const <ValidationIssue>[],
+      ),
+    );
+    if (removeRequested != true || !context.mounted) return;
+
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => const _RemoveConfirmDialog(),
+    );
+    if (confirmed != true) return;
+
+    await ref.read(packDaoProvider).deleteSticker(pack.identifier, sticker.id);
+  }
+
+  // --- Validation details ---------------------------------------------------
+
+  Future<void> _showIssues(BuildContext context, ValidationReport report) {
+    return showModalBottomSheet<void>(
+      context: context,
+      useSafeArea: true,
+      isScrollControlled: true,
+      builder: (sheetContext) => _IssuesSheet(pack: pack, report: report),
+    );
+  }
+}
+
+/// The issue the banner and the install-blocked line lead with: pack-level
+/// errors first, then sticker errors, then the same order for warnings.
+ValidationIssue? _headlineIssue(ValidationReport report) {
+  bool isError(ValidationIssue issue) =>
+      issue.severity == ValidationSeverity.error;
+
+  final ordered = [
+    ...report.packIssues.where(isError),
+    ...report.errors.where((issue) => issue.stickerId != null),
+    ...report.packIssues.where((issue) => !isError(issue)),
+    ...report.warnings.where((issue) => issue.stickerId != null),
+  ];
+  return ordered.isEmpty ? null : ordered.first;
+}
+
+class _ValidationBanner extends StatelessWidget {
+  const _ValidationBanner({required this.report, required this.onTap});
+
+  final ValidationReport report;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.colors;
+    final textTheme = Theme.of(context).textTheme;
+    final headline = _headlineIssue(report);
+    if (headline == null) return const SizedBox.shrink();
+
+    final hasErrors = report.errors.isNotEmpty;
+    final accent = hasErrors ? colors.danger : colors.inkMuted;
+    final remaining = report.issues.length - 1;
+
+    return MergeSemantics(
+      child: Semantics(
+        hint: 'Opens every problem in this pack',
+        child: Material(
+          color: colors.surfaceRaised,
+          borderRadius: BorderRadius.circular(AppRadii.card),
+          clipBehavior: Clip.antiAlias,
+          child: InkWell(
+            onTap: onTap,
+            child: IntrinsicHeight(
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Container(width: AppSpacing.x1, color: accent),
+                  Expanded(
+                    child: Padding(
+                      padding: const EdgeInsets.all(AppSpacing.x3),
+                      child: Row(
+                        children: [
+                          Icon(
+                            hasErrors
+                                ? Icons.error_outline
+                                : Icons.info_outline,
+                            color: accent,
+                          ),
+                          const SizedBox(width: AppSpacing.x3),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Text(
+                                  headline.message,
+                                  style: textTheme.bodyMedium,
+                                ),
+                                if (remaining > 0)
+                                  Text(
+                                    'and $remaining more',
+                                    style: textTheme.bodySmall?.copyWith(
+                                      color: colors.inkMuted,
+                                    ),
+                                  ),
+                              ],
+                            ),
+                          ),
+                          const SizedBox(width: AppSpacing.x2),
+                          Icon(Icons.chevron_right, color: colors.inkMuted),
+                        ],
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _IssuesSheet extends StatelessWidget {
+  const _IssuesSheet({required this.pack, required this.report});
+
+  final StickerPack pack;
+  final ValidationReport report;
+
+  @override
+  Widget build(BuildContext context) {
+    final textTheme = Theme.of(context).textTheme;
+    final colors = context.colors;
+    final packIssues = _orderedBySeverity(report.packIssues);
+
+    return _SheetShell(
+      title: report.errors.isEmpty ? 'Worth a look' : 'What needs fixing',
+      children: [
+        for (final issue in packIssues) _IssueRow(issue: issue),
+        for (var index = 0; index < pack.stickers.length; index++)
+          ..._stickerSection(context, index, textTheme, colors),
+      ],
+    );
+  }
+
+  List<Widget> _stickerSection(
+    BuildContext context,
+    int index,
+    TextTheme textTheme,
+    AppColors colors,
+  ) {
+    final sticker = pack.stickers[index];
+    final issues = _orderedBySeverity(report.issuesFor(sticker.id));
+    if (issues.isEmpty) return const [];
+    return [
+      Padding(
+        padding: const EdgeInsets.only(
+          top: AppSpacing.x4,
+          bottom: AppSpacing.x1,
+        ),
+        child: Text(
+          'Sticker ${index + 1}',
+          style: textTheme.labelMedium?.copyWith(color: colors.inkMuted),
+        ),
+      ),
+      for (final issue in issues) _IssueRow(issue: issue),
+    ];
+  }
+
+  List<ValidationIssue> _orderedBySeverity(List<ValidationIssue> issues) => [
+    ...issues.where((issue) => issue.severity == ValidationSeverity.error),
+    ...issues.where((issue) => issue.severity == ValidationSeverity.warning),
+  ];
+}
+
+class _IssueRow extends StatelessWidget {
+  const _IssueRow({required this.issue});
+
+  final ValidationIssue issue;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.colors;
+    final isError = issue.severity == ValidationSeverity.error;
+
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: AppSpacing.x2),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Icon(
+            isError ? Icons.error_outline : Icons.info_outline,
+            size: AppSpacing.x5,
+            color: isError ? colors.danger : colors.inkMuted,
+          ),
+          const SizedBox(width: AppSpacing.x3),
+          Expanded(
+            child: Text(
+              issue.message,
+              style: Theme.of(context).textTheme.bodyMedium,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _StickerSheet extends StatelessWidget {
+  const _StickerSheet({required this.sticker, required this.issues});
+
+  final Sticker sticker;
+  final List<ValidationIssue> issues;
+
+  static const double _previewSide = AppSpacing.x12 * 3;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.colors;
+
+    return _SheetShell(
+      title: 'This sticker',
+      children: [
+        Center(
+          child: ClipRRect(
+            borderRadius: BorderRadius.circular(AppRadii.card),
+            child: SizedBox(
+              width: _previewSide,
+              height: _previewSide,
+              child: Checkerboard(
+                child: Padding(
+                  padding: const EdgeInsets.all(AppSpacing.x3),
+                  child: Image.file(
+                    File(sticker.filePath),
+                    fit: BoxFit.contain,
+                    errorBuilder: (context, error, stackTrace) => Center(
+                      child: Icon(
+                        Icons.broken_image_outlined,
+                        color: colors.inkMuted,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+        const SizedBox(height: AppSpacing.x4),
+        for (final issue in issues) _IssueRow(issue: issue),
+        const SizedBox(height: AppSpacing.x2),
+        Semantics(
+          button: true,
+          label: 'Remove sticker',
+          child: TextButton.icon(
+            onPressed: () => Navigator.of(context).pop(true),
+            style: TextButton.styleFrom(foregroundColor: colors.danger),
+            icon: const Icon(Icons.delete_outline),
+            label: const Text('Remove sticker'),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _RemoveConfirmDialog extends StatelessWidget {
+  const _RemoveConfirmDialog();
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.colors;
+
+    return AlertDialog(
+      title: const Text('Remove this sticker?'),
+      content: const Text('It leaves this pack for good.'),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(false),
+          child: const Text('Keep it'),
+        ),
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(true),
+          style: TextButton.styleFrom(foregroundColor: colors.danger),
+          child: const Text('Remove'),
+        ),
+      ],
+    );
+  }
+}
+
+class _AddToWhatsAppRow extends ConsumerWidget {
+  const _AddToWhatsAppRow({required this.packIdentifier, required this.report});
+
+  final String packIdentifier;
+  final ValidationReport? report;
+
+  PackInstallState? _stateFor(WidgetRef ref, WhatsAppTarget target) {
+    return ref
+        .watch(
+          packInstallStateProvider((packId: packIdentifier, target: target)),
+        )
+        .value;
+  }
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final whatsapp = _stateFor(ref, WhatsAppTarget.whatsapp);
+    final business = _stateFor(ref, WhatsAppTarget.whatsappBusiness);
+
+    // An app that cannot take stickers gets no button at all — no dead chrome.
+    final showWhatsApp = _isUsable(whatsapp);
+    final showBusiness = _isUsable(business);
+    if (!showWhatsApp && !showBusiness) return const SizedBox.shrink();
+
+    final currentReport = report;
+    final installable = currentReport?.isInstallable ?? false;
+    final blockedReason = currentReport == null || installable
+        ? null
+        : _headlineIssue(currentReport)?.message;
+    final colors = context.colors;
+    final textTheme = Theme.of(context).textTheme;
+
+    return SafeArea(
+      top: false,
+      child: Padding(
+        padding: const EdgeInsets.all(AppSpacing.x4),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            if (blockedReason != null)
+              Padding(
+                padding: const EdgeInsets.only(bottom: AppSpacing.x2),
+                child: Text(
+                  blockedReason,
+                  style: textTheme.bodySmall?.copyWith(color: colors.inkMuted),
+                ),
+              ),
+            Row(
+              children: [
+                if (showWhatsApp)
+                  Expanded(
+                    child: _TargetButton(
+                      state: whatsapp!,
+                      installable: installable,
+                      addLabel: 'Add to WhatsApp',
+                      installedLabel: 'In WhatsApp',
+                    ),
+                  ),
+                if (showWhatsApp && showBusiness)
+                  const SizedBox(width: AppSpacing.x3),
+                if (showBusiness)
+                  Expanded(
+                    child: _TargetButton(
+                      state: business!,
+                      installable: installable,
+                      addLabel: 'Add to WA Business',
+                      installedLabel: 'In WA Business',
+                    ),
+                  ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  bool _isUsable(PackInstallState? state) =>
+      state != null && state != PackInstallState.whatsappUnavailable;
+}
+
+class _TargetButton extends StatelessWidget {
+  const _TargetButton({
+    required this.state,
+    required this.installable,
+    required this.addLabel,
+    required this.installedLabel,
+  });
+
+  final PackInstallState state;
+  final bool installable;
+  final String addLabel;
+  final String installedLabel;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.colors;
+
+    if (state == PackInstallState.installed) {
+      return Semantics(
+        label: '$installedLabel, already added',
+        child: OutlinedButton(
+          onPressed: null,
+          style: OutlinedButton.styleFrom(
+            foregroundColor: colors.success,
+            disabledForegroundColor: colors.success,
+            side: BorderSide(color: colors.success),
+          ),
+          child: Text(installedLabel),
+        ),
+      );
+    }
+
+    return Semantics(
+      button: true,
+      label: addLabel,
+      child: FilledButton(
+        onPressed: installable ? () => _showComingSoon(context) : null,
+        style: FilledButton.styleFrom(
+          disabledBackgroundColor: colors.surfaceRaised,
+          disabledForegroundColor: colors.inkMuted,
+        ),
+        child: Text(addLabel),
+      ),
+    );
+  }
+
+  Future<void> _showComingSoon(BuildContext context) {
+    return showModalBottomSheet<void>(
+      context: context,
+      useSafeArea: true,
+      builder: (sheetContext) => _SheetShell(
+        title: 'Coming with the WhatsApp connection',
+        children: [
+          Text(
+            'Your pack goes straight to WhatsApp once this connection lands.',
+            style: Theme.of(sheetContext).textTheme.bodyMedium,
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Shared bottom-sheet frame: title, padded scrollable body, safe bottom.
+class _SheetShell extends StatelessWidget {
+  const _SheetShell({required this.title, required this.children});
+
+  final String title;
+  final List<Widget> children;
+
+  @override
+  Widget build(BuildContext context) {
+    return SafeArea(
+      top: false,
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.all(AppSpacing.x5),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(title, style: Theme.of(context).textTheme.titleMedium),
+            const SizedBox(height: AppSpacing.x4),
+            ...children,
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _ImportProgressDialog extends StatelessWidget {
+  const _ImportProgressDialog();
+
+  @override
+  Widget build(BuildContext context) {
+    return PopScope(
+      canPop: false,
+      child: Dialog(
+        child: Padding(
+          padding: const EdgeInsets.all(AppSpacing.x5),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const SizedBox(
+                width: AppSpacing.x6,
+                height: AppSpacing.x6,
+                child: CircularProgressIndicator(strokeWidth: 2),
+              ),
+              const SizedBox(width: AppSpacing.x4),
+              Flexible(
+                child: Text(
+                  'Making your sticker',
+                  style: Theme.of(context).textTheme.bodyMedium,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _QuietScaffold extends StatelessWidget {
+  const _QuietScaffold({required this.child});
+
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(),
+      body: Center(child: child),
+    );
+  }
+}
+
+class _GoneView extends StatelessWidget {
+  const _GoneView({required this.headline});
+
+  final String headline;
+
+  @override
+  Widget build(BuildContext context) {
+    final textTheme = Theme.of(context).textTheme;
+
+    return _QuietScaffold(
+      child: Padding(
+        padding: const EdgeInsets.all(AppSpacing.x6),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(headline, style: textTheme.headlineSmall),
+            const SizedBox(height: AppSpacing.x5),
+            FilledButton(
+              onPressed: () => context.go('/'),
+              child: const Text('Back to your stickers'),
+            ),
+          ],
+        ),
+      ),
+    );
   }
 }

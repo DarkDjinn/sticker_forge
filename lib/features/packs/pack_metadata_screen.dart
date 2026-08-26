@@ -1,8 +1,20 @@
 /// Create a pack or edit its metadata: name, publisher, tray icon.
 library;
 
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
+import 'package:uuid/uuid.dart';
+
+import '../../app/di.dart';
+import '../../app/theme/tokens.dart';
+import '../../common/widgets/die_cut_thumbnail.dart';
+import '../../domain/models.dart';
+import '../../domain/sticker_specs.dart';
+import '../export/sticker_import_service.dart';
+import 'providers.dart';
 
 /// When [packIdentifier] is null the screen creates a new pack; otherwise it
 /// edits the existing one.
@@ -13,7 +25,311 @@ class PackMetadataScreen extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    // T4 fills this in.
-    return const Scaffold(body: SizedBox.shrink());
+    final identifier = packIdentifier;
+    if (identifier == null) {
+      return const _MetadataForm(existingPack: null);
+    }
+
+    final packAsync = ref.watch(packDetailProvider(identifier));
+    return packAsync.when(
+      data: (pack) {
+        if (pack == null) return const _PackGoneScaffold();
+        return _MetadataForm(existingPack: pack);
+      },
+      loading: () => const Scaffold(body: SizedBox.shrink()),
+      error: (error, stackTrace) => const _PackGoneScaffold(),
+    );
+  }
+}
+
+/// Shown in edit mode when the pack has vanished (e.g. deleted elsewhere)
+/// while this screen was open.
+class _PackGoneScaffold extends StatelessWidget {
+  const _PackGoneScaffold();
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(
+        leading: IconButton(
+          icon: const Icon(Icons.arrow_back),
+          tooltip: 'Back',
+          onPressed: () => context.go('/'),
+        ),
+      ),
+      body: Center(
+        child: Text(
+          'This pack is gone',
+          style: Theme.of(context).textTheme.bodyLarge,
+        ),
+      ),
+    );
+  }
+}
+
+class _MetadataForm extends ConsumerStatefulWidget {
+  const _MetadataForm({required this.existingPack});
+
+  /// Null in create mode; the pack being edited otherwise.
+  final StickerPack? existingPack;
+
+  @override
+  ConsumerState<_MetadataForm> createState() => _MetadataFormState();
+}
+
+class _MetadataFormState extends ConsumerState<_MetadataForm> {
+  final _formKey = GlobalKey<FormState>();
+  late final TextEditingController _nameController;
+  late final TextEditingController _publisherController;
+
+  bool _submitting = false;
+  bool _trayWorking = false;
+  late String _trayImagePath;
+
+  bool get _isEditing => widget.existingPack != null;
+
+  @override
+  void initState() {
+    super.initState();
+    final pack = widget.existingPack;
+    _nameController = TextEditingController(text: pack?.name ?? '');
+    _publisherController = TextEditingController(text: pack?.publisher ?? '');
+    _trayImagePath = pack?.trayImagePath ?? '';
+  }
+
+  @override
+  void dispose() {
+    _nameController.dispose();
+    _publisherController.dispose();
+    super.dispose();
+  }
+
+  Future<void> _submit() async {
+    if (_submitting) return;
+    final isValid = _formKey.currentState?.validate() ?? false;
+    if (!isValid) return;
+
+    final name = _nameController.text.trim();
+    final publisher = _publisherController.text.trim();
+
+    setState(() => _submitting = true);
+    try {
+      final existingPack = widget.existingPack;
+      if (existingPack != null) {
+        await ref.read(packDaoProvider).updatePackMetadata(
+              existingPack.identifier,
+              name: name,
+              publisher: publisher,
+            );
+        if (!mounted) return;
+        context.pop();
+      } else {
+        final now = DateTime.now().toUtc();
+        final pack = StickerPack(
+          identifier: const Uuid().v4(),
+          name: name,
+          publisher: publisher,
+          trayImagePath: '',
+          isAnimated: false,
+          imageDataVersion: 1,
+          createdAt: now,
+          updatedAt: now,
+          stickers: const [],
+        );
+        await ref.read(packDaoProvider).createPack(pack);
+        if (!mounted) return;
+        context.pushReplacementNamed(
+          'packDetail',
+          pathParameters: {'id': pack.identifier},
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _submitting = false);
+    }
+  }
+
+  Future<void> _changeTrayIcon() async {
+    final existingPack = widget.existingPack;
+    if (existingPack == null || _trayWorking) return;
+
+    setState(() => _trayWorking = true);
+    try {
+      final bytes =
+          await ref.read(imagePickServiceProvider).pickImageBytes();
+      if (bytes == null) return;
+
+      final path =
+          await ref.read(stickerImportServiceProvider).generateTrayFromImage(
+                packIdentifier: existingPack.identifier,
+                imageBytes: bytes,
+              );
+      await ref.read(packDaoProvider).updatePackMetadata(
+            existingPack.identifier,
+            trayImagePath: path,
+          );
+      if (!mounted) return;
+      setState(() => _trayImagePath = path);
+    } on StickerImportException catch (error) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(error.message)),
+      );
+    } finally {
+      if (mounted) setState(() => _trayWorking = false);
+    }
+  }
+
+  String? _requiredName(String? value) {
+    if ((value ?? '').trim().isEmpty) return 'Give this pack a name';
+    return null;
+  }
+
+  String? _requiredPublisher(String? value) {
+    if ((value ?? '').trim().isEmpty) return 'Add a publisher name';
+    return null;
+  }
+
+  Widget? _buildCounter(
+    BuildContext context, {
+    required int currentLength,
+    required bool isFocused,
+    required int? maxLength,
+  }) {
+    if (maxLength == null || currentLength < maxLength * 0.8) return null;
+    return Text(
+      '$currentLength/$maxLength',
+      style: Theme.of(context).textTheme.labelSmall,
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final existingPack = widget.existingPack;
+
+    return Scaffold(
+      appBar: AppBar(title: Text(_isEditing ? 'Pack details' : 'New pack')),
+      body: SafeArea(
+        child: Form(
+          key: _formKey,
+          child: Column(
+            children: [
+              Expanded(
+                child: ListView(
+                  padding: const EdgeInsets.all(AppSpacing.x4),
+                  children: [
+                    if (existingPack != null) ...[
+                      _TraySection(
+                        seedId: existingPack.identifier,
+                        trayImagePath: _trayImagePath,
+                        working: _trayWorking,
+                        onChangeIcon: _changeTrayIcon,
+                      ),
+                      const SizedBox(height: AppSpacing.x6),
+                    ],
+                    TextFormField(
+                      controller: _nameController,
+                      decoration: const InputDecoration(labelText: 'Name'),
+                      maxLength: StickerSpecs.maxNameLength,
+                      buildCounter: _buildCounter,
+                      textInputAction: TextInputAction.next,
+                      validator: _requiredName,
+                    ),
+                    const SizedBox(height: AppSpacing.x4),
+                    TextFormField(
+                      controller: _publisherController,
+                      decoration:
+                          const InputDecoration(labelText: 'Publisher'),
+                      maxLength: StickerSpecs.maxPublisherLength,
+                      buildCounter: _buildCounter,
+                      textInputAction: TextInputAction.done,
+                      validator: _requiredPublisher,
+                    ),
+                  ],
+                ),
+              ),
+              Padding(
+                padding: const EdgeInsets.all(AppSpacing.x4),
+                child: SizedBox(
+                  width: double.infinity,
+                  child: FilledButton(
+                    onPressed: _submitting ? null : _submit,
+                    child: Text(_isEditing ? 'Save' : 'Create pack'),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Current tray preview plus the override action; edit-mode only, since a
+/// new pack's tray auto-generates from its first imported sticker.
+class _TraySection extends StatelessWidget {
+  const _TraySection({
+    required this.seedId,
+    required this.trayImagePath,
+    required this.working,
+    required this.onChangeIcon,
+  });
+
+  final String seedId;
+  final String trayImagePath;
+  final bool working;
+  final VoidCallback onChangeIcon;
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.center,
+      children: [
+        SizedBox(
+          width: AppSpacing.x12,
+          height: AppSpacing.x12,
+          child: DieCutThumbnail(
+            seedId: seedId,
+            child: Stack(
+              alignment: Alignment.center,
+              children: [
+                if (trayImagePath.isEmpty)
+                  Icon(
+                    Icons.image_outlined,
+                    color: context.colors.inkMuted,
+                  )
+                else
+                  Image.file(
+                    File(trayImagePath),
+                    fit: BoxFit.cover,
+                    errorBuilder: (context, error, stackTrace) => Icon(
+                      Icons.image_outlined,
+                      color: context.colors.inkMuted,
+                    ),
+                  ),
+                if (working)
+                  ColoredBox(
+                    color: context.colors.ink.withValues(alpha: 0.32),
+                    child: const Center(
+                      child: SizedBox(
+                        width: AppSpacing.x5,
+                        height: AppSpacing.x5,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ),
+        const SizedBox(width: AppSpacing.x4),
+        Expanded(
+          child: TextButton(
+            onPressed: working ? null : onChangeIcon,
+            child: const Text('Change icon'),
+          ),
+        ),
+      ],
+    );
   }
 }

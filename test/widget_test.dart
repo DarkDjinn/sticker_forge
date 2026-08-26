@@ -10,7 +10,9 @@ import 'package:sticker_forge/app/di.dart';
 import 'package:sticker_forge/app/theme/tokens.dart';
 import 'package:sticker_forge/data/database.dart';
 import 'package:sticker_forge/data/file_storage_service.dart';
+import 'package:sticker_forge/domain/models.dart';
 import 'package:sticker_forge/features/packs/pack_list_screen.dart';
+import 'package:sticker_forge/features/packs/providers.dart';
 import 'package:sticker_forge/main.dart';
 
 void main() {
@@ -33,15 +35,33 @@ void main() {
           fileStorageServiceProvider.overrideWithValue(
             FileStorageService(rootProvider: () async => tempDir),
           ),
+          // A live drift query stream cannot be torn down safely under the
+          // fake-async test clock (its cleanup races the database close and
+          // hangs the runner at shutdown). Boot smoke test only needs a
+          // static value; drift streaming is covered in test/data/.
+          packListProvider.overrideWith(
+            (ref) => Stream.value(const <StickerPack>[]),
+          ),
         ],
         child: const StickerForgeApp(),
       ),
     );
-    await tester.pumpAndSettle();
+    // Bounded pumps, never pumpAndSettle: the screen shows an indefinite
+    // loading spinner until the drift stream emits, and pumpAndSettle would
+    // wait out its full 10-minute timeout on that animation.
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+    await tester.pump(const Duration(milliseconds: 400));
 
     expect(find.byType(PackListScreen), findsOneWidget);
 
     final context = tester.element(find.byType(PackListScreen));
     expect(Theme.of(context).extension<AppColors>(), isNotNull);
+
+    // Dispose the tree inside the test body and pump once: cancelling the
+    // drift watch stream schedules a zero-duration cleanup timer, and the
+    // framework's pending-timer check would otherwise flag it as a leak.
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump();
   });
 }

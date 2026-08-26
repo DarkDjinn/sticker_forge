@@ -10,11 +10,16 @@ library;
 // Constructor exposes public named params mapped onto private fields.
 // ignore_for_file: prefer_initializing_formals
 
+import 'dart:math' as math;
 import 'dart:typed_data';
+import 'dart:ui' as ui;
+
+import 'package:uuid/uuid.dart';
 
 import '../../data/file_storage_service.dart';
 import '../../data/pack_dao.dart';
 import '../../domain/models.dart';
+import '../../domain/sticker_specs.dart';
 import 'webp_encoder.dart';
 
 /// Raised when an import cannot produce a valid sticker.
@@ -64,8 +69,19 @@ class StickerImportService {
     required Uint8List imageBytes,
     List<String> emojis = const ['🙂'],
     bool autoGenerateTrayIfMissing = true,
-  }) {
-    throw UnimplementedError('T1');
+  }) async {
+    final pack = await _loadPackWithRoom(packIdentifier);
+    final source = await _decode(imageBytes);
+    try {
+      final sticker = await _saveSticker(pack: pack, source: source, emojis: emojis);
+      if (autoGenerateTrayIfMissing && pack.trayImagePath.isEmpty) {
+        final trayPath = await _renderAndSaveTray(packIdentifier, source);
+        await _dao.updatePackMetadata(packIdentifier, trayImagePath: trayPath);
+      }
+      return sticker;
+    } finally {
+      source.dispose();
+    }
   }
 
   /// Renders [imageBytes] into a 96x96 <= 50 KB WebP tray icon, saves it, and
@@ -74,7 +90,179 @@ class StickerImportService {
   Future<String> generateTrayFromImage({
     required String packIdentifier,
     required Uint8List imageBytes,
+  }) async {
+    final source = await _decode(imageBytes);
+    try {
+      return await _renderAndSaveTray(packIdentifier, source);
+    } finally {
+      source.dispose();
+    }
+  }
+
+  // --- Pack lookup ----------------------------------------------------------
+
+  Future<StickerPack> _loadPackWithRoom(String packIdentifier) async {
+    final pack = await _dao.getPack(packIdentifier);
+    if (pack == null) {
+      throw const StickerImportException(
+        'pack_missing',
+        "That pack isn't there anymore — go back and pick another pack",
+      );
+    }
+    if (pack.stickers.length >= StickerSpecs.maxStickersPerPack) {
+      throw const StickerImportException(
+        'pack_full',
+        'This pack is full — remove a sticker to add another',
+      );
+    }
+    return pack;
+  }
+
+  // --- Decode ---------------------------------------------------------------
+
+  /// Decodes the first frame of [imageBytes] in whatever format dart:ui
+  /// supports. An animated source contributes its first frame only; animated
+  /// stickers are Milestone 6.
+  Future<ui.Image> _decode(Uint8List imageBytes) async {
+    ui.Codec? codec;
+    try {
+      codec = await ui.instantiateImageCodec(imageBytes);
+      final frame = await codec.getNextFrame();
+      return frame.image;
+    } catch (_) {
+      throw const StickerImportException(
+        'unreadable_image',
+        "Couldn't read that image — try a different photo",
+      );
+    } finally {
+      codec?.dispose();
+    }
+  }
+
+  // --- Persist --------------------------------------------------------------
+
+  Future<Sticker> _saveSticker({
+    required StickerPack pack,
+    required ui.Image source,
+    required List<String> emojis,
+  }) async {
+    final bytes = await _renderAndEncode(
+      source,
+      side: StickerSpecs.stickerSidePx,
+      maxBytes: StickerSpecs.maxStaticStickerBytes,
+      requireAlpha: true,
+    );
+    final stickerId = const Uuid().v4();
+    final filePath = await _storage.saveStickerBytes(
+      pack.identifier,
+      stickerId,
+      bytes,
+    );
+    final sticker = Sticker(
+      id: stickerId,
+      filePath: filePath,
+      emojis: emojis,
+      accessibilityText: null,
+      sortOrder: _nextSortOrder(pack.stickers),
+      projectJson: null,
+    );
+    await _dao.upsertSticker(pack.identifier, sticker);
+    return sticker;
+  }
+
+  Future<String> _renderAndSaveTray(
+    String packIdentifier,
+    ui.Image source,
+  ) async {
+    final bytes = await _renderAndEncode(
+      source,
+      side: StickerSpecs.traySidePx,
+      maxBytes: StickerSpecs.maxTrayBytes,
+      requireAlpha: false,
+    );
+    return _storage.saveTrayBytes(packIdentifier, bytes);
+  }
+
+  int _nextSortOrder(List<Sticker> stickers) {
+    if (stickers.isEmpty) return 0;
+    return stickers.map((s) => s.sortOrder).reduce(math.max) + 1;
+  }
+
+  // --- Render + encode ------------------------------------------------------
+
+  Future<Uint8List> _renderAndEncode(
+    ui.Image source, {
+    required int side,
+    required int maxBytes,
+    required bool requireAlpha,
+  }) async {
+    final rgba = await _renderContainFitRgba(source, side);
+    try {
+      final encoded = await _encoder.encode(
+        rgba,
+        width: side,
+        height: side,
+        maxBytes: maxBytes,
+        requireAlpha: requireAlpha,
+      );
+      return encoded.bytes;
+    } on WebpEncodeException catch (e) {
+      throw StickerImportException(e.code, e.message);
+    }
+  }
+
+  /// Draws [source] centered on a transparent [side] x [side] canvas, scaled
+  /// to fit entirely inside it, and returns the tightly packed RGBA pixels.
+  /// Uniform scaling plus letterboxing means nothing is ever cropped or
+  /// stretched, and an opaque source still yields an image with alpha.
+  Future<Uint8List> _renderContainFitRgba(ui.Image source, int side) async {
+    final recorder = ui.PictureRecorder();
+    ui.Canvas(recorder).drawImageRect(
+      source,
+      ui.Rect.fromLTWH(0, 0, source.width.toDouble(), source.height.toDouble()),
+      _containRect(
+        sourceWidth: source.width,
+        sourceHeight: source.height,
+        side: side,
+      ),
+      ui.Paint()..filterQuality = ui.FilterQuality.high,
+    );
+    final picture = recorder.endRecording();
+    ui.Image? rendered;
+    try {
+      rendered = await picture.toImage(side, side);
+      final pixels = await rendered.toByteData(
+        format: ui.ImageByteFormat.rawRgba,
+      );
+      if (pixels == null) {
+        throw const StickerImportException(
+          'unreadable_image',
+          "Couldn't read that image — try a different photo",
+        );
+      }
+      return pixels.buffer.asUint8List(
+        pixels.offsetInBytes,
+        pixels.lengthInBytes,
+      );
+    } finally {
+      rendered?.dispose();
+      picture.dispose();
+    }
+  }
+
+  ui.Rect _containRect({
+    required int sourceWidth,
+    required int sourceHeight,
+    required int side,
   }) {
-    throw UnimplementedError('T1');
+    final scale = math.min(side / sourceWidth, side / sourceHeight);
+    final width = sourceWidth * scale;
+    final height = sourceHeight * scale;
+    return ui.Rect.fromLTWH(
+      (side - width) / 2,
+      (side - height) / 2,
+      width,
+      height,
+    );
   }
 }

@@ -3,13 +3,168 @@ library;
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
+
+import '../../app/theme/tokens.dart';
+import '../../common/widgets/die_cut_thumbnail.dart';
+import '../../domain/models.dart';
+import 'providers.dart';
+import 'widgets/pack_card.dart';
 
 class PackListScreen extends ConsumerWidget {
   const PackListScreen({super.key});
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    // T2 fills this in.
-    return const Scaffold(body: SizedBox.shrink());
+    final packsAsync = ref.watch(packListProvider);
+    final reduceMotion = MediaQuery.maybeOf(context)?.disableAnimations ?? false;
+    final fadeDuration =
+        reduceMotion ? Duration.zero : const Duration(milliseconds: 200);
+
+    return Scaffold(
+      appBar: AppBar(title: const Text('Stickers')),
+      // One call to action at a time: the empty state carries its own
+      // primary button, so the FAB is hidden while there are no packs.
+      floatingActionButton: packsAsync.maybeWhen(
+        data: (packs) => packs.isEmpty ? null : const _NewPackFab(),
+        orElse: () => null,
+      ),
+      body: AnimatedSwitcher(
+        duration: fadeDuration,
+        child: packsAsync.when(
+          data: (packs) => packs.isEmpty
+              ? const _EmptyState(key: ValueKey('packs-empty'))
+              : _PackGrid(packs: packs, key: const ValueKey('packs-grid')),
+          loading: () => const _LoadingState(key: ValueKey('packs-loading')),
+          error: (error, stackTrace) => _ErrorState(
+            key: const ValueKey('packs-error'),
+            onRetry: () => ref.invalidate(packListProvider),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _PackGrid extends StatelessWidget {
+  const _PackGrid({required this.packs, super.key});
+
+  final List<StickerPack> packs;
+
+  @override
+  Widget build(BuildContext context) {
+    return GridView.builder(
+      padding: const EdgeInsets.all(AppSpacing.x4),
+      gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+        crossAxisCount: 2,
+        mainAxisSpacing: AppSpacing.x4,
+        crossAxisSpacing: AppSpacing.x4,
+        childAspectRatio: 0.78,
+      ),
+      itemCount: packs.length,
+      itemBuilder: (context, index) => PackCard(pack: packs[index]),
+    );
+  }
+}
+
+class _NewPackFab extends StatelessWidget {
+  const _NewPackFab();
+
+  @override
+  Widget build(BuildContext context) {
+    return FloatingActionButton(
+      onPressed: () => context.pushNamed('packCreate'),
+      tooltip: 'New pack',
+      child: const Icon(Icons.add),
+    );
+  }
+}
+
+/// An invitation to act, not a dead end: a die-cut illustration built purely
+/// from theme tokens (no assets) plus a single primary button.
+class _EmptyState extends StatelessWidget {
+  const _EmptyState({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.colors;
+    final textTheme = Theme.of(context).textTheme;
+
+    return Center(
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.all(AppSpacing.x6),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            SizedBox(
+              width: AppSpacing.x12 * 2,
+              height: AppSpacing.x12 * 2,
+              child: DieCutThumbnail(
+                seedId: 'empty-state-illustration',
+                child: Center(
+                  child: Icon(
+                    Icons.auto_awesome,
+                    size: AppSpacing.x10,
+                    color: colors.accent,
+                  ),
+                ),
+              ),
+            ),
+            const SizedBox(height: AppSpacing.x6),
+            Text(
+              'Make your first sticker',
+              style: textTheme.headlineMedium,
+              textAlign: TextAlign.center,
+            ),
+            const SizedBox(height: AppSpacing.x6),
+            FilledButton(
+              onPressed: () => context.pushNamed('packCreate'),
+              child: const Text('Make your first sticker'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _LoadingState extends StatelessWidget {
+  const _LoadingState({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return const Center(child: CircularProgressIndicator());
+  }
+}
+
+class _ErrorState extends StatelessWidget {
+  const _ErrorState({required this.onRetry, super.key});
+
+  final VoidCallback onRetry;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.colors;
+    final textTheme = Theme.of(context).textTheme;
+
+    return Center(
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.all(AppSpacing.x6),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(Icons.error_outline, size: AppSpacing.x10, color: colors.danger),
+            const SizedBox(height: AppSpacing.x4),
+            Text(
+              'Something broke loading your packs',
+              style: textTheme.bodyLarge,
+              textAlign: TextAlign.center,
+            ),
+            const SizedBox(height: AppSpacing.x4),
+            FilledButton(onPressed: onRetry, child: const Text('Retry')),
+          ],
+        ),
+      ),
+    );
   }
 }
