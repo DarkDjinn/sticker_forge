@@ -21,8 +21,10 @@ void main() {
 
     final database = AppDatabase(NativeDatabase.memory());
     addTearDown(database.close);
-    final tempDir = await Directory.systemTemp.createTemp('sticker_forge_test');
-    addTearDown(() => tempDir.delete(recursive: true));
+    // Synchronous I/O only: real async file I/O awaited inside a testWidgets
+    // body never completes under the fake-async test clock and hangs the run.
+    final tempDir = Directory.systemTemp.createTempSync('sticker_forge_test');
+    addTearDown(() => tempDir.deleteSync(recursive: true));
 
     await tester.pumpWidget(
       ProviderScope(
