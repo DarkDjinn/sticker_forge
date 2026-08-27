@@ -4,9 +4,10 @@ library;
 
 import 'dart:async';
 import 'dart:io';
+import 'dart:math' show min;
 import 'dart:typed_data';
 
-import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:flutter/foundation.dart' show debugPrint, kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -59,7 +60,7 @@ class _PackDetailView extends ConsumerWidget {
 
     return Scaffold(
       appBar: AppBar(
-        title: Text(pack.name),
+        title: Text(pack.name, overflow: TextOverflow.ellipsis),
         actions: [
           IconButton(
             icon: const Icon(Icons.edit_outlined),
@@ -68,6 +69,19 @@ class _PackDetailView extends ConsumerWidget {
               'packEdit',
               pathParameters: {'id': pack.identifier},
             ),
+          ),
+          PopupMenuButton<_PackMenuAction>(
+            tooltip: 'More pack actions',
+            onSelected: (action) => _handleMenuAction(context, ref, action),
+            itemBuilder: (menuContext) => [
+              PopupMenuItem(
+                value: _PackMenuAction.delete,
+                child: Text(
+                  'Delete pack',
+                  style: TextStyle(color: menuContext.colors.danger),
+                ),
+              ),
+            ],
           ),
         ],
       ),
@@ -114,6 +128,49 @@ class _PackDetailView extends ConsumerWidget {
     return ref
         .read(packDaoProvider)
         .reorderStickers(pack.identifier, orderedIds);
+  }
+
+  // --- Delete the whole pack ------------------------------------------------
+
+  Future<void> _handleMenuAction(
+    BuildContext context,
+    WidgetRef ref,
+    _PackMenuAction action,
+  ) {
+    switch (action) {
+      case _PackMenuAction.delete:
+        return _deletePack(context, ref);
+    }
+  }
+
+  /// Drops the pack row (its stickers cascade) and then its whole directory
+  /// on disk. The Android snapshot the ContentProvider serves is rebuilt
+  /// from the database by the publisher, so nothing to do for it here.
+  Future<void> _deletePack(BuildContext context, WidgetRef ref) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => _DeletePackConfirmDialog(packName: pack.name),
+    );
+    if (confirmed != true || !context.mounted) return;
+
+    // All three captured before the first await: deleting the row makes the
+    // pack stream emit null, which swaps this widget out for the "pack is
+    // gone" view, so neither `context` nor `ref` can be trusted afterwards.
+    final router = GoRouter.of(context);
+    final dao = ref.read(packDaoProvider);
+    final storage = ref.read(fileStorageServiceProvider);
+
+    await dao.deletePack(pack.identifier);
+    await _bestEffort(
+      () => storage.deletePackDirectory(pack.identifier),
+      'directory for pack ${pack.identifier}',
+    );
+    // A deep-linked detail screen has nothing beneath it to pop back to.
+    if (router.canPop()) {
+      router.pop();
+    } else {
+      router.go('/');
+    }
   }
 
   // --- Add a sticker --------------------------------------------------------
@@ -372,7 +429,20 @@ class _PackDetailView extends ConsumerWidget {
     );
     if (confirmed != true) return;
 
-    await ref.read(packDaoProvider).deleteSticker(pack.identifier, sticker.id);
+    final dao = ref.read(packDaoProvider);
+    final storage = ref.read(fileStorageServiceProvider);
+
+    await dao.deleteSticker(pack.identifier, sticker.id);
+    // The exported bytes and the editor working assets would otherwise sit
+    // on disk forever once the row is gone.
+    await _bestEffort(
+      () => storage.deleteFile(sticker.filePath),
+      'file ${sticker.filePath}',
+    );
+    await _bestEffort(
+      () => storage.deleteEditorAssets(pack.identifier, sticker.id),
+      'editor assets for sticker ${sticker.id}',
+    );
   }
 
   // --- Validation details ---------------------------------------------------
@@ -384,6 +454,22 @@ class _PackDetailView extends ConsumerWidget {
       isScrollControlled: true,
       builder: (sheetContext) => _IssuesSheet(pack: pack, report: report),
     );
+  }
+}
+
+enum _PackMenuAction { delete }
+
+/// Runs a file-system cleanup whose failure must not reach the user: the
+/// database row is the source of truth, so an undeletable file is a leak to
+/// log, never a reason to abort the flow that already succeeded.
+Future<void> _bestEffort(
+  Future<void> Function() delete,
+  String description,
+) async {
+  try {
+    await delete();
+  } catch (error) {
+    debugPrint('StickerForge: could not delete $description — $error');
   }
 }
 
@@ -453,6 +539,8 @@ class _ValidationBanner extends StatelessWidget {
                                 Text(
                                   headline.message,
                                   style: textTheme.bodyMedium,
+                                  maxLines: 2,
+                                  overflow: TextOverflow.ellipsis,
                                 ),
                                 if (remaining > 0)
                                   Text(
@@ -573,7 +661,11 @@ class _StickerSheet extends StatelessWidget {
   final Sticker sticker;
   final List<ValidationIssue> issues;
 
-  static const double _previewSide = AppSpacing.x12 * 3;
+  static const double _previewMaxSide = AppSpacing.x12 * 3;
+
+  /// Share of the screen width the preview may take on a phone too narrow
+  /// for [_previewMaxSide] to leave room for the sheet's own padding.
+  static const double _previewWidthFraction = 0.4;
 
   @override
   Widget build(BuildContext context) {
@@ -581,6 +673,10 @@ class _StickerSheet extends StatelessWidget {
     // Only a sticker saved with its editor layers (projectJson) can reopen
     // fully editable; a direct "import as-is" sticker has nothing to load.
     final canEdit = sticker.projectJson?.isNotEmpty ?? false;
+    final previewSide = min(
+      _previewMaxSide,
+      MediaQuery.sizeOf(context).width * _previewWidthFraction,
+    );
 
     return _SheetShell(
       title: 'This sticker',
@@ -589,8 +685,10 @@ class _StickerSheet extends StatelessWidget {
           child: ClipRRect(
             borderRadius: BorderRadius.circular(AppRadii.card),
             child: SizedBox(
-              width: _previewSide,
-              height: _previewSide,
+              // Keyed so the narrow-phone layout test can measure it.
+              key: const Key('stickerSheetPreview'),
+              width: previewSide,
+              height: previewSide,
               child: Checkerboard(
                 child: Padding(
                   padding: const EdgeInsets.all(AppSpacing.x3),
@@ -740,6 +838,36 @@ class _RemoveConfirmDialog extends StatelessWidget {
   }
 }
 
+class _DeletePackConfirmDialog extends StatelessWidget {
+  const _DeletePackConfirmDialog({required this.packName});
+
+  final String packName;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.colors;
+
+    return AlertDialog(
+      title: Text('Delete "$packName"?'),
+      content: const Text(
+        'Its stickers are deleted from this phone. WhatsApp keeps its copy '
+        'until you remove the pack there.',
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(false),
+          child: const Text('Cancel'),
+        ),
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(true),
+          style: TextButton.styleFrom(foregroundColor: colors.danger),
+          child: const Text('Delete'),
+        ),
+      ],
+    );
+  }
+}
+
 class _AddToWhatsAppRow extends ConsumerWidget {
   const _AddToWhatsAppRow({required this.packIdentifier, required this.report});
 
@@ -797,7 +925,7 @@ class _AddToWhatsAppRow extends ConsumerWidget {
                       state: whatsapp!,
                       installable: installable,
                       addLabel: 'Add to WhatsApp',
-                      installedLabel: 'In WhatsApp',
+                      updateLabel: 'Update in WhatsApp',
                     ),
                   ),
                 if (showWhatsApp && showBusiness)
@@ -810,7 +938,7 @@ class _AddToWhatsAppRow extends ConsumerWidget {
                       state: business!,
                       installable: installable,
                       addLabel: 'Add to WA Business',
-                      installedLabel: 'In WA Business',
+                      updateLabel: 'Update in WA Business',
                     ),
                   ),
               ],
@@ -832,7 +960,7 @@ class _TargetButton extends ConsumerStatefulWidget {
     required this.state,
     required this.installable,
     required this.addLabel,
-    required this.installedLabel,
+    required this.updateLabel,
   });
 
   final String packIdentifier;
@@ -840,7 +968,10 @@ class _TargetButton extends ConsumerStatefulWidget {
   final PackInstallState state;
   final bool installable;
   final String addLabel;
-  final String installedLabel;
+
+  /// Shown once the pack is already in the target app: re-sending the add
+  /// intent is what makes it pick up edited stickers, so this stays live.
+  final String updateLabel;
 
   @override
   ConsumerState<_TargetButton> createState() => _TargetButtonState();
@@ -858,15 +989,20 @@ class _TargetButtonState extends ConsumerState<_TargetButton> {
 
     if (widget.state == PackInstallState.installed) {
       return Semantics(
-        label: '${widget.installedLabel}, already added',
+        button: true,
+        label: widget.updateLabel,
         child: OutlinedButton(
-          onPressed: null,
+          onPressed: widget.installable
+              ? () => _handleTap(isUpdate: true)
+              : null,
           style: OutlinedButton.styleFrom(
             foregroundColor: colors.success,
-            disabledForegroundColor: colors.success,
-            side: BorderSide(color: colors.success),
+            disabledForegroundColor: colors.inkMuted,
+            side: BorderSide(
+              color: widget.installable ? colors.success : colors.inkMuted,
+            ),
           ),
-          child: Text(widget.installedLabel),
+          child: Text(widget.updateLabel),
         ),
       );
     }
@@ -875,7 +1011,7 @@ class _TargetButtonState extends ConsumerState<_TargetButton> {
       button: true,
       label: widget.addLabel,
       child: FilledButton(
-        onPressed: widget.installable ? _handleTap : null,
+        onPressed: widget.installable ? () => _handleTap() : null,
         style: FilledButton.styleFrom(
           disabledBackgroundColor: colors.surfaceRaised,
           disabledForegroundColor: colors.inkMuted,
@@ -885,17 +1021,20 @@ class _TargetButtonState extends ConsumerState<_TargetButton> {
     );
   }
 
-  Future<void> _handleTap() async {
+  Future<void> _handleTap({bool isUpdate = false}) async {
     if (_sending) return;
     _sending = true;
     try {
-      await _addToWhatsApp();
+      await _addToWhatsApp(isUpdate: isUpdate);
     } finally {
       _sending = false;
     }
   }
 
-  Future<void> _addToWhatsApp() async {
+  /// One flow for both cases: an update is the same add intent re-sent,
+  /// which is what makes the target app re-read the pack. [isUpdate] only
+  /// decides whether the success snackbar explains the refresh.
+  Future<void> _addToWhatsApp({required bool isUpdate}) async {
     final navigator = Navigator.of(context, rootNavigator: true);
     unawaited(
       showDialog<void>(
@@ -929,7 +1068,7 @@ class _TargetButtonState extends ConsumerState<_TargetButton> {
         message: failure.message,
         actionLabel: 'Try again',
       );
-      if (retry == true && mounted) await _addToWhatsApp();
+      if (retry == true && mounted) await _addToWhatsApp(isUpdate: isUpdate);
       return;
     }
 
@@ -939,7 +1078,21 @@ class _TargetButtonState extends ConsumerState<_TargetButton> {
     _invalidateInstallStates();
 
     final outcome = result!;
-    if (outcome.status != AddPackStatus.cancelled) return;
+    if (outcome.status != AddPackStatus.cancelled) {
+      // Adding a pack for the first time needs no toast — the button
+      // flipping is the feedback. An update looks like nothing happened
+      // until WhatsApp is reopened, so it needs saying out loud.
+      if (isUpdate) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+              'Sent to WhatsApp — stickers refresh when it reopens.',
+            ),
+          ),
+        );
+      }
+      return;
+    }
     final message = outcome.message;
     if (message != null && mounted) {
       await _showOutcomeSheet(message: message, actionLabel: 'Close');

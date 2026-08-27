@@ -28,9 +28,13 @@ import 'editor_state.dart';
 import 'mask_ops.dart' show BrushMode;
 import 'widgets/editor_canvas.dart';
 
-/// Fixed height for the area beneath the tool rail so switching tools never
-/// jumps the canvas.
-const double _toolPanelHeight = 232.0;
+/// Tool panel height as a fraction of the body's available height, clamped
+/// between [_minToolPanelHeight] and [_maxToolPanelHeight]. Tall viewports
+/// hit the max (the old fixed height, so no visual change there); short or
+/// narrow viewports shrink the panel instead of squeezing the canvas.
+const double _toolPanelHeightFraction = 0.28;
+const double _minToolPanelHeight = 180.0;
+const double _maxToolPanelHeight = 232.0;
 
 /// A neutral swatch set shared by the outline and text color rows: white,
 /// black, then a few theme accents so choices stay on-brand.
@@ -126,7 +130,8 @@ class _ErrorScaffold extends StatelessWidget {
 }
 
 /// The loaded editor: app bar (close/undo/redo/save), the embedded canvas,
-/// the tool rail, and the active tool's fixed-height panel.
+/// the tool rail, and the active tool's panel (height adapts to the
+/// viewport; see [_toolPanelHeightFraction]).
 class _EditorScaffold extends ConsumerWidget {
   const _EditorScaffold({required this.args, required this.session});
 
@@ -165,22 +170,42 @@ class _EditorScaffold extends ConsumerWidget {
           ),
         ],
       ),
-      body: Column(
-        children: [
-          Expanded(
-            child: Stack(
-              children: [
-                EditorCanvas(args: args),
-                if (session.isSegmenting) const _SegmentingOverlay(),
-              ],
-            ),
-          ),
-          _ToolRail(tool: session.tool, onSelect: controller.selectTool),
-          SizedBox(
-            height: _toolPanelHeight,
-            child: _ToolPanel(args: args, session: session),
-          ),
-        ],
+      body: LayoutBuilder(
+        builder: (context, constraints) {
+          final panelHeight = (constraints.maxHeight * _toolPanelHeightFraction)
+              .clamp(_minToolPanelHeight, _maxToolPanelHeight);
+          return Column(
+            children: [
+              Expanded(
+                child: Stack(
+                  children: [
+                    EditorCanvas(args: args),
+                    if (session.isSegmenting) const _SegmentingOverlay(),
+                  ],
+                ),
+              ),
+              // Bottom chrome only: the canvas above must not pick up extra
+              // insets, so SafeArea wraps just the rail + panel column.
+              SafeArea(
+                top: false,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    _ToolRail(
+                      tool: session.tool,
+                      onSelect: controller.selectTool,
+                    ),
+                    SizedBox(
+                      key: const Key('editorToolPanelHeightBox'),
+                      height: panelHeight,
+                      child: _ToolPanel(args: args, session: session),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          );
+        },
       ),
     );
   }
@@ -289,8 +314,9 @@ class _ToolRail extends StatelessWidget {
   }
 }
 
-/// Dispatches to the panel for the active tool; each panel fills the fixed
-/// height its parent hands it, so switching tools never moves the canvas.
+/// Dispatches to the panel for the active tool; each panel fills the height
+/// its parent hands it (see [_EditorScaffold.build]), so switching tools
+/// never moves the canvas.
 class _ToolPanel extends StatelessWidget {
   const _ToolPanel({required this.args, required this.session});
 

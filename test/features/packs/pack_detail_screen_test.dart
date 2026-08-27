@@ -19,8 +19,11 @@
 // - Every test ends by pumping a SizedBox to flush zero-duration cleanup
 //   timers before the framework's pending-timer leak check.
 
+import 'dart:io';
+import 'dart:math' show min;
 import 'dart:typed_data';
 
+import 'package:drift/native.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -31,6 +34,9 @@ import 'package:google_fonts/google_fonts.dart';
 import 'package:sticker_forge/app/di.dart';
 import 'package:sticker_forge/app/router.dart';
 import 'package:sticker_forge/app/theme/app_theme.dart';
+import 'package:sticker_forge/data/database.dart';
+import 'package:sticker_forge/data/file_storage_service.dart';
+import 'package:sticker_forge/data/pack_dao.dart';
 import 'package:sticker_forge/domain/models.dart';
 import 'package:sticker_forge/domain/pack_validator.dart';
 import 'package:sticker_forge/features/editor/editor_screen.dart';
@@ -71,6 +77,12 @@ Future<void> _resetGlobalRouterToRoot(WidgetTester tester) async {
 /// GoRouter needed for these scenarios) with the providers the brief calls
 /// out overridden. Returns the [FakePackDao] so tests can assert on
 /// recorded mutation calls.
+///
+/// [packDao] replaces that default fake when a test needs a DAO it can
+/// assert more about (see [_SpyPackDao]); [storage] plugs in a recording
+/// [FileStorageService] for the file-cleanup paths. [textScaler] applies a
+/// platform text scale on top of the geometry `tester.view` already
+/// provides.
 Future<FakePackDao> _pumpDetail(
   WidgetTester tester, {
   required StickerPack pack,
@@ -82,9 +94,17 @@ Future<FakePackDao> _pumpDetail(
   FakeAnimatedStickerImportService? animatedImportService,
   FakeWhatsAppService? whatsAppService,
   FakePackPublisher? packPublisher,
+  PackDao? packDao,
+  FileStorageService? storage,
+  TextScaler? textScaler,
 }) async {
   final fakeDao = FakePackDao(packsStream: Stream.value([pack]));
   addTearDown(fakeDao.database.close);
+
+  final app = MaterialApp(
+    theme: buildAppTheme(Brightness.light),
+    home: PackDetailScreen(packIdentifier: pack.identifier),
+  );
 
   await tester.pumpWidget(
     ProviderScope(
@@ -95,7 +115,9 @@ Future<FakePackDao> _pumpDetail(
       // (autoDispose) family providers instead of honoring the new overrides.
       key: UniqueKey(),
       overrides: [
-        packDaoProvider.overrideWithValue(fakeDao),
+        packDaoProvider.overrideWithValue(packDao ?? fakeDao),
+        if (storage != null)
+          fileStorageServiceProvider.overrideWithValue(storage),
         packDetailProvider.overrideWith((ref, id) => Stream.value(pack)),
         packValidationProvider.overrideWith(
           (ref, id) => Future.value(
@@ -120,10 +142,18 @@ Future<FakePackDao> _pumpDetail(
         if (packPublisher != null)
           packPublisherProvider.overrideWithValue(packPublisher),
       ],
-      child: MaterialApp(
-        theme: buildAppTheme(Brightness.light),
-        home: PackDetailScreen(packIdentifier: pack.identifier),
-      ),
+      child: textScaler == null
+          ? app
+          : Builder(
+              // Copies the MediaQueryData the enclosing View built from
+              // `tester.view` and only swaps the text scale in: a bare
+              // MediaQueryData(textScaler: ...) here would replace it, and
+              // its zero size would then reach every `MediaQuery.sizeOf`.
+              builder: (context) => MediaQuery(
+                data: MediaQuery.of(context).copyWith(textScaler: textScaler),
+                child: app,
+              ),
+            ),
     ),
   );
   await tester.pump();
@@ -141,6 +171,8 @@ Future<FakePackDao> _pumpDetailWithRouter(
   ValidationReport? report,
   FakeImagePickService? imagePick,
   FakeStickerImportService? importService,
+  PackDao? packDao,
+  FileStorageService? storage,
 }) async {
   final fakeDao = FakePackDao(packsStream: Stream.value([pack]));
   addTearDown(fakeDao.database.close);
@@ -149,7 +181,9 @@ Future<FakePackDao> _pumpDetailWithRouter(
     ProviderScope(
       key: UniqueKey(),
       overrides: [
-        packDaoProvider.overrideWithValue(fakeDao),
+        packDaoProvider.overrideWithValue(packDao ?? fakeDao),
+        if (storage != null)
+          fileStorageServiceProvider.overrideWithValue(storage),
         packListProvider.overrideWith(
           (ref) => Stream.value(const <StickerPack>[]),
         ),
@@ -409,7 +443,7 @@ void main() {
     );
 
     testWidgets(
-      'button states: whatsappUnavailable hides the row, notInstalled enables it, installed shows a disabled "In WhatsApp"',
+      'button states: whatsappUnavailable hides the row, notInstalled enables it, installed offers an enabled "Update in WhatsApp"',
       (tester) async {
         final pack = buildPack(identifier: 'p1', name: 'Cats', stickerCount: 3);
         const installableReport = ValidationReport(<ValidationIssue>[]);
@@ -437,7 +471,9 @@ void main() {
         expect(addButton, findsOneWidget);
         expect(tester.widget<FilledButton>(addButton).onPressed, isNotNull);
 
-        // WhatsApp installed: a disabled "In WhatsApp" outline button.
+        // WhatsApp installed: an enabled "Update in WhatsApp" outline button,
+        // because re-sending the add intent is how an installed pack picks
+        // up edited stickers.
         await _pumpDetail(
           tester,
           pack: pack,
@@ -445,14 +481,15 @@ void main() {
           whatsapp: PackInstallState.installed,
           business: PackInstallState.whatsappUnavailable,
         );
-        final installedButton = find.widgetWithText(
+        final updateButton = find.widgetWithText(
           OutlinedButton,
-          'In WhatsApp',
+          'Update in WhatsApp',
         );
-        expect(installedButton, findsOneWidget);
+        expect(updateButton, findsOneWidget);
+        expect(find.text('In WhatsApp'), findsNothing);
         expect(
-          tester.widget<OutlinedButton>(installedButton).onPressed,
-          isNull,
+          tester.widget<OutlinedButton>(updateButton).onPressed,
+          isNotNull,
         );
 
         await _endTest(tester);
@@ -987,4 +1024,396 @@ void main() {
       await _endTest(tester);
     });
   });
+
+  group('update in WhatsApp', () {
+    const installableReport = ValidationReport(<ValidationIssue>[]);
+
+    testWidgets(
+      'an installed pack re-sends itself to the target app and says the '
+      'refresh lands when WhatsApp reopens',
+      (tester) async {
+        final pack = buildPack(identifier: 'p1', name: 'Cats', stickerCount: 3);
+        final fakeWhatsApp = FakeWhatsAppService(
+          result: const AddPackResult(AddPackStatus.added),
+        );
+
+        await _pumpDetail(
+          tester,
+          pack: pack,
+          report: installableReport,
+          whatsapp: PackInstallState.installed,
+          whatsAppService: fakeWhatsApp,
+        );
+
+        await tester.tap(
+          find.widgetWithText(OutlinedButton, 'Update in WhatsApp'),
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 400));
+
+        expect(fakeWhatsApp.addPackCalls, hasLength(1));
+        expect(fakeWhatsApp.addPackCalls.single.identifier, 'p1');
+        expect(
+          fakeWhatsApp.addPackCalls.single.target,
+          WhatsAppTarget.whatsapp,
+        );
+        expect(
+          find.text('Sent to WhatsApp — stickers refresh when it reopens.'),
+          findsOneWidget,
+        );
+        expect(find.text('WhatsApp said no'), findsNothing);
+
+        await _endTest(tester);
+      },
+    );
+
+    testWidgets('WhatsApp Business gets its own update label', (tester) async {
+      final pack = buildPack(identifier: 'p1', name: 'Cats', stickerCount: 3);
+
+      await _pumpDetail(
+        tester,
+        pack: pack,
+        report: installableReport,
+        business: PackInstallState.installed,
+      );
+
+      final updateButton = find.widgetWithText(
+        OutlinedButton,
+        'Update in WA Business',
+      );
+      expect(updateButton, findsOneWidget);
+      expect(tester.widget<OutlinedButton>(updateButton).onPressed, isNotNull);
+
+      await _endTest(tester);
+    });
+
+    testWidgets(
+      'an installed pack that no longer validates cannot be pushed again',
+      (tester) async {
+        final pack = buildPack(identifier: 'p1', name: 'Cats', stickerCount: 1);
+        const brokenReport = ValidationReport([
+          ValidationIssue(
+            code: ValidationCode.tooFewStickers,
+            severity: ValidationSeverity.error,
+            message: 'Add at least 3 stickers to install this pack',
+          ),
+        ]);
+        final fakeWhatsApp = FakeWhatsAppService(
+          result: const AddPackResult(AddPackStatus.added),
+        );
+
+        await _pumpDetail(
+          tester,
+          pack: pack,
+          report: brokenReport,
+          whatsapp: PackInstallState.installed,
+          whatsAppService: fakeWhatsApp,
+        );
+
+        final updateButton = find.widgetWithText(
+          OutlinedButton,
+          'Update in WhatsApp',
+        );
+        expect(updateButton, findsOneWidget);
+        expect(tester.widget<OutlinedButton>(updateButton).onPressed, isNull);
+
+        await tester.tap(updateButton);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 400));
+
+        expect(fakeWhatsApp.addPackCalls, isEmpty);
+
+        await _endTest(tester);
+      },
+    );
+  });
+
+  group('delete pack', () {
+    testWidgets(
+      'the pack menu asks first, then drops the row and the pack directory '
+      'and returns to the list',
+      (tester) async {
+        final pack = buildPack(identifier: 'p1', name: 'Cats', stickerCount: 3);
+        final spyDao = _SpyPackDao();
+        addTearDown(spyDao.database.close);
+        final storage = _SpyFileStorage();
+
+        await _pumpDetailWithRouter(
+          tester,
+          pack: pack,
+          packDao: spyDao,
+          storage: storage,
+        );
+
+        await _openDeleteDialog(tester);
+
+        expect(find.text('Delete "Cats"?'), findsOneWidget);
+        expect(find.textContaining('WhatsApp keeps its copy'), findsOneWidget);
+
+        await tester.tap(find.widgetWithText(TextButton, 'Delete'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 400));
+
+        expect(spyDao.deletePackCalls, ['p1']);
+        expect(storage.deletePackDirectoryCalls, ['p1']);
+        expect(find.byType(PackDetailScreen), findsNothing);
+        expect(find.byType(PackListScreen), findsOneWidget);
+
+        await _resetGlobalRouterToRoot(tester);
+        await _endTest(tester);
+      },
+    );
+
+    testWidgets('cancelling deletes nothing and stays on the pack', (
+      tester,
+    ) async {
+      final pack = buildPack(identifier: 'p1', name: 'Cats', stickerCount: 3);
+      final spyDao = _SpyPackDao();
+      addTearDown(spyDao.database.close);
+      final storage = _SpyFileStorage();
+
+      await _pumpDetail(tester, pack: pack, packDao: spyDao, storage: storage);
+
+      await _openDeleteDialog(tester);
+      await tester.tap(find.widgetWithText(TextButton, 'Cancel'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+
+      expect(spyDao.deletePackCalls, isEmpty);
+      expect(storage.deletePackDirectoryCalls, isEmpty);
+      expect(find.byType(PackDetailScreen), findsOneWidget);
+
+      await _endTest(tester);
+    });
+  });
+
+  group('removing a sticker cleans up after it', () {
+    testWidgets('its file and its editor assets go with the row', (
+      tester,
+    ) async {
+      final sticker = buildSticker(id: 'a', sortOrder: 0);
+      final pack = buildPack(
+        identifier: 'p1',
+        name: 'Cats',
+        stickers: [sticker],
+      );
+      final storage = _SpyFileStorage();
+      final fakeDao = await _pumpDetail(tester, pack: pack, storage: storage);
+
+      await _confirmRemoveSticker(tester, 'a');
+
+      expect(fakeDao.deleteStickerCalls, [(packId: 'p1', stickerId: 'a')]);
+      expect(storage.deleteFileCalls, [sticker.filePath]);
+      expect(storage.deleteEditorAssetsCalls, [(packId: 'p1', stickerId: 'a')]);
+
+      await _endTest(tester);
+    });
+
+    testWidgets(
+      'a file that refuses to be deleted never reaches the user, and the '
+      'editor assets are still cleaned up',
+      (tester) async {
+        final sticker = buildSticker(id: 'a', sortOrder: 0);
+        final pack = buildPack(
+          identifier: 'p1',
+          name: 'Cats',
+          stickers: [sticker],
+        );
+        final storage = _SpyFileStorage(
+          deleteFileError: const FileSystemException('read-only file system'),
+        );
+        final fakeDao = await _pumpDetail(tester, pack: pack, storage: storage);
+
+        await _confirmRemoveSticker(tester, 'a');
+
+        expect(tester.takeException(), isNull);
+        expect(fakeDao.deleteStickerCalls, [(packId: 'p1', stickerId: 'a')]);
+        expect(storage.deleteFileCalls, [sticker.filePath]);
+        expect(storage.deleteEditorAssetsCalls, [
+          (packId: 'p1', stickerId: 'a'),
+        ]);
+        expect(find.byType(PackDetailScreen), findsOneWidget);
+
+        await _endTest(tester);
+      },
+    );
+  });
+
+  group('narrow phone layout', () {
+    testWidgets(
+      'the screen renders without exceptions at 384x832 with textScale 1.3',
+      (tester) async {
+        tester.view.physicalSize = const Size(384, 832);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        final pack = buildPack(
+          identifier: 'p1',
+          name: 'Reaction faces from that very long weekend away',
+          stickerCount: 3,
+        );
+        const report = ValidationReport([
+          ValidationIssue(
+            code: ValidationCode.noEmojis,
+            severity: ValidationSeverity.warning,
+            message:
+                'Add an emoji so this sticker turns up in WhatsApp search '
+                'instead of only inside its own pack',
+            stickerId: 'p1-sticker-0',
+          ),
+          ValidationIssue(
+            code: ValidationCode.noEmojis,
+            severity: ValidationSeverity.warning,
+            message: 'Add an emoji so this sticker turns up in search',
+            stickerId: 'p1-sticker-1',
+          ),
+        ]);
+
+        await _pumpDetail(
+          tester,
+          pack: pack,
+          report: report,
+          whatsapp: PackInstallState.notInstalled,
+          business: PackInstallState.notInstalled,
+          textScaler: const TextScaler.linear(1.3),
+        );
+
+        expect(tester.takeException(), isNull);
+        expect(find.byType(PackDetailScreen), findsOneWidget);
+        expect(find.widgetWithText(FilledButton, 'Add to WhatsApp'), findsOne);
+
+        await _endTest(tester);
+      },
+    );
+
+    testWidgets(
+      'the sticker sheet preview stays inside 40% of a narrow screen',
+      (tester) async {
+        tester.view.physicalSize = const Size(320, 640);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        final pack = buildPack(
+          identifier: 'p1',
+          name: 'Cats',
+          stickers: [buildSticker(id: 'a', sortOrder: 0)],
+        );
+        await _pumpDetail(
+          tester,
+          pack: pack,
+          textScaler: const TextScaler.linear(1.3),
+        );
+
+        await tester.tap(find.byKey(const ValueKey('a')));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 400));
+
+        final preview = find.byKey(const Key('stickerSheetPreview'));
+        expect(preview, findsOneWidget);
+        final previewSize = tester.getSize(preview);
+        expect(previewSize.width, moreOrLessEquals(min(144.0, 320 * 0.4)));
+        expect(previewSize.height, moreOrLessEquals(previewSize.width));
+        expect(tester.takeException(), isNull);
+
+        await _endTest(tester);
+      },
+    );
+  });
+}
+
+/// Opens the AppBar's pack menu and picks 'Delete pack', landing on the
+/// confirmation dialog. Finds the menu by tooltip rather than by icon:
+/// [PopupMenuButton]'s default icon is platform-dependent.
+Future<void> _openDeleteDialog(WidgetTester tester) async {
+  await tester.tap(find.byTooltip('More pack actions'));
+  await tester.pump();
+  await tester.pump(const Duration(milliseconds: 400));
+
+  await tester.tap(find.text('Delete pack'));
+  await tester.pump();
+  await tester.pump(const Duration(milliseconds: 400));
+}
+
+/// Taps the sticker with [stickerId], asks to remove it, and confirms.
+Future<void> _confirmRemoveSticker(
+  WidgetTester tester,
+  String stickerId,
+) async {
+  await tester.tap(find.byKey(ValueKey(stickerId)));
+  await tester.pump();
+  await tester.pump(const Duration(milliseconds: 400));
+
+  await tester.tap(find.widgetWithText(TextButton, 'Remove sticker'));
+  await tester.pump();
+  await tester.pump(const Duration(milliseconds: 400));
+
+  await tester.tap(find.widgetWithText(TextButton, 'Remove'));
+  await tester.pump();
+  await tester.pump(const Duration(milliseconds: 400));
+}
+
+/// [FakePackDao] predates pack deletion and records no `deletePack`, so the
+/// delete-pack tests use this local spy instead. Same shape and the same
+/// hard rule: a never-queried in-memory database only to satisfy
+/// [PackDao]'s constructor, and never a live drift watch stream.
+class _SpyPackDao extends PackDao {
+  factory _SpyPackDao() {
+    final database = AppDatabase(NativeDatabase.memory());
+    return _SpyPackDao._(database);
+  }
+
+  _SpyPackDao._(this.database) : super(database);
+
+  /// Exposed so tests can `addTearDown(spyDao.database.close)`.
+  final AppDatabase database;
+
+  final List<String> deletePackCalls = [];
+  final List<DeleteStickerCall> deleteStickerCalls = [];
+
+  @override
+  Stream<List<StickerPack>> watchAllPacks() =>
+      Stream.value(const <StickerPack>[]);
+
+  @override
+  Future<void> deletePack(String identifier) async {
+    deletePackCalls.add(identifier);
+  }
+
+  @override
+  Future<void> deleteSticker(String packIdentifier, String stickerId) async {
+    deleteStickerCalls.add((packId: packIdentifier, stickerId: stickerId));
+  }
+}
+
+/// Records the delete calls the screen makes and never touches disk;
+/// [deleteFileError] lets a test prove a failing file delete is swallowed.
+class _SpyFileStorage extends FileStorageService {
+  _SpyFileStorage({this.deleteFileError})
+    : super(rootProvider: () async => Directory.systemTemp);
+
+  final Object? deleteFileError;
+
+  final List<String> deleteFileCalls = [];
+  final List<String> deletePackDirectoryCalls = [];
+  final List<DeleteStickerCall> deleteEditorAssetsCalls = [];
+
+  @override
+  Future<void> deleteFile(String filePath) async {
+    deleteFileCalls.add(filePath);
+    final error = deleteFileError;
+    if (error != null) throw error;
+  }
+
+  @override
+  Future<void> deletePackDirectory(String packIdentifier) async {
+    deletePackDirectoryCalls.add(packIdentifier);
+  }
+
+  @override
+  Future<void> deleteEditorAssets(
+    String packIdentifier,
+    String stickerId,
+  ) async {
+    deleteEditorAssetsCalls.add((packId: packIdentifier, stickerId: stickerId));
+  }
 }

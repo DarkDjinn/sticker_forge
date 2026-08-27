@@ -159,8 +159,8 @@ void main() {
         expect(find.text('Animated pack'), findsOneWidget);
         expect(
           find.text(
-            "Stickers in this pack will be GIFs or animated images — "
-            "this can't be changed later",
+            "WhatsApp packs are all-static or all-animated — this can't be "
+            "changed after the pack is created.",
           ),
           findsOneWidget,
         );
@@ -180,6 +180,47 @@ void main() {
         expect(fakeDao.createPackCalls.single.isAnimated, isTrue);
 
         await _resetGlobalRouterToRoot(tester);
+        await _endTest(tester);
+      },
+    );
+
+    testWidgets(
+      'the create form renders without exceptions on a narrow phone with '
+      'large text',
+      (tester) async {
+        final fakeDao = FakePackDao();
+        addTearDown(fakeDao.database.close);
+
+        tester.view.physicalSize = const Size(384, 832);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [packDaoProvider.overrideWithValue(fakeDao)],
+            child: MediaQuery(
+              data: const MediaQueryData(
+                textScaler: TextScaler.linear(1.3),
+              ),
+              child: MaterialApp(
+                theme: buildAppTheme(Brightness.light),
+                home: const PackMetadataScreen(),
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+
+        expect(find.text('Animated pack'), findsOneWidget);
+        expect(
+          find.text(
+            "WhatsApp packs are all-static or all-animated — this can't be "
+            "changed after the pack is created.",
+          ),
+          findsOneWidget,
+        );
+
         await _endTest(tester);
       },
     );

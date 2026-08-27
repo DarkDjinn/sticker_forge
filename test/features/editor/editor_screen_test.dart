@@ -236,6 +236,7 @@ Future<_Harness> _pumpEditor(
   EditorExportException? exportFailure,
   Duration renderDelay = Duration.zero,
   bool reducedMotion = false,
+  double textScaleFactor = 1.0,
 }) async {
   final storage = FileStorageService(rootProvider: () async => tempDir);
   final exportService = _FakeEditorExportService(
@@ -288,9 +289,10 @@ Future<_Harness> _pumpEditor(
       // on the ambient one — so this reaches EditorScreen's
       // MediaQuery.disableAnimationsOf check untouched.
       child: MediaQuery(
-        data: MediaQueryData.fromView(
-          tester.view,
-        ).copyWith(disableAnimations: reducedMotion),
+        data: MediaQueryData.fromView(tester.view).copyWith(
+          disableAnimations: reducedMotion,
+          textScaler: TextScaler.linear(textScaleFactor),
+        ),
         child: MaterialApp.router(
           theme: buildAppTheme(Brightness.light),
           routerConfig: router,
@@ -590,6 +592,61 @@ void main() {
         await tester.pump();
 
         expect(harness.session().project.cropRect, isNull);
+
+        await _endTest(tester);
+      },
+    );
+  });
+
+  group('responsive layout', () {
+    testWidgets(
+      'lays out cleanly at a short/narrow viewport (384x832) with a 1.3x '
+      'text scale while cycling through every tool',
+      (tester) async {
+        tester.view.physicalSize = const Size(384, 832);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        await _pumpEditor(
+          tester,
+          tempDir: tempDir,
+          db: db,
+          sourcePng: sourcePng,
+          textScaleFactor: 1.3,
+        );
+        expect(tester.takeException(), isNull);
+
+        for (final label in [
+          'Crop',
+          'Transform',
+          'Outline',
+          'Text',
+          'Cutout',
+        ]) {
+          await tester.tap(find.text(label));
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 50));
+          expect(tester.takeException(), isNull);
+        }
+
+        await _endTest(tester);
+      },
+    );
+
+    testWidgets(
+      'a tall viewport (412x915) still gets the old fixed 232 panel height',
+      (tester) async {
+        tester.view.physicalSize = const Size(412, 915);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        await _pumpEditor(tester, tempDir: tempDir, db: db, sourcePng: sourcePng);
+        expect(tester.takeException(), isNull);
+
+        final box = tester.widget<SizedBox>(
+          find.byKey(const Key('editorToolPanelHeightBox')),
+        );
+        expect(box.height, 232.0);
 
         await _endTest(tester);
       },

@@ -55,8 +55,8 @@ class _PackGrid extends StatelessWidget {
   Widget build(BuildContext context) {
     return GridView.builder(
       padding: const EdgeInsets.all(AppSpacing.x4),
-      gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-        crossAxisCount: 2,
+      gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
+        maxCrossAxisExtent: 220,
         mainAxisSpacing: AppSpacing.x4,
         crossAxisSpacing: AppSpacing.x4,
         childAspectRatio: 0.78,

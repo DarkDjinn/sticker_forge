@@ -147,6 +147,56 @@ void main() {
     },
   );
 
+  testWidgets(
+    'pack grid stays multi-column on narrow phones at 384x832 textScale 1.3',
+    (tester) async {
+      tester.view.physicalSize = const Size(384, 832);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      final packs = [
+        buildPack(identifier: 'p1', name: 'Cats', stickerCount: 0),
+        buildPack(identifier: 'p2', name: 'Dogs', stickerCount: 1),
+        buildPack(identifier: 'p3', name: 'Birds', stickerCount: 4),
+        buildPack(identifier: 'p4', name: 'Fish', stickerCount: 2),
+      ];
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            packListProvider.overrideWith((ref) => Stream.value(packs)),
+          ],
+          child: MediaQuery(
+            data: const MediaQueryData(
+              size: Size(384, 832),
+              textScaler: TextScaler.linear(1.3),
+            ),
+            child: MaterialApp(
+              theme: buildAppTheme(Brightness.light),
+              home: const PackListScreen(),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+
+      expect(find.byType(PackCard), findsNWidgets(4));
+
+      final cardFinder = find.byType(PackCard);
+      final tops = List.generate(
+        4,
+        (index) => tester.getTopLeft(cardFinder.at(index)).dy,
+      );
+      final hasSharedRow = tops.any(
+        (top) => tops.where((other) => (other - top).abs() < 1.0).length >= 2,
+      );
+      expect(hasSharedRow, isTrue);
+
+      await _endTest(tester);
+    },
+  );
+
   testWidgets('tapping a pack card navigates to its detail screen', (
     tester,
   ) async {

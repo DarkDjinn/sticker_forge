@@ -256,8 +256,8 @@ class _MetadataFormState extends ConsumerState<_MetadataForm> {
                             setState(() => _isAnimated = value),
                         title: const Text('Animated pack'),
                         subtitle: const Text(
-                          "Stickers in this pack will be GIFs or animated "
-                          "images — this can't be changed later",
+                          "WhatsApp packs are all-static or all-animated — "
+                          "this can't be changed after the pack is created.",
                         ),
                       ),
                     ],
