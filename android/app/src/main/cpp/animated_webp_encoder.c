@@ -77,6 +77,12 @@ Java_com_stickerforge_sticker_1forge_AnimatedWebPEncoderNative_encode(
   }
 
   jint* durations = (*env)->GetIntArrayElements(env, durations_ms, NULL);
+  if (durations == NULL) {
+    // JNI has raised OutOfMemoryError; nothing was pinned, so nothing to
+    // release. Stacking another throw on a pending exception is undefined.
+    WebPAnimEncoderDelete(enc);
+    return NULL;
+  }
   int timestamp_ms = 0;
   jbyteArray result = NULL;
 
@@ -101,6 +107,12 @@ Java_com_stickerforge_sticker_1forge_AnimatedWebPEncoderNative_encode(
     pic.use_argb = 1;
 
     jbyte* rgba = (*env)->GetByteArrayElements(env, frame, NULL);
+    if (rgba == NULL) {
+      // As above: OutOfMemoryError is already pending on this thread.
+      WebPPictureFree(&pic);
+      (*env)->DeleteLocalRef(env, frame);
+      goto cleanup;
+    }
     const int imported = WebPPictureImportRGBA(
         &pic, (const uint8_t*)rgba, width * 4);
     (*env)->ReleaseByteArrayElements(env, frame, rgba, JNI_ABORT);

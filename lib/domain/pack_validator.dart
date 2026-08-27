@@ -432,6 +432,44 @@ class PackValidator {
           'into the chat',
           stickerId: stickerId,
         ),
+      ..._validateAnimationFrames(stickerId, info.animation),
+    ];
+  }
+
+  /// Frame-level checks for animated stickers. Keys off [animation] being
+  /// present, not the pack's animation flag — [stickerAnimationMismatch]
+  /// already flags an animated sticker in a static pack, but these frame
+  /// checks still apply so the fix-it list is complete. Null (flag-only)
+  /// animation info yields no findings here.
+  List<ValidationIssue> _validateAnimationFrames(
+    String stickerId,
+    AnimationInfo? animation,
+  ) {
+    if (animation == null) return const [];
+    return [
+      if (animation.frameDurationsMs.any(
+        (durationMs) => durationMs < StickerSpecs.minAnimationFrameMs,
+      ))
+        _error(
+          ValidationCode.frameTooShort,
+          'A frame is shorter than ${StickerSpecs.minAnimationFrameMs} ms — '
+          'slow the animation down',
+          stickerId: stickerId,
+        ),
+      if (animation.totalDurationMs > StickerSpecs.maxAnimationTotalMs)
+        _error(
+          ValidationCode.animationTooLong,
+          'Animation is longer than '
+          '${StickerSpecs.maxAnimationTotalMs ~/ 1000} seconds — trim it',
+          stickerId: stickerId,
+        ),
+      if (!animation.firstFrameCoversCanvas)
+        _error(
+          ValidationCode.firstFrameIncomplete,
+          'The first frame must be the complete image — re-export this '
+          'sticker',
+          stickerId: stickerId,
+        ),
     ];
   }
 

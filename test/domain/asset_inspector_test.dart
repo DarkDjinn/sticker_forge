@@ -35,10 +35,16 @@ List<int> _be32(int value) => [
 ];
 
 /// Wraps a single WebP chunk (given its 4-char [tag] and raw [payload]) in a
-/// minimal RIFF/WEBP container: "RIFF" + size + "WEBP" + tag + size + payload.
-/// Odd-length payloads get a zero pad byte per the RIFF spec (the chunk's own
-/// size field stays unpadded).
-Uint8List _riffFile(String tag, List<int> payload) {
+/// minimal RIFF/WEBP container: "RIFF" + size + "WEBP" + tag + size +
+/// payload [+ extraChunks]. Odd-length payloads get a zero pad byte per the
+/// RIFF spec (the chunk's own size field stays unpadded). [extraChunks] are
+/// already-encoded sub-chunks (see [_chunk]) appended right after, as real
+/// VP8X files do with ANIM/ANMF.
+Uint8List _riffFile(
+  String tag,
+  List<int> payload, {
+  List<int> extraChunks = const [],
+}) {
   final paddedPayload = List<int>.from(payload);
   if (paddedPayload.length.isOdd) {
     paddedPayload.add(0);
@@ -48,6 +54,7 @@ Uint8List _riffFile(String tag, List<int> payload) {
     ...tag.codeUnits,
     ..._le32(payload.length),
     ...paddedPayload,
+    ...extraChunks,
   ];
   return Uint8List.fromList([
     ...'RIFF'.codeUnits,
@@ -56,14 +63,58 @@ Uint8List _riffFile(String tag, List<int> payload) {
   ]);
 }
 
+/// Encodes a single RIFF sub-chunk: 4-char tag + 4-byte LE size + payload,
+/// padded to an even length. Used to build ANIM/ANMF chunks that follow a
+/// VP8X chunk.
+List<int> _chunk(String tag, List<int> payload) {
+  final padded = List<int>.from(payload);
+  if (padded.length.isOdd) {
+    padded.add(0);
+  }
+  return [...tag.codeUnits, ..._le32(payload.length), ...padded];
+}
+
+/// Encodes an 'ANIM' chunk: 4-byte BGRA background color + 2-byte LE loop
+/// count. Not parsed by the inspector (only ANMF frames are), but included
+/// in fixtures for realism.
+List<int> _animChunk({
+  List<int> backgroundColorBgra = const [0, 0, 0, 0],
+  int loopCount = 0,
+}) => _chunk('ANIM', [...backgroundColorBgra, ..._le16(loopCount)]);
+
+/// Encodes an 'ANMF' frame chunk: the 16-byte frame header (frame X/2,
+/// frame Y/2, width-1, height-1, duration, 1 flags byte) followed by an
+/// (empty, for tests) frame bitstream.
+List<int> _anmfChunk({
+  required int x,
+  required int y,
+  required int width,
+  required int height,
+  required int durationMs,
+  List<int> frameBitstream = const [],
+}) {
+  final header = <int>[
+    ..._le24(x ~/ 2),
+    ..._le24(y ~/ 2),
+    ..._le24(width - 1),
+    ..._le24(height - 1),
+    ..._le24(durationMs),
+    0, // flags: no blending, no disposal
+  ];
+  return _chunk('ANMF', [...header, ...frameBitstream]);
+}
+
 // --- Format-specific builders ---
 
 /// Builds a synthetic WebP file with a single VP8X (extended) chunk.
+/// [extraChunks] (e.g. ANIM/ANMF, see [_chunk]) are appended right after the
+/// fixed-size VP8X payload, as in a real animated WebP.
 Uint8List buildVp8x({
   required int width,
   required int height,
   bool alpha = false,
   bool animation = false,
+  List<int> extraChunks = const [],
 }) {
   final flags = (alpha ? 0x10 : 0) | (animation ? 0x02 : 0);
   final payload = <int>[
@@ -72,7 +123,7 @@ Uint8List buildVp8x({
     ..._le24(width - 1),
     ..._le24(height - 1),
   ];
-  return _riffFile('VP8X', payload);
+  return _riffFile('VP8X', payload, extraChunks: extraChunks);
 }
 
 /// Builds a synthetic WebP file with a single VP8L (lossless) chunk.
@@ -149,6 +200,121 @@ void main() {
 
       expect(info.hasAlpha, isFalse);
       expect(info.isAnimated, isFalse);
+      expect(info.animation, isNull);
+    });
+  });
+
+  group('WebP VP8X animated (ANMF frames)', () {
+    test('3 frames with a full-canvas first frame parse correctly', () {
+      final bytes = buildVp8x(
+        width: 512,
+        height: 512,
+        animation: true,
+        extraChunks: [
+          ..._animChunk(),
+          ..._anmfChunk(x: 0, y: 0, width: 512, height: 512, durationMs: 100),
+          ..._anmfChunk(x: 0, y: 0, width: 512, height: 512, durationMs: 80),
+          ..._anmfChunk(
+            x: 0,
+            y: 0,
+            width: 512,
+            height: 512,
+            durationMs: 8107,
+          ),
+        ],
+      );
+      final info = inspector.inspect(bytes);
+
+      expect(info.isAnimated, isTrue);
+      expect(info.animation, isNotNull);
+      expect(info.animation!.frameDurationsMs, [100, 80, 8107]);
+      expect(info.animation!.totalDurationMs, 8287);
+      expect(info.animation!.frameCount, 3);
+      expect(info.animation!.firstFrameCoversCanvas, isTrue);
+    });
+
+    test('an offset, smaller first frame is not a full-canvas frame', () {
+      final bytes = buildVp8x(
+        width: 512,
+        height: 512,
+        animation: true,
+        extraChunks: [
+          ..._anmfChunk(
+            x: 100,
+            y: 100,
+            width: 200,
+            height: 200,
+            durationMs: 100,
+          ),
+        ],
+      );
+      final info = inspector.inspect(bytes);
+
+      expect(info.animation, isNotNull);
+      expect(info.animation!.firstFrameCoversCanvas, isFalse);
+    });
+
+    test('a truncated ANMF chunk yields null animation, no throw, and '
+        'isAnimated stays true', () {
+      final fullBytes = buildVp8x(
+        width: 512,
+        height: 512,
+        animation: true,
+        extraChunks: _anmfChunk(
+          x: 0,
+          y: 0,
+          width: 512,
+          height: 512,
+          durationMs: 100,
+        ),
+      );
+      // Cuts into the fixed 16-byte ANMF header, so its declared chunk size
+      // no longer fits in the remaining bytes.
+      final truncated = fullBytes.sublist(0, fullBytes.length - 4);
+
+      final info = inspector.inspect(truncated);
+
+      expect(info.isAnimated, isTrue);
+      expect(info.animation, isNull);
+    });
+
+    test('an odd-payload chunk between ANIM and the frames does not desync '
+        'the chunk walk (RIFF even-padding)', () {
+      final bytes = buildVp8x(
+        width: 512,
+        height: 512,
+        animation: true,
+        extraChunks: [
+          ..._animChunk(),
+          // 5-byte payload: the size field stays 5, but a pad byte follows.
+          // A walker that ignores padding lands mid-chunk and misparses
+          // everything after this.
+          ..._chunk('XMP ', [1, 2, 3, 4, 5]),
+          ..._anmfChunk(x: 0, y: 0, width: 512, height: 512, durationMs: 100),
+          ..._anmfChunk(x: 0, y: 0, width: 512, height: 512, durationMs: 50),
+        ],
+      );
+
+      final info = inspector.inspect(bytes);
+
+      expect(info.animation, isNotNull);
+      expect(info.animation!.frameDurationsMs, [100, 50]);
+      expect(info.animation!.firstFrameCoversCanvas, isTrue);
+    });
+
+    test('an animation flag with zero ANMF chunks yields null animation, no '
+        'throw, and isAnimated stays true', () {
+      final bytes = buildVp8x(
+        width: 512,
+        height: 512,
+        animation: true,
+        extraChunks: _animChunk(),
+      );
+
+      final info = inspector.inspect(bytes);
+
+      expect(info.isAnimated, isTrue);
+      expect(info.animation, isNull);
     });
   });
 
@@ -214,6 +380,32 @@ void main() {
       final info = inspector.inspect(bytes);
 
       expect(info.sizeInBytes, bytes.length);
+    });
+  });
+
+  group('static fixtures have null animation', () {
+    test('VP8L file', () {
+      final bytes = buildVp8l(width: 512, height: 512, alpha: true);
+      final info = inspector.inspect(bytes);
+
+      expect(info.isAnimated, isFalse);
+      expect(info.animation, isNull);
+    });
+
+    test('VP8 file', () {
+      final bytes = buildVp8(width: 512, height: 512);
+      final info = inspector.inspect(bytes);
+
+      expect(info.isAnimated, isFalse);
+      expect(info.animation, isNull);
+    });
+
+    test('PNG file', () {
+      final bytes = buildPng(width: 96, height: 96, colorType: 6);
+      final info = inspector.inspect(bytes);
+
+      expect(info.isAnimated, isFalse);
+      expect(info.animation, isNull);
     });
   });
 

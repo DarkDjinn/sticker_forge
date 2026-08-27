@@ -56,6 +56,7 @@ StickerAssetInfo makeStickerAssetInfo({
   bool hasAlpha = true,
   bool isAnimated = false,
   ImageFormat format = ImageFormat.webp,
+  AnimationInfo? animation,
 }) {
   return StickerAssetInfo(
     width: width,
@@ -64,6 +65,19 @@ StickerAssetInfo makeStickerAssetInfo({
     hasAlpha: hasAlpha,
     isAnimated: isAnimated,
     format: format,
+    animation: animation,
+  );
+}
+
+/// A compliant animated fixture: 3 frames, all >= the minimum duration,
+/// well under the total cap, first frame covering the full canvas.
+AnimationInfo makeAnimationInfo({
+  List<int> frameDurationsMs = const [100, 100, 100],
+  bool firstFrameCoversCanvas = true,
+}) {
+  return AnimationInfo(
+    frameDurationsMs: frameDurationsMs,
+    firstFrameCoversCanvas: firstFrameCoversCanvas,
   );
 }
 
@@ -536,6 +550,248 @@ void main() {
         stickerId: targetId,
       );
       expect(report.isInstallable, isTrue);
+    });
+  });
+
+  group('animated frame checks', () {
+    test('a frame shorter than the minimum is frameTooShort', () {
+      final pack = makePack(isAnimated: true);
+      final targetId = pack.stickers.first.id;
+      final infoById = makeStickerInfoMap(
+        pack,
+        infoFor: (s) => makeStickerAssetInfo(
+          isAnimated: true,
+          animation: s.id == targetId
+              ? makeAnimationInfo(frameDurationsMs: const [100, 4, 100])
+              : makeAnimationInfo(),
+        ),
+      );
+
+      final report = validator.validatePack(
+        pack,
+        trayInfo: makeTrayAssetInfo(),
+        stickerInfoById: infoById,
+      );
+
+      expectHasIssue(
+        report.issues,
+        ValidationCode.frameTooShort,
+        stickerId: targetId,
+      );
+    });
+
+    test('one frameTooShort issue regardless of how many frames are short', () {
+      final pack = makePack(isAnimated: true);
+      final targetId = pack.stickers.first.id;
+      final infoById = makeStickerInfoMap(
+        pack,
+        infoFor: (s) => makeStickerAssetInfo(
+          isAnimated: true,
+          animation: s.id == targetId
+              ? makeAnimationInfo(frameDurationsMs: const [4, 4, 4])
+              : makeAnimationInfo(),
+        ),
+      );
+
+      final report = validator.validatePack(
+        pack,
+        trayInfo: makeTrayAssetInfo(),
+        stickerInfoById: infoById,
+      );
+
+      expect(
+        report.issuesFor(targetId)
+            .where((i) => i.code == ValidationCode.frameTooShort)
+            .length,
+        1,
+      );
+    });
+
+    test('a frame of exactly 8 ms and a total of exactly 10 seconds are '
+        'both fine (strict thresholds)', () {
+      final pack = makePack(isAnimated: true);
+      final infoById = makeStickerInfoMap(
+        pack,
+        infoFor: (s) => makeStickerAssetInfo(
+          isAnimated: true,
+          // 8 ms floor frame + filler summing to exactly 10 000 ms.
+          animation: makeAnimationInfo(
+            frameDurationsMs: const [8, 9992],
+          ),
+        ),
+      );
+
+      final report = validator.validatePack(
+        pack,
+        trayInfo: makeTrayAssetInfo(),
+        stickerInfoById: infoById,
+      );
+
+      expectNoIssue(report.issues, ValidationCode.frameTooShort);
+      expectNoIssue(report.issues, ValidationCode.animationTooLong);
+    });
+
+    test('a total duration over 10 seconds is animationTooLong', () {
+      final pack = makePack(isAnimated: true);
+      final targetId = pack.stickers.first.id;
+      final infoById = makeStickerInfoMap(
+        pack,
+        infoFor: (s) => makeStickerAssetInfo(
+          isAnimated: true,
+          animation: s.id == targetId
+              ? makeAnimationInfo(frameDurationsMs: const [10001])
+              : makeAnimationInfo(),
+        ),
+      );
+
+      final report = validator.validatePack(
+        pack,
+        trayInfo: makeTrayAssetInfo(),
+        stickerInfoById: infoById,
+      );
+
+      expectHasIssue(
+        report.issues,
+        ValidationCode.animationTooLong,
+        stickerId: targetId,
+      );
+    });
+
+    test('a first frame that does not cover the canvas is '
+        'firstFrameIncomplete', () {
+      final pack = makePack(isAnimated: true);
+      final targetId = pack.stickers.first.id;
+      final infoById = makeStickerInfoMap(
+        pack,
+        infoFor: (s) => makeStickerAssetInfo(
+          isAnimated: true,
+          animation: s.id == targetId
+              ? makeAnimationInfo(firstFrameCoversCanvas: false)
+              : makeAnimationInfo(),
+        ),
+      );
+
+      final report = validator.validatePack(
+        pack,
+        trayInfo: makeTrayAssetInfo(),
+        stickerInfoById: infoById,
+      );
+
+      expectHasIssue(
+        report.issues,
+        ValidationCode.firstFrameIncomplete,
+        stickerId: targetId,
+      );
+    });
+
+    test('all three frame issues can co-occur on the same sticker', () {
+      final pack = makePack(isAnimated: true);
+      final targetId = pack.stickers.first.id;
+      final infoById = makeStickerInfoMap(
+        pack,
+        infoFor: (s) => makeStickerAssetInfo(
+          isAnimated: true,
+          animation: s.id == targetId
+              ? makeAnimationInfo(
+                  frameDurationsMs: const [4, 10001],
+                  firstFrameCoversCanvas: false,
+                )
+              : makeAnimationInfo(),
+        ),
+      );
+
+      final report = validator.validatePack(
+        pack,
+        trayInfo: makeTrayAssetInfo(),
+        stickerInfoById: infoById,
+      );
+
+      expectHasIssue(
+        report.issues,
+        ValidationCode.frameTooShort,
+        stickerId: targetId,
+      );
+      expectHasIssue(
+        report.issues,
+        ValidationCode.animationTooLong,
+        stickerId: targetId,
+      );
+      expectHasIssue(
+        report.issues,
+        ValidationCode.firstFrameIncomplete,
+        stickerId: targetId,
+      );
+    });
+
+    test('a compliant animated sticker triggers none of the three frame '
+        'checks', () {
+      final pack = makePack(isAnimated: true);
+      final infoById = makeStickerInfoMap(
+        pack,
+        infoFor: (_) =>
+            makeStickerAssetInfo(isAnimated: true, animation: makeAnimationInfo()),
+      );
+
+      final report = validator.validatePack(
+        pack,
+        trayInfo: makeTrayAssetInfo(),
+        stickerInfoById: infoById,
+      );
+
+      expectNoIssue(report.issues, ValidationCode.frameTooShort);
+      expectNoIssue(report.issues, ValidationCode.animationTooLong);
+      expectNoIssue(report.issues, ValidationCode.firstFrameIncomplete);
+    });
+
+    test('null (flag-only) animation info triggers none of the three frame '
+        'checks', () {
+      final pack = makePack(isAnimated: true);
+      final infoById = makeStickerInfoMap(
+        pack,
+        infoFor: (_) => makeStickerAssetInfo(isAnimated: true, animation: null),
+      );
+
+      final report = validator.validatePack(
+        pack,
+        trayInfo: makeTrayAssetInfo(),
+        stickerInfoById: infoById,
+      );
+
+      expectNoIssue(report.issues, ValidationCode.frameTooShort);
+      expectNoIssue(report.issues, ValidationCode.animationTooLong);
+      expectNoIssue(report.issues, ValidationCode.firstFrameIncomplete);
+    });
+
+    test('frame checks fire even for a static pack (an animated sticker '
+        'there already gets stickerAnimationMismatch too)', () {
+      final pack = makePack(isAnimated: false);
+      final targetId = pack.stickers.first.id;
+      final infoById = makeStickerInfoMap(
+        pack,
+        infoFor: (s) => s.id == targetId
+            ? makeStickerAssetInfo(
+                isAnimated: true,
+                animation: makeAnimationInfo(frameDurationsMs: const [4]),
+              )
+            : makeStickerAssetInfo(),
+      );
+
+      final report = validator.validatePack(
+        pack,
+        trayInfo: makeTrayAssetInfo(),
+        stickerInfoById: infoById,
+      );
+
+      expectHasIssue(
+        report.issues,
+        ValidationCode.frameTooShort,
+        stickerId: targetId,
+      );
+      expectHasIssue(
+        report.issues,
+        ValidationCode.stickerAnimationMismatch,
+        stickerId: targetId,
+      );
     });
   });
 

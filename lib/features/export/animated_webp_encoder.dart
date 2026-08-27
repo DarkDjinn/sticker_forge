@@ -34,6 +34,7 @@ library;
 import 'package:flutter/services.dart';
 
 import '../../domain/asset_inspector.dart';
+import '../../domain/pack_validator.dart' show StickerAssetInfo, ImageFormat;
 import '../../domain/sticker_specs.dart';
 
 /// Raised for any animated encode failure. Codes:
@@ -77,6 +78,9 @@ class AnimatedWebpEncodeResult {
 class AnimatedWebPEncoder {
   static const String channelName = 'com.stickerforge/animated_webp_encoder';
 
+  /// Method name for the platform channel call (see library doc).
+  static const String encodeMethod = 'encodeAnimated';
+
   /// Default quality ladder, walked top-down. Animated stickers get a lower
   /// starting point than static ones — 500 KB across dozens of frames is
   /// tighter than 100 KB across one.
@@ -111,6 +115,204 @@ class AnimatedWebPEncoder {
     int maxBytes = StickerSpecs.maxAnimatedStickerBytes,
     List<double> qualityLadder = defaultQualityLadder,
   }) async {
-    throw UnimplementedError('M6 T3');
+    _validateInput(
+      frames,
+      width: width,
+      height: height,
+      durationsMs: durationsMs,
+      qualityLadder: qualityLadder,
+    );
+
+    var currentFrames = frames;
+    var currentDurationsMs = durationsMs;
+
+    for (var halvings = 0; halvings <= maxFpsHalvings; halvings++) {
+      if (halvings > 0) {
+        // Halving must leave at least 2 frames (ceil(n/2) >= 2 => n >= 3).
+        if (currentFrames.length < 3) {
+          break;
+        }
+        final halved = _halveFps(currentFrames, currentDurationsMs);
+        currentFrames = halved.frames;
+        currentDurationsMs = halved.durationsMs;
+      }
+
+      for (final quality in qualityLadder) {
+        final bytes = await _encodeAtQuality(
+          currentFrames,
+          width: width,
+          height: height,
+          durationsMs: currentDurationsMs,
+          quality: quality,
+        );
+        if (bytes.length <= maxBytes) {
+          _verify(bytes, width: width, height: height);
+          return AnimatedWebpEncodeResult(
+            bytes: bytes,
+            quality: quality,
+            fpsHalvings: halvings,
+            frameCount: currentFrames.length,
+          );
+        }
+      }
+    }
+
+    throw AnimatedWebpEncodeException(
+      'too_large',
+      'Over ${maxBytes ~/ 1024} KB even at lowest quality — shorten the '
+          'animation or reduce detail',
+    );
   }
+
+  void _validateInput(
+    List<Uint8List> frames, {
+    required int width,
+    required int height,
+    required List<int> durationsMs,
+    required List<double> qualityLadder,
+  }) {
+    if (frames.isEmpty) {
+      throw const AnimatedWebpEncodeException(
+        'bad_input',
+        'No frames to encode — provide at least one frame',
+      );
+    }
+    if (durationsMs.length != frames.length) {
+      throw const AnimatedWebpEncodeException(
+        'bad_input',
+        'Frame durations do not match the frame count — provide one '
+            'duration per frame',
+      );
+    }
+    if (width <= 0 || height <= 0) {
+      throw const AnimatedWebpEncodeException(
+        'bad_input',
+        'Animation has invalid dimensions — width and height must be '
+            'positive',
+      );
+    }
+    final expectedFrameBytes = width * height * 4;
+    for (final frame in frames) {
+      if (frame.length != expectedFrameBytes) {
+        throw const AnimatedWebpEncodeException(
+          'bad_input',
+          'A frame does not match the given dimensions — expected '
+              'width * height * 4 bytes per frame',
+        );
+      }
+    }
+    for (final duration in durationsMs) {
+      if (duration <= 0) {
+        throw const AnimatedWebpEncodeException(
+          'bad_input',
+          'Frame durations must be positive — check the extracted '
+              'animation timing',
+        );
+      }
+    }
+    if (qualityLadder.isEmpty) {
+      throw const AnimatedWebpEncodeException(
+        'bad_input',
+        'No quality levels to try — provide at least one quality',
+      );
+    }
+  }
+
+  /// Drops odd-indexed frames, folding each dropped frame's duration into
+  /// its surviving predecessor (index 0, 2, 4, …).
+  _HalvedFrames _halveFps(List<Uint8List> frames, List<int> durationsMs) {
+    final survivingFrames = <Uint8List>[];
+    final survivingDurations = <int>[];
+    for (var i = 0; i < frames.length; i += 2) {
+      survivingFrames.add(frames[i]);
+      var duration = durationsMs[i];
+      if (i + 1 < frames.length) {
+        duration += durationsMs[i + 1];
+      }
+      survivingDurations.add(duration);
+    }
+    return _HalvedFrames(frames: survivingFrames, durationsMs: survivingDurations);
+  }
+
+  Future<Uint8List> _encodeAtQuality(
+    List<Uint8List> frames, {
+    required int width,
+    required int height,
+    required List<int> durationsMs,
+    required double quality,
+  }) async {
+    Uint8List? result;
+    try {
+      result = await _channel.invokeMethod<Uint8List>(encodeMethod, {
+        'frames': frames,
+        'width': width,
+        'height': height,
+        'durationsMs': durationsMs,
+        'quality': quality,
+      });
+    } on PlatformException catch (e) {
+      final code = e.code == 'bad_input' ? 'bad_input' : 'encode_failed';
+      throw AnimatedWebpEncodeException(
+        code,
+        e.message ??
+            'The encoder failed — try again or use a different animation',
+      );
+    }
+
+    if (result == null) {
+      throw const AnimatedWebpEncodeException(
+        'encode_failed',
+        'The encoder returned no data — try again or use a different '
+            'animation',
+      );
+    }
+
+    return result;
+  }
+
+  void _verify(
+    Uint8List bytes, {
+    required int width,
+    required int height,
+  }) {
+    final StickerAssetInfo info;
+    try {
+      info = _inspector.inspect(bytes);
+    } on UnsupportedImageFormatException {
+      throw const AnimatedWebpEncodeException(
+        'verify_failed',
+        'The encoded file is not a valid WebP — try again or use a '
+            'different animation',
+      );
+    }
+
+    if (info.format != ImageFormat.webp) {
+      throw const AnimatedWebpEncodeException(
+        'verify_failed',
+        'The encoded file is not a valid WebP — try again or use a '
+            'different animation',
+      );
+    }
+    if (!info.isAnimated) {
+      throw const AnimatedWebpEncodeException(
+        'verify_failed',
+        'The encoded file is not animated — try again or use a different '
+            'animation',
+      );
+    }
+    if (info.width != width || info.height != height) {
+      throw AnimatedWebpEncodeException(
+        'verify_failed',
+        'The encoded file is ${info.width}x${info.height} but should be '
+            '${width}x$height — try again',
+      );
+    }
+  }
+}
+
+class _HalvedFrames {
+  final List<Uint8List> frames;
+  final List<int> durationsMs;
+
+  const _HalvedFrames({required this.frames, required this.durationsMs});
 }
