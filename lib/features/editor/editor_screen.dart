@@ -11,14 +11,17 @@
 library;
 
 import 'dart:async';
-import 'dart:typed_data';
+import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
 import '../../app/di.dart';
 import '../../app/theme/tokens.dart';
+import '../../domain/models.dart';
 import 'editor_export_service.dart';
 import 'editor_project.dart';
 import 'editor_state.dart';
@@ -890,12 +893,13 @@ class _SaveButtonState extends ConsumerState<_SaveButton> {
     );
 
     EditorExportException? failure;
+    Sticker? saved;
     try {
       final controller = ref.read(
         editorControllerProvider(widget.args).notifier,
       );
       final project = await controller.persistWorkingState();
-      await ref
+      saved = await ref
           .read(editorExportServiceProvider)
           .renderAndSave(
             packIdentifier: widget.args.packIdentifier,
@@ -916,7 +920,35 @@ class _SaveButtonState extends ConsumerState<_SaveButton> {
       return;
     }
 
-    if (context.mounted) context.pop(true);
+    await _playPeelAnimation(saved!);
+
+    if (!mounted) return;
+    context.pop(true);
+  }
+
+  /// Plays the "peel off the sheet" celebration before the editor pops —
+  /// skipped entirely under reduced motion. The overlay only ever exists
+  /// here, on the success path, so a failed save can never strand it.
+  Future<void> _playPeelAnimation(Sticker sticker) async {
+    if (!mounted) return;
+    if (MediaQuery.disableAnimationsOf(context)) return;
+
+    final overlayState = Overlay.of(context, rootOverlay: true);
+    final completer = Completer<void>();
+    final entry = OverlayEntry(
+      builder: (context) => _PeelToSaveOverlay(
+        filePath: sticker.filePath,
+        onFinished: () {
+          if (!completer.isCompleted) completer.complete();
+        },
+      ),
+    );
+    overlayState.insert(entry);
+    try {
+      await completer.future;
+    } finally {
+      entry.remove();
+    }
   }
 
   Future<bool?> _showSaveFailure(EditorExportException failure) {
@@ -982,6 +1014,168 @@ class _SavingDialog extends StatelessWidget {
                 ),
               ),
             ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// A brief "peel off the sticker sheet" celebration shown after a
+/// successful save: the sticker lifts and rotates slightly (phase 1), then
+/// flies down off-screen while shrinking and fading (phase 2). Fires
+/// [onFinished] once, when phase 2 completes.
+class _PeelToSaveOverlay extends StatefulWidget {
+  const _PeelToSaveOverlay({required this.filePath, required this.onFinished});
+
+  final String filePath;
+  final VoidCallback onFinished;
+
+  @override
+  State<_PeelToSaveOverlay> createState() => _PeelToSaveOverlayState();
+}
+
+class _PeelToSaveOverlayState extends State<_PeelToSaveOverlay>
+    with SingleTickerProviderStateMixin {
+  static const _peelDuration = Duration(milliseconds: 180);
+  static const _flyDuration = Duration(milliseconds: 270);
+  static final double _peelWeight =
+      _peelDuration.inMicroseconds /
+      (_peelDuration + _flyDuration).inMicroseconds;
+
+  late final AnimationController _controller;
+  late final Animation<double> _scale;
+  late final Animation<double> _rotationDegrees;
+  late final Animation<double> _flyProgress;
+  late final Animation<double> _opacity;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = AnimationController(
+      vsync: this,
+      duration: _peelDuration + _flyDuration,
+    );
+
+    _scale = TweenSequence<double>([
+      TweenSequenceItem(
+        tween: Tween(
+          begin: 1.0,
+          end: 1.06,
+        ).chain(CurveTween(curve: Curves.easeOutBack)),
+        weight: _peelWeight,
+      ),
+      TweenSequenceItem(
+        tween: Tween(
+          begin: 1.06,
+          end: 0.7,
+        ).chain(CurveTween(curve: Curves.easeInCubic)),
+        weight: 1 - _peelWeight,
+      ),
+    ]).animate(_controller);
+
+    _rotationDegrees = TweenSequence<double>([
+      TweenSequenceItem(
+        tween: Tween(
+          begin: 0.0,
+          end: -4.0,
+        ).chain(CurveTween(curve: Curves.easeOutBack)),
+        weight: _peelWeight,
+      ),
+      TweenSequenceItem(tween: ConstantTween(-4.0), weight: 1 - _peelWeight),
+    ]).animate(_controller);
+
+    _flyProgress = TweenSequence<double>([
+      TweenSequenceItem(tween: ConstantTween(0.0), weight: _peelWeight),
+      TweenSequenceItem(
+        tween: Tween(
+          begin: 0.0,
+          end: 1.0,
+        ).chain(CurveTween(curve: Curves.easeInCubic)),
+        weight: 1 - _peelWeight,
+      ),
+    ]).animate(_controller);
+
+    _opacity = TweenSequence<double>([
+      TweenSequenceItem(tween: ConstantTween(1.0), weight: _peelWeight),
+      TweenSequenceItem(
+        tween: Tween(
+          begin: 1.0,
+          end: 0.0,
+        ).chain(CurveTween(curve: Curves.easeInCubic)),
+        weight: 1 - _peelWeight,
+      ),
+    ]).animate(_controller);
+
+    // Fire-and-forget: the pop must never wait on the platform channel.
+    unawaited(HapticFeedback.mediumImpact());
+    _controller.addStatusListener(_handleStatusChange);
+    _controller.forward();
+  }
+
+  void _handleStatusChange(AnimationStatus status) {
+    if (status != AnimationStatus.completed) return;
+    unawaited(HapticFeedback.lightImpact());
+    widget.onFinished();
+  }
+
+  @override
+  void dispose() {
+    _controller.removeStatusListener(_handleStatusChange);
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.colors;
+    final size = MediaQuery.sizeOf(context);
+    final side = math.min(size.width, size.height) * 0.6;
+    // Far enough to clear the bottom of the screen from a centered start.
+    final flyDistance = size.height / 2 + side;
+
+    return KeyedSubtree(
+      key: const Key('editorPeelOverlay'),
+      child: AnimatedBuilder(
+        animation: _controller,
+        builder: (context, child) {
+          return Stack(
+            children: [
+              ModalBarrier(
+                dismissible: false,
+                color: colors.ink.withValues(alpha: 0.32),
+              ),
+              Center(
+                child: Opacity(
+                  opacity: _opacity.value,
+                  child: Transform.translate(
+                    offset: Offset(0, _flyProgress.value * flyDistance),
+                    child: Transform.rotate(
+                      angle: _rotationDegrees.value * math.pi / 180,
+                      child: Transform.scale(
+                        scale: _scale.value,
+                        child: child,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          );
+        },
+        child: SizedBox(
+          width: side,
+          height: side,
+          child: Material(
+            color: colors.surfaceRaised,
+            borderRadius: BorderRadius.circular(AppRadii.card),
+            clipBehavior: Clip.antiAlias,
+            child: Image.file(
+              File(widget.filePath),
+              fit: BoxFit.contain,
+              errorBuilder: (context, error, stackTrace) =>
+                  ColoredBox(color: colors.surfaceRaised),
+            ),
           ),
         ),
       ),

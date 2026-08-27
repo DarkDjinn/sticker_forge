@@ -37,6 +37,7 @@ import 'package:sticker_forge/features/editor/editor_screen.dart';
 import 'package:sticker_forge/features/packs/pack_detail_screen.dart';
 import 'package:sticker_forge/features/packs/pack_list_screen.dart';
 import 'package:sticker_forge/features/packs/providers.dart';
+import 'package:sticker_forge/features/export/animated_sticker_import_service.dart';
 import 'package:sticker_forge/features/export/sticker_import_service.dart';
 import 'package:sticker_forge/features/whatsapp/providers.dart';
 import 'package:sticker_forge/features/whatsapp/whatsapp_service.dart';
@@ -78,6 +79,7 @@ Future<FakePackDao> _pumpDetail(
   PackInstallState business = PackInstallState.whatsappUnavailable,
   FakeImagePickService? imagePick,
   FakeStickerImportService? importService,
+  FakeAnimatedStickerImportService? animatedImportService,
   FakeWhatsAppService? whatsAppService,
   FakePackPublisher? packPublisher,
 }) async {
@@ -109,6 +111,10 @@ Future<FakePackDao> _pumpDetail(
           imagePickServiceProvider.overrideWithValue(imagePick),
         if (importService != null)
           stickerImportServiceProvider.overrideWithValue(importService),
+        if (animatedImportService != null)
+          animatedStickerImportServiceProvider.overrideWithValue(
+            animatedImportService,
+          ),
         if (whatsAppService != null)
           whatsAppServiceProvider.overrideWithValue(whatsAppService),
         if (packPublisher != null)
@@ -619,6 +625,155 @@ void main() {
       await _resetGlobalRouterToRoot(tester);
       await _endTest(tester);
     });
+  });
+
+  group('add sticker for an animated pack', () {
+    testWidgets(
+      "'Add sticker' skips the source sheet and picks straight from the "
+      'gallery, then imports through the animated pipeline',
+      (tester) async {
+        final pack = buildPack(
+          identifier: 'p1',
+          name: 'Gifs',
+          isAnimated: true,
+          stickerCount: 0,
+        );
+        final newSticker = buildSticker(id: 'new-sticker', sortOrder: 0);
+        // Same real-delay rationale as FakeStickerImportService.importDelay:
+        // without it every step is microtask-only and the dialog would
+        // never be observed as shown.
+        final animatedImportService = FakeAnimatedStickerImportService(
+          importResult: newSticker,
+          importDelay: const Duration(milliseconds: 50),
+        );
+        final imagePick = FakeImagePickService(
+          bytesToReturn: Uint8List.fromList([9, 9, 9]),
+        );
+
+        await _pumpDetail(
+          tester,
+          pack: pack,
+          imagePick: imagePick,
+          animatedImportService: animatedImportService,
+        );
+
+        await tester.tap(find.byIcon(Icons.add));
+        await tester.pump();
+        expect(find.text('Add a sticker'), findsNothing);
+        expect(find.text('Making your sticker'), findsOneWidget);
+
+        await tester.pump(const Duration(milliseconds: 400));
+        expect(find.text('Making your sticker'), findsNothing);
+        expect(find.textContaining('did not become a sticker'), findsNothing);
+        expect(imagePick.pickCount, 1);
+        expect(animatedImportService.importCalls, hasLength(1));
+
+        await _endTest(tester);
+      },
+    );
+
+    testWidgets('a cancelled gallery pick does nothing', (tester) async {
+      final pack = buildPack(
+        identifier: 'p1',
+        name: 'Gifs',
+        isAnimated: true,
+        stickerCount: 0,
+      );
+      final imagePick = FakeImagePickService();
+      final animatedImportService = FakeAnimatedStickerImportService();
+
+      await _pumpDetail(
+        tester,
+        pack: pack,
+        imagePick: imagePick,
+        animatedImportService: animatedImportService,
+      );
+
+      await tester.tap(find.byIcon(Icons.add));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+
+      expect(imagePick.pickCount, 1);
+      expect(animatedImportService.importCalls, isEmpty);
+      expect(find.text('Making your sticker'), findsNothing);
+
+      await _endTest(tester);
+    });
+
+    testWidgets(
+      'a failure shows the sheet with the exception message verbatim, and '
+      'Try again re-picks',
+      (tester) async {
+        final pack = buildPack(
+          identifier: 'p1',
+          name: 'Gifs',
+          isAnimated: true,
+          stickerCount: 0,
+        );
+        const failureMessage =
+            "That image isn't animated — import it as a regular sticker";
+        final animatedImportService = FakeAnimatedStickerImportService(
+          importError: const AnimatedStickerImportException(
+            'not_animated',
+            failureMessage,
+          ),
+        );
+        final imagePick = FakeImagePickService(
+          bytesToReturn: Uint8List.fromList([1, 2, 3]),
+        );
+
+        await _pumpDetail(
+          tester,
+          pack: pack,
+          imagePick: imagePick,
+          animatedImportService: animatedImportService,
+        );
+
+        await tester.tap(find.byIcon(Icons.add));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 400));
+
+        expect(
+          find.text('This image did not become a sticker'),
+          findsOneWidget,
+        );
+        expect(find.text(failureMessage), findsOneWidget);
+        expect(imagePick.pickCount, 1);
+
+        await tester.tap(find.widgetWithText(FilledButton, 'Try again'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 400));
+
+        expect(imagePick.pickCount, 2);
+        expect(animatedImportService.importCalls, hasLength(2));
+
+        await _endTest(tester);
+      },
+    );
+
+    testWidgets(
+      'an animated pack never offers Edit sticker, since animated stickers '
+      'have no saved editor project to reopen',
+      (tester) async {
+        final sticker = buildSticker(id: 'a', sortOrder: 0);
+        final pack = buildPack(
+          identifier: 'p1',
+          name: 'Gifs',
+          isAnimated: true,
+          stickers: [sticker],
+        );
+        await _pumpDetail(tester, pack: pack);
+
+        await tester.tap(find.byKey(const ValueKey('a')));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 400));
+
+        expect(find.text('This sticker'), findsOneWidget);
+        expect(find.widgetWithText(TextButton, 'Edit sticker'), findsNothing);
+
+        await _endTest(tester);
+      },
+    );
   });
 
   group('edit an existing sticker', () {

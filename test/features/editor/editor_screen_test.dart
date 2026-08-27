@@ -46,10 +46,10 @@
 //   `pump(duration)` is enough for those.
 
 import 'dart:io';
-import 'dart:typed_data';
 
 import 'package:drift/native.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:go_router/go_router.dart';
@@ -180,6 +180,31 @@ Future<void> _settle(WidgetTester tester, bool Function() ready) async {
 EditorArgs _args() =>
     const EditorArgs(packIdentifier: _packId, stickerId: _stickerId);
 
+/// Records every call sent over the platform method channel (haptics,
+/// clipboard, etc.) — used to assert the peel-to-save animation's
+/// `HapticFeedback.mediumImpact`/`lightImpact` calls fire in order. Reset in
+/// an `addTearDown` so a later test's default handler isn't left clobbered.
+List<MethodCall> _capturePlatformCalls() {
+  final calls = <MethodCall>[];
+  TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+      .setMockMethodCallHandler(SystemChannels.platform, (call) async {
+        calls.add(call);
+        return null;
+      });
+  addTearDown(() {
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(SystemChannels.platform, null);
+  });
+  return calls;
+}
+
+/// The `HapticFeedbackType.*` argument of every recorded
+/// `HapticFeedback.vibrate` platform call, in call order.
+List<Object?> _hapticTypes(List<MethodCall> calls) => calls
+    .where((call) => call.method == 'HapticFeedback.vibrate')
+    .map((call) => call.arguments)
+    .toList();
+
 /// Everything a test needs after the screen is on screen: the resolved
 /// container (for session/notifier assertions), the fake export service
 /// (for call assertions), and the in-flight `push` future so a test can
@@ -210,6 +235,7 @@ Future<_Harness> _pumpEditor(
   bool segmentationAvailable = false,
   EditorExportException? exportFailure,
   Duration renderDelay = Duration.zero,
+  bool reducedMotion = false,
 }) async {
   final storage = FileStorageService(rootProvider: () async => tempDir);
   final exportService = _FakeEditorExportService(
@@ -258,9 +284,17 @@ Future<_Harness> _pumpEditor(
   await tester.pumpWidget(
     UncontrolledProviderScope(
       container: container,
-      child: MaterialApp.router(
-        theme: buildAppTheme(Brightness.light),
-        routerConfig: router,
+      // WidgetsApp/MaterialApp don't wrap their own MediaQuery — they rely
+      // on the ambient one — so this reaches EditorScreen's
+      // MediaQuery.disableAnimationsOf check untouched.
+      child: MediaQuery(
+        data: MediaQueryData.fromView(
+          tester.view,
+        ).copyWith(disableAnimations: reducedMotion),
+        child: MaterialApp.router(
+          theme: buildAppTheme(Brightness.light),
+          routerConfig: router,
+        ),
       ),
     ),
   );
@@ -465,8 +499,10 @@ void main() {
 
   group('save flow', () {
     testWidgets(
-      'happy path persists, calls renderAndSave once with the right ids, and pops with true',
+      'happy path persists, calls renderAndSave once with the right ids, plays '
+      'the peel animation with haptics in order, and pops with true',
       (tester) async {
+        final platformCalls = _capturePlatformCalls();
         final harness = await _pumpEditor(
           tester,
           tempDir: tempDir,
@@ -489,6 +525,63 @@ void main() {
         expect(harness.exportService.calls.single.packIdentifier, _packId);
         expect(harness.exportService.calls.single.stickerId, _stickerId);
         expect(harness.session().isDirty, isFalse);
+
+        // The overlay mounts on the next frame after the dialog closes,
+        // firing the "lift off the sheet" haptic in its initState.
+        await tester.pump();
+        expect(find.byKey(const Key('editorPeelOverlay')), findsOneWidget);
+        expect(_hapticTypes(platformCalls), [
+          'HapticFeedbackType.mediumImpact',
+        ]);
+
+        // Phase 1 "peel" (~180ms).
+        await tester.pump(const Duration(milliseconds: 180));
+        expect(find.byKey(const Key('editorPeelOverlay')), findsOneWidget);
+        expect(_hapticTypes(platformCalls), [
+          'HapticFeedbackType.mediumImpact',
+        ]);
+
+        // Phase 2 "fly away" (~270ms) completes the animation, firing the
+        // closing haptic and letting the editor pop.
+        await tester.pump(const Duration(milliseconds: 270));
+        await tester.pump();
+
+        expect(find.byKey(const Key('editorPeelOverlay')), findsNothing);
+        expect(_hapticTypes(platformCalls), [
+          'HapticFeedbackType.mediumImpact',
+          'HapticFeedbackType.lightImpact',
+        ]);
+        expect(await harness.pushResult, isTrue);
+
+        await _endTest(tester);
+      },
+    );
+
+    testWidgets(
+      'reduced motion skips the peel overlay and haptics entirely, still pops true',
+      (tester) async {
+        final platformCalls = _capturePlatformCalls();
+        final harness = await _pumpEditor(
+          tester,
+          tempDir: tempDir,
+          db: db,
+          sourcePng: sourcePng,
+          renderDelay: const Duration(milliseconds: 30),
+          reducedMotion: true,
+        );
+
+        await tester.tap(find.byKey(const Key('editorSaveButton')));
+        await tester.pump();
+        await _settle(
+          tester,
+          () => find.text('Saving sticker').evaluate().isEmpty,
+        );
+
+        // No extra latency budget spent on an overlay that never mounts.
+        await tester.pump();
+
+        expect(find.byKey(const Key('editorPeelOverlay')), findsNothing);
+        expect(_hapticTypes(platformCalls), isEmpty);
         expect(await harness.pushResult, isTrue);
 
         await _endTest(tester);
@@ -525,6 +618,7 @@ void main() {
       'a failure shows the message with Close/Try again; Close does not rerun, Try again reruns once',
       (tester) async {
         const failureMessage = 'Rendering failed — try again';
+        final platformCalls = _capturePlatformCalls();
         final harness = await _pumpEditor(
           tester,
           tempDir: tempDir,
@@ -550,6 +644,9 @@ void main() {
         expect(find.text('This sticker did not save'), findsOneWidget);
         expect(find.text(failureMessage), findsOneWidget);
         expect(harness.exportService.calls, hasLength(1));
+        // A failed save never shows the peel overlay or fires its haptics.
+        expect(find.byKey(const Key('editorPeelOverlay')), findsNothing);
+        expect(_hapticTypes(platformCalls), isEmpty);
 
         await tester.tap(find.byKey(const Key('editorSaveFailureCloseButton')));
         await tester.pump();
@@ -583,6 +680,11 @@ void main() {
 
         expect(harness.exportService.calls, hasLength(3));
         expect(await harness.pushResult, isTrue);
+        // The eventual successful retry still plays the full peel animation.
+        expect(_hapticTypes(platformCalls), [
+          'HapticFeedbackType.mediumImpact',
+          'HapticFeedbackType.lightImpact',
+        ]);
 
         await _endTest(tester);
       },

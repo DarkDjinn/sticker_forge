@@ -18,6 +18,7 @@ import '../../app/theme/tokens.dart';
 import '../../common/widgets/checkerboard.dart';
 import '../../domain/models.dart';
 import '../../domain/pack_validator.dart';
+import '../export/animated_sticker_import_service.dart';
 import '../export/sticker_import_service.dart';
 import '../whatsapp/providers.dart';
 import '../whatsapp/whatsapp_service.dart';
@@ -119,7 +120,16 @@ class _PackDetailView extends ConsumerWidget {
   /// 'Add sticker' opens a source sheet first: photos and camera both route
   /// through the editor (cutout/refine/outline/text before saving); 'Import
   /// as-is' keeps the direct path for users with ready-made sticker files.
+  ///
+  /// An animated pack skips the sheet entirely: the editor and import-as-is
+  /// flows only handle static images, so there is only one path — pick a
+  /// GIF/animated image and run it through the animated pipeline.
   Future<void> _addSticker(BuildContext context, WidgetRef ref) async {
+    if (pack.isAnimated) {
+      await _pickAndImportAnimated(context, ref);
+      return;
+    }
+
     final choice = await showModalBottomSheet<_AddStickerChoice>(
       context: context,
       useSafeArea: true,
@@ -216,6 +226,77 @@ class _PackDetailView extends ConsumerWidget {
       useSafeArea: true,
       builder: (sheetContext) => _SheetShell(
         title: 'This photo did not become a sticker',
+        children: [
+          Text(
+            failure.message,
+            style: Theme.of(sheetContext).textTheme.bodyMedium,
+          ),
+          const SizedBox(height: AppSpacing.x5),
+          FilledButton(
+            onPressed: () => Navigator.of(sheetContext).pop(true),
+            child: const Text('Try again'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  // --- Add a sticker (animated packs) ---------------------------------------
+
+  Future<void> _pickAndImportAnimated(
+    BuildContext context,
+    WidgetRef ref,
+  ) async {
+    final bytes = await ref.read(imagePickServiceProvider).pickImageBytes();
+    if (bytes == null || !context.mounted) return;
+    await _importAnimated(context, ref, bytes);
+  }
+
+  Future<void> _importAnimated(
+    BuildContext context,
+    WidgetRef ref,
+    Uint8List bytes,
+  ) async {
+    final navigator = Navigator.of(context, rootNavigator: true);
+    unawaited(
+      showDialog<void>(
+        context: context,
+        barrierDismissible: false,
+        builder: (context) => const _ImportProgressDialog(),
+      ),
+    );
+
+    AnimatedStickerImportException? failure;
+    try {
+      await ref
+          .read(animatedStickerImportServiceProvider)
+          .importAnimatedImageAsSticker(
+            packIdentifier: pack.identifier,
+            imageBytes: bytes,
+          );
+    } on AnimatedStickerImportException catch (error) {
+      failure = error;
+    } finally {
+      if (navigator.mounted) navigator.pop();
+    }
+
+    // Success needs no toast: the new cell scaling into the grid is the
+    // feedback.
+    if (failure == null || !context.mounted) return;
+    final retry = await _showAnimatedImportFailure(context, failure);
+    if (retry != true || !context.mounted) return;
+    await _pickAndImportAnimated(context, ref);
+  }
+
+  Future<bool?> _showAnimatedImportFailure(
+    BuildContext context,
+    AnimatedStickerImportException failure,
+  ) {
+    return showModalBottomSheet<bool>(
+      context: context,
+      useSafeArea: true,
+      builder: (sheetContext) => _SheetShell(
+        title: 'This image did not become a sticker',
         children: [
           Text(
             failure.message,

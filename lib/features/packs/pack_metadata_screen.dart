@@ -85,6 +85,7 @@ class _MetadataFormState extends ConsumerState<_MetadataForm> {
   bool _submitting = false;
   bool _trayWorking = false;
   late String _trayImagePath;
+  bool _isAnimated = false;
 
   bool get _isEditing => widget.existingPack != null;
 
@@ -130,7 +131,7 @@ class _MetadataFormState extends ConsumerState<_MetadataForm> {
           name: name,
           publisher: publisher,
           trayImagePath: '',
-          isAnimated: false,
+          isAnimated: _isAnimated,
           imageDataVersion: 1,
           createdAt: now,
           updatedAt: now,
@@ -244,6 +245,20 @@ class _MetadataFormState extends ConsumerState<_MetadataForm> {
                       textInputAction: TextInputAction.done,
                       validator: _requiredPublisher,
                     ),
+                    if (!_isEditing) ...[
+                      const SizedBox(height: AppSpacing.x4),
+                      SwitchListTile(
+                        contentPadding: EdgeInsets.zero,
+                        value: _isAnimated,
+                        onChanged: (value) =>
+                            setState(() => _isAnimated = value),
+                        title: const Text('Animated pack'),
+                        subtitle: const Text(
+                          "Stickers in this pack will be GIFs or animated "
+                          "images — this can't be changed later",
+                        ),
+                      ),
+                    ],
                   ],
                 ),
               ),

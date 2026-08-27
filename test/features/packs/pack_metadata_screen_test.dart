@@ -119,6 +119,65 @@ void main() {
         expect(created.name, 'Cats');
         expect(created.publisher, 'Acme');
         expect(created.identifier, isNotEmpty);
+        expect(created.isAnimated, isFalse);
+
+        await _resetGlobalRouterToRoot(tester);
+        await _endTest(tester);
+      },
+    );
+
+    testWidgets(
+      'the animated pack switch defaults off, is labeled for sentence-case '
+      'copy, and flipping it before submit creates the pack as animated',
+      (tester) async {
+        final fakeDao = FakePackDao();
+        addTearDown(fakeDao.database.close);
+
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [packDaoProvider.overrideWithValue(fakeDao)],
+            child: const StickerForgeApp(),
+          ),
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 400));
+
+        // Reached the same way as the plain create-flow test above: the
+        // list screen's empty-state button opens the real 'packCreate'
+        // route, which _submit needs for its post-submit navigation.
+        await tester.tap(
+          find.widgetWithText(FilledButton, 'Make your first sticker'),
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 400));
+
+        expect(find.byType(PackMetadataScreen), findsOneWidget);
+
+        final switchTile = find.byType(SwitchListTile);
+        expect(switchTile, findsOneWidget);
+        expect(tester.widget<SwitchListTile>(switchTile).value, isFalse);
+        expect(find.text('Animated pack'), findsOneWidget);
+        expect(
+          find.text(
+            "Stickers in this pack will be GIFs or animated images — "
+            "this can't be changed later",
+          ),
+          findsOneWidget,
+        );
+
+        await tester.enterText(find.byType(TextFormField).at(0), 'Gifs');
+        await tester.enterText(find.byType(TextFormField).at(1), 'Acme');
+        await tester.tap(switchTile);
+        await tester.pump();
+
+        expect(tester.widget<SwitchListTile>(switchTile).value, isTrue);
+
+        await tester.tap(find.widgetWithText(FilledButton, 'Create pack'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 400));
+
+        expect(fakeDao.createPackCalls, hasLength(1));
+        expect(fakeDao.createPackCalls.single.isAnimated, isTrue);
 
         await _resetGlobalRouterToRoot(tester);
         await _endTest(tester);
@@ -163,6 +222,8 @@ void main() {
 
         expect(find.byType(PackMetadataScreen), findsOneWidget);
         expect(find.text('Change icon'), findsOneWidget);
+        expect(find.byType(SwitchListTile), findsNothing);
+        expect(find.text('Animated pack'), findsNothing);
         expect(
           tester
               .widget<TextFormField>(find.byType(TextFormField).at(0))

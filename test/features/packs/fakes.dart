@@ -19,6 +19,9 @@ import 'package:sticker_forge/data/database.dart';
 import 'package:sticker_forge/data/file_storage_service.dart';
 import 'package:sticker_forge/data/pack_dao.dart';
 import 'package:sticker_forge/domain/models.dart';
+import 'package:sticker_forge/features/export/animated_frame_extractor.dart';
+import 'package:sticker_forge/features/export/animated_sticker_import_service.dart';
+import 'package:sticker_forge/features/export/animated_webp_encoder.dart';
 import 'package:sticker_forge/features/export/pack_publisher.dart';
 import 'package:sticker_forge/features/export/sticker_import_service.dart';
 import 'package:sticker_forge/features/export/webp_encoder.dart';
@@ -179,6 +182,60 @@ class FakeStickerImportService extends StickerImportService {
   }) async {
     trayCalls.add(imageBytes);
     return trayPathResult;
+  }
+}
+
+/// Never decodes/encodes a real animation; returns a configured [Sticker]
+/// or throws a configured [AnimatedStickerImportException], recording every
+/// call. Mirrors [FakeStickerImportService]'s shape and [importDelay] intent.
+class FakeAnimatedStickerImportService extends AnimatedStickerImportService {
+  FakeAnimatedStickerImportService({
+    this.importResult,
+    this.importError,
+    this.importDelay = Duration.zero,
+  }) : super(
+         extractor: const AnimatedFrameExtractor(),
+         encoder: AnimatedWebPEncoder(),
+         storage: FileStorageService(
+           rootProvider: () async => Directory.systemTemp,
+         ),
+         dao: PackDao(AppDatabase(NativeDatabase.memory())),
+         staticImport: StickerImportService(
+           encoder: WebPEncoder(),
+           storage: FileStorageService(
+             rootProvider: () async => Directory.systemTemp,
+           ),
+           dao: PackDao(AppDatabase(NativeDatabase.memory())),
+         ),
+       );
+
+  Sticker? importResult;
+  AnimatedStickerImportException? importError;
+
+  /// See [FakeStickerImportService.importDelay]'s doc comment for why this
+  /// exists and defaults to zero.
+  Duration importDelay;
+
+  final List<Uint8List> importCalls = [];
+
+  @override
+  Future<Sticker> importAnimatedImageAsSticker({
+    required String packIdentifier,
+    required Uint8List imageBytes,
+    List<String> emojis = const ['🙂'],
+    bool autoGenerateTrayIfMissing = true,
+  }) async {
+    importCalls.add(imageBytes);
+    if (importDelay > Duration.zero) await Future<void>.delayed(importDelay);
+    final error = importError;
+    if (error != null) throw error;
+    final sticker = importResult;
+    if (sticker == null) {
+      throw StateError(
+        'FakeAnimatedStickerImportService.importResult was not set',
+      );
+    }
+    return sticker;
   }
 }
 
