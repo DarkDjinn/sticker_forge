@@ -184,6 +184,9 @@ void main() {
       final session = await settle(container, args);
 
       expect(session.project.sourceImageName, 'source.png');
+      expect(session.project.outline.enabled, isFalse);
+      expect(session.project.outline.width, 8.0);
+      expect(session.project.outline.colorArgb, 0xFFFFFFFF);
       expect(session.project.maskImageName, isNull);
       expect(session.sourceImage.width, _sourceSide);
       expect(session.maskImage, isNotNull);
@@ -286,7 +289,7 @@ void main() {
       expect(controller.takeLastError(), isNull);
     });
 
-    test('treats "no subject found" as no mask and no error', () async {
+    test('treats "no subject found" as no mask and a one-shot message', () async {
       final segmentation = _FakeSegmentationService(
         available: true,
         onSegment: (_, _, _) async => null,
@@ -298,6 +301,10 @@ void main() {
       final session = await settle(container, args);
 
       expect(session.maskImage, isNull);
+      expect(
+        controller.takeLastError(),
+        'Couldn\'t find a subject — erase the background yourself.',
+      );
       expect(controller.takeLastError(), isNull);
     });
   });
@@ -571,6 +578,39 @@ void main() {
       expect(session.isSegmenting, isFalse);
       expect(session.canUndo, isFalse);
       expect(controller.takeLastError(), 'offline');
+      expect(controller.takeLastError(), isNull);
+    });
+
+    test('no subject on rerun keeps the mask and reports once', () async {
+      final firstMask = _patternMask(_sourceSide * _sourceSide);
+      var call = 0;
+      final segmentation = _FakeSegmentationService(
+        available: true,
+        onSegment: (rgba, width, height) async {
+          if (call++ == 0) {
+            return SegmentationResult(
+              mask: firstMask,
+              width: width,
+              height: height,
+            );
+          }
+          return null;
+        },
+      );
+      final container = buildContainer(segmentation);
+      final args = newStickerArgs();
+      final controller = await openEditor(container, args);
+      await settle(container, args);
+
+      await controller.rerunSegmentation();
+      final session = sessionOf(container, args);
+
+      expect(await _maskBytesOf(session.maskImage!), firstMask);
+      expect(session.canUndo, isFalse);
+      expect(
+        controller.takeLastError(),
+        'Couldn\'t find a subject — erase the background yourself.',
+      );
       expect(controller.takeLastError(), isNull);
     });
   });

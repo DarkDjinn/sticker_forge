@@ -49,6 +49,10 @@ const String _defaultTextLayerText = 'Tap to edit';
 const String _genericSegmentationFailure =
     'Auto cutout failed — you can still cut out manually.';
 
+/// Shown when the engine ran but found no foreground subject.
+const String _noSubjectFoundMessage =
+    'Couldn\'t find a subject — erase the background yourself.';
+
 /// Which tool is active; drives canvas gesture interpretation and the tool
 /// panel shown.
 ///
@@ -322,7 +326,12 @@ class EditorController extends AsyncNotifier<EditorSession> {
       await _encodePng(image),
     );
     _sourceImage = image;
-    _project = const EditorProject(sourceImageName: _sourceAssetName);
+    // Outline stays off until the user turns it on: a default ring around
+    // every erase stroke looks like the cutout failed.
+    _project = const EditorProject(
+      sourceImageName: _sourceAssetName,
+      outline: OutlineSettings(enabled: false),
+    );
     // Nothing is on the Sticker row yet, so the draft is unsaved by
     // definition.
     _isDirty = true;
@@ -442,6 +451,8 @@ class EditorController extends AsyncNotifier<EditorSession> {
       if (mask != null) {
         _mask = mask;
         await _regenerateMaskImage();
+      } else {
+        _lastError = _noSubjectFoundMessage;
       }
     } on SegmentationException catch (error) {
       _lastError = error.message;
@@ -470,6 +481,8 @@ class EditorController extends AsyncNotifier<EditorSession> {
         _mask = mask;
         await _regenerateMaskImage();
         _isDirty = true;
+      } else {
+        _lastError = _noSubjectFoundMessage;
       }
     } on SegmentationException catch (error) {
       _lastError = error.message;

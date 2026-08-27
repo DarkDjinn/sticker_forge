@@ -497,9 +497,30 @@ void main() {
       const Offset(180, 320),
     );
 
-    // At zoom 1 the frame fits the viewport on both axes, so panning is a
-    // no-op: any pan leaves the frame exactly where the centred layout puts
-    // it. (Regression: the frame used to be pushable 75% off-screen.)
+    // The sticker frame never moves or grows with zoom or pan.
+    expect(
+      editorCanvasFrameRect(viewport),
+      const Rect.fromLTWH(0, 140, 360, 360),
+    );
+    expect(
+      canvasToViewportPoint(
+        Offset.zero,
+        viewportSize: viewport,
+        zoom: 1,
+        pan: Offset.zero,
+      ),
+      isNot(
+        canvasToViewportPoint(
+          Offset.zero,
+          viewportSize: viewport,
+          zoom: 2.5,
+          pan: Offset.zero,
+        ),
+      ),
+    );
+
+    // At zoom 1 panning is a no-op: any pan is clamped to zero so the
+    // content stays exactly where the centred layout puts it.
     for (final runaway in const [Offset(10000, 10000), Offset(-321, 87)]) {
       expect(
         canvasToViewportPoint(
@@ -512,10 +533,8 @@ void main() {
       );
     }
 
-    // Zoomed to 2.5 the 900 px frame overflows both axes of 360x640: panning
-    // works but stops when the frame's edge reaches the viewport's edge —
-    // no gap can open. Frame origin ranges are x in [-540, 0], y in
-    // [-260, 0].
+    // Zoomed to 2.5, content pan is clamped to ±256*(2.5-1) = ±384 so the
+    // artwork still covers the (fixed) frame. Canvas (0,0) at those extremes:
     expect(
       canvasToViewportPoint(
         Offset.zero,
@@ -523,7 +542,7 @@ void main() {
         zoom: 2.5,
         pan: const Offset(10000, 10000),
       ),
-      const Offset(0, 0),
+      const Offset(0, 140),
     );
     expect(
       canvasToViewportPoint(
@@ -532,7 +551,7 @@ void main() {
         zoom: 2.5,
         pan: const Offset(-10000, -10000),
       ),
-      const Offset(-540, -260),
+      const Offset(-540, -400),
     );
   });
 
@@ -634,11 +653,19 @@ void main() {
       // the second finger abandoned it.
       expect(harness.session.maskImage, isNull);
       expect(harness.session.canUndo, isFalse);
+      expect(
+        tester.getSize(find.byType(EditorCanvas)),
+        const Size(_viewportSide, _viewportSide),
+      );
+      expect(
+        editorCanvasFrameRect(const Size(_viewportSide, _viewportSide)),
+        const Rect.fromLTWH(0, 0, _viewportSide, _viewportSide),
+      );
 
-      // The viewport is now at zoom 2 with the canvas centre still under the
-      // fingers, so screen (312,256) is 512-space (256,256) => source (4,4).
-      // At zoom 1 that same screen point would have been 512-space (312,256)
-      // => source pixel 5, so this pins the zoom as well as the mapping.
+      // The content is now at zoom 2 about the canvas centre (frame unmoved).
+      // Screen (312,256) is 512-space (284,256) => source (4,4). The default
+      // 24 px brush reaches pixel 4 but not pixel 5 (320), which a zoom-1
+      // tap at the same screen point would have erased.
       await tester.tapAt(const Offset(312, 256));
       await tester.pump();
       await settle(tester, () => harness.session.maskImage != null);
@@ -833,7 +860,11 @@ void main() {
     'the outline silhouette is dilated once and reused until what it is made '
     'of changes',
     (tester) async {
-      final harness = await pumpCanvas(tester, autoMask: _blockMask());
+      final harness = await pumpCanvas(
+        tester,
+        autoMask: _blockMask(),
+        outline: const OutlineSettings(),
+      );
 
       expect(harness.session.maskImage, isNotNull);
       expect(harness.session.project.outline.enabled, isTrue);

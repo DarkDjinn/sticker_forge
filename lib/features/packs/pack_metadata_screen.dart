@@ -2,6 +2,7 @@
 library;
 
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -86,6 +87,7 @@ class _MetadataFormState extends ConsumerState<_MetadataForm> {
   bool _submitting = false;
   bool _trayWorking = false;
   late String _trayImagePath;
+  Uint8List? _pendingTrayBytes;
   bool _isAnimated = false;
 
   bool get _isEditing => widget.existingPack != null;
@@ -139,6 +141,27 @@ class _MetadataFormState extends ConsumerState<_MetadataForm> {
           stickers: const [],
         );
         await ref.read(packDaoProvider).createPack(pack);
+        final pendingTray = _pendingTrayBytes;
+        if (pendingTray != null) {
+          try {
+            final path = await ref
+                .read(stickerImportServiceProvider)
+                .generateTrayFromImage(
+                  packIdentifier: pack.identifier,
+                  imageBytes: pendingTray,
+                );
+            await ref.read(packDaoProvider).updatePackMetadata(
+              pack.identifier,
+              trayImagePath: path,
+            );
+          } on StickerImportException catch (error) {
+            if (mounted) {
+              ScaffoldMessenger.of(context).showSnackBar(
+                SnackBar(content: Text(error.message)),
+              );
+            }
+          }
+        }
         if (!mounted) return;
         context.pushReplacementNamed(
           'packDetail',
@@ -151,8 +174,7 @@ class _MetadataFormState extends ConsumerState<_MetadataForm> {
   }
 
   Future<void> _changeTrayIcon() async {
-    final existingPack = widget.existingPack;
-    if (existingPack == null || _trayWorking) return;
+    if (_trayWorking) return;
 
     setState(() => _trayWorking = true);
     try {
@@ -160,6 +182,13 @@ class _MetadataFormState extends ConsumerState<_MetadataForm> {
           .read(imagePickServiceProvider)
           .pickImageBytes(maxDimension: kStaticPickMaxDimension);
       if (bytes == null) return;
+
+      final existingPack = widget.existingPack;
+      if (existingPack == null) {
+        if (!mounted) return;
+        setState(() => _pendingTrayBytes = bytes);
+        return;
+      }
 
       final path =
           await ref.read(stickerImportServiceProvider).generateTrayFromImage(
@@ -220,15 +249,14 @@ class _MetadataFormState extends ConsumerState<_MetadataForm> {
                 child: ListView(
                   padding: const EdgeInsets.all(AppSpacing.x4),
                   children: [
-                    if (existingPack != null) ...[
-                      _TraySection(
-                        seedId: existingPack.identifier,
-                        trayImagePath: _trayImagePath,
-                        working: _trayWorking,
-                        onChangeIcon: _changeTrayIcon,
-                      ),
-                      const SizedBox(height: AppSpacing.x6),
-                    ],
+                    _TraySection(
+                      seedId: existingPack?.identifier ?? 'new-pack',
+                      trayImagePath: _trayImagePath,
+                      previewBytes: _pendingTrayBytes,
+                      working: _trayWorking,
+                      onChangeIcon: _changeTrayIcon,
+                    ),
+                    const SizedBox(height: AppSpacing.x6),
                     TextFormField(
                       controller: _nameController,
                       decoration: const InputDecoration(labelText: 'Name'),
@@ -282,23 +310,28 @@ class _MetadataFormState extends ConsumerState<_MetadataForm> {
   }
 }
 
-/// Current tray preview plus the override action; edit-mode only, since a
-/// new pack's tray auto-generates from its first imported sticker.
+/// Current tray preview plus the add/change action. Create mode may pass
+/// [previewBytes] for a pick that has not been written to disk yet.
 class _TraySection extends StatelessWidget {
   const _TraySection({
     required this.seedId,
     required this.trayImagePath,
     required this.working,
     required this.onChangeIcon,
+    this.previewBytes,
   });
 
   final String seedId;
   final String trayImagePath;
+  final Uint8List? previewBytes;
   final bool working;
   final VoidCallback onChangeIcon;
 
   @override
   Widget build(BuildContext context) {
+    final hasPreview =
+        previewBytes != null || trayImagePath.isNotEmpty;
+
     return Row(
       crossAxisAlignment: CrossAxisAlignment.center,
       children: [
@@ -310,7 +343,16 @@ class _TraySection extends StatelessWidget {
             child: Stack(
               alignment: Alignment.center,
               children: [
-                if (trayImagePath.isEmpty)
+                if (previewBytes != null)
+                  Image.memory(
+                    previewBytes!,
+                    fit: BoxFit.cover,
+                    errorBuilder: (context, error, stackTrace) => Icon(
+                      Icons.image_outlined,
+                      color: context.colors.inkMuted,
+                    ),
+                  )
+                else if (trayImagePath.isEmpty)
                   Icon(
                     Icons.image_outlined,
                     color: context.colors.inkMuted,
@@ -343,7 +385,7 @@ class _TraySection extends StatelessWidget {
         Expanded(
           child: TextButton(
             onPressed: working ? null : onChangeIcon,
-            child: const Text('Change icon'),
+            child: Text(hasPreview ? 'Change icon' : 'Add icon'),
           ),
         ),
       ],

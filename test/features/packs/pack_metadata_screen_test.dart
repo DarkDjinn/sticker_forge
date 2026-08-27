@@ -11,6 +11,8 @@
 // - Every test ends by pumping a SizedBox to flush zero-duration cleanup
 //   timers before the framework's pending-timer leak check.
 
+import 'dart:typed_data';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -67,6 +69,7 @@ void main() {
         );
         await tester.pump();
 
+        expect(find.text('Add icon'), findsOneWidget);
         expect(find.text('Change icon'), findsNothing);
 
         await tester.tap(find.widgetWithText(FilledButton, 'Create pack'));
@@ -120,6 +123,65 @@ void main() {
         expect(created.publisher, 'Acme');
         expect(created.identifier, isNotEmpty);
         expect(created.isAnimated, isFalse);
+        expect(created.trayImagePath, isEmpty);
+
+        await _resetGlobalRouterToRoot(tester);
+        await _endTest(tester);
+      },
+    );
+
+    testWidgets(
+      'picking an icon on create generates the tray after the pack exists',
+      (tester) async {
+        final fakeDao = FakePackDao();
+        addTearDown(fakeDao.database.close);
+        final trayBytes = Uint8List.fromList(const [1, 2, 3, 4]);
+        final imagePick = FakeImagePickService(bytesToReturn: trayBytes);
+        final importService = FakeStickerImportService(
+          trayPathResult: '/tmp/tray.webp',
+        );
+
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              packDaoProvider.overrideWithValue(fakeDao),
+              imagePickServiceProvider.overrideWithValue(imagePick),
+              stickerImportServiceProvider.overrideWithValue(importService),
+            ],
+            child: const StickerForgeApp(),
+          ),
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 400));
+
+        await tester.tap(
+          find.widgetWithText(FilledButton, 'Make your first sticker'),
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 400));
+
+        expect(find.text('Add icon'), findsOneWidget);
+        await tester.tap(find.text('Add icon'));
+        await tester.pump();
+        await tester.pump();
+
+        expect(imagePick.pickCount, 1);
+        expect(find.text('Change icon'), findsOneWidget);
+
+        await tester.enterText(find.byType(TextFormField).at(0), 'Cats');
+        await tester.enterText(find.byType(TextFormField).at(1), 'Acme');
+        await tester.tap(find.widgetWithText(FilledButton, 'Create pack'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 400));
+
+        expect(fakeDao.createPackCalls, hasLength(1));
+        expect(importService.trayCalls, hasLength(1));
+        expect(importService.trayCalls.single, trayBytes);
+        expect(fakeDao.updatePackMetadataCalls, hasLength(1));
+        expect(
+          fakeDao.updatePackMetadataCalls.single.trayImagePath,
+          '/tmp/tray.webp',
+        );
 
         await _resetGlobalRouterToRoot(tester);
         await _endTest(tester);
@@ -262,7 +324,7 @@ void main() {
         await tester.pump(const Duration(milliseconds: 400));
 
         expect(find.byType(PackMetadataScreen), findsOneWidget);
-        expect(find.text('Change icon'), findsOneWidget);
+        expect(find.text('Add icon'), findsOneWidget);
         expect(find.byType(SwitchListTile), findsNothing);
         expect(find.text('Animated pack'), findsNothing);
         expect(

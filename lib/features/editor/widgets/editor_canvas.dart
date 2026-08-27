@@ -32,9 +32,9 @@ import '../mask_ops.dart';
 import '../segmentation_service.dart' show maskFromDecodedRgba;
 import '../subject_geometry.dart';
 
-/// Viewport zoom bounds. This is SCREEN-space navigation: it never touches
-/// the subject's own [LayerTransform], so nothing here reaches the exported
-/// sticker.
+/// Viewport zoom bounds. Zoom and pan move the artwork INSIDE a fixed
+/// sticker frame; they never touch the subject's own [LayerTransform], so
+/// nothing here reaches the exported sticker.
 const double _minZoom = 1.0;
 const double _maxZoom = 8.0;
 
@@ -117,8 +117,10 @@ Offset viewportToCanvasPoint(
   required double zoom,
   required Offset pan,
 }) {
-  return (localPoint - _frameOrigin(viewportSize, zoom, pan)) /
-      _viewScale(viewportSize, zoom);
+  final clamped = _clampContentPan(zoom, pan);
+  final displayed =
+      (localPoint - _frameOrigin(viewportSize)) / _viewportFit(viewportSize);
+  return (displayed - clamped - _canvasCenter) / zoom + _canvasCenter;
 }
 
 /// Inverse of [viewportToCanvasPoint].
@@ -129,42 +131,50 @@ Offset canvasToViewportPoint(
   required double zoom,
   required Offset pan,
 }) {
-  return canvasPoint * _viewScale(viewportSize, zoom) +
-      _frameOrigin(viewportSize, zoom, pan);
+  final clamped = _clampContentPan(zoom, pan);
+  final displayed =
+      (canvasPoint - _canvasCenter) * zoom + _canvasCenter + clamped;
+  return displayed * _viewportFit(viewportSize) + _frameOrigin(viewportSize);
 }
 
-/// Contain-fit of the 512 frame into [viewportSize] at zoom 1.
+/// The sticker frame's screen-space rect: always contain-fitted and centred,
+/// independent of zoom and pan.
+@visibleForTesting
+Rect editorCanvasFrameRect(Size viewportSize) {
+  final side = SubjectGeometry.canvasSide * _viewportFit(viewportSize);
+  final origin = _frameOrigin(viewportSize);
+  return Rect.fromLTWH(origin.dx, origin.dy, side, side);
+}
+
+/// Contain-fit of the 512 frame into [viewportSize].
 double _viewportFit(Size viewportSize) =>
     viewportSize.shortestSide / SubjectGeometry.canvasSide;
 
-/// 512-space -> screen-space scale factor.
+/// 512-space -> screen-space scale of the *content* (frame scale × zoom).
+/// Used to convert a screen-space drag into 512-space.
 double _viewScale(Size viewportSize, double zoom) =>
     _viewportFit(viewportSize) * zoom;
 
-/// Screen-space top-left of the sticker frame: centred in the viewport, then
-/// shifted by [pan] and clamped so the frame never fully leaves view.
-Offset _frameOrigin(Size viewportSize, double zoom, Offset pan) {
-  final side = SubjectGeometry.canvasSide * _viewScale(viewportSize, zoom);
-  final centred = _centredOrigin(viewportSize, side);
+const Offset _canvasCenter = Offset(
+  SubjectGeometry.canvasSide / 2,
+  SubjectGeometry.canvasSide / 2,
+);
+
+/// Screen-space top-left of the sticker frame. Zoom and pan never move this.
+Offset _frameOrigin(Size viewportSize) {
+  final side = SubjectGeometry.canvasSide * _viewportFit(viewportSize);
   return Offset(
-    _clampOriginAxis(centred.dx + pan.dx, side, viewportSize.width),
-    _clampOriginAxis(centred.dy + pan.dy, side, viewportSize.height),
+    (viewportSize.width - side) / 2,
+    (viewportSize.height - side) / 2,
   );
 }
 
-Offset _centredOrigin(Size viewportSize, double frameSide) => Offset(
-  (viewportSize.width - frameSide) / 2,
-  (viewportSize.height - frameSide) / 2,
-);
-
-/// Standard pan bounds: an axis where the frame fits inside the viewport is
-/// locked centred (panning it would only move the artwork away for no
-/// reason — at zoom 1 the frame cannot move at all); an axis where the
-/// zoomed frame overflows pans freely but never far enough for a gap to
-/// open between the frame's edge and the viewport's.
-double _clampOriginAxis(double origin, double frameSide, double viewportSide) {
-  if (frameSide <= viewportSide) return (viewportSide - frameSide) / 2;
-  return origin.clamp(viewportSide - frameSide, 0.0);
+/// Content pan in 512-space: locked at zoom 1, and at zoom > 1 limited so
+/// the scaled artwork still covers the frame.
+Offset _clampContentPan(double zoom, Offset pan) {
+  if (zoom <= 1) return Offset.zero;
+  final limit = _canvasCenter.dx * (zoom - 1);
+  return Offset(pan.dx.clamp(-limit, limit), pan.dy.clamp(-limit, limit));
 }
 
 class EditorCanvas extends ConsumerWidget {
@@ -436,13 +446,9 @@ class _EditorCanvasSurfaceState extends State<_EditorCanvasSurface> {
     pan: _pan,
   );
 
-  /// [_pan] with the frame-visibility clamp folded in, so a gesture baseline
+  /// [_pan] with the content-coverage clamp folded in, so a gesture baseline
   /// never starts from a position the viewport would not have honoured.
-  Offset _clampedPan(Size viewport) {
-    final side = SubjectGeometry.canvasSide * _viewScale(viewport, _zoom);
-    return _frameOrigin(viewport, _zoom, _pan) -
-        _centredOrigin(viewport, side);
-  }
+  Offset _clampedPan() => _clampContentPan(_zoom, _pan);
 
   // --- Gestures ----------------------------------------------------------
 
@@ -474,7 +480,7 @@ class _EditorCanvasSurfaceState extends State<_EditorCanvasSurface> {
         : null;
     final mode = _modeFor(details.pointerCount, canvasPoint, cropHandle);
     setState(() {
-      _pan = _clampedPan(viewport);
+      _pan = _clampedPan();
       _startZoom = _zoom;
       _startFocal = details.localFocalPoint;
       _startFocalCanvas = canvasPoint;
@@ -570,13 +576,17 @@ class _EditorCanvasSurfaceState extends State<_EditorCanvasSurface> {
 
   void _updateViewport(ScaleUpdateDetails details, Size viewport) {
     final zoom = (_startZoom * details.scale).clamp(_minZoom, _maxZoom);
-    final scale = _viewportFit(viewport) * zoom;
     // Keep the 512-space point the gesture started on under the fingers.
-    final origin = details.localFocalPoint - _startFocalCanvas * scale;
-    final side = SubjectGeometry.canvasSide * scale;
+    final displayed =
+        (details.localFocalPoint - _frameOrigin(viewport)) /
+        _viewportFit(viewport);
+    final pan =
+        displayed -
+        (_startFocalCanvas - _canvasCenter) * zoom -
+        _canvasCenter;
     setState(() {
       _zoom = zoom;
-      _pan = origin - _centredOrigin(viewport, side);
+      _pan = _clampContentPan(zoom, pan);
     });
   }
 
@@ -1327,15 +1337,27 @@ class _EditorCanvasPainter extends CustomPainter {
   @override
   void paint(Canvas canvas, Size size) {
     if (!size.isFinite || size.shortestSide <= 0) return;
+    final frameScale = _viewportFit(size);
     final viewScale = _viewScale(size, zoom);
-    final origin = _frameOrigin(size, zoom, pan);
-    final frameSide = SubjectGeometry.canvasSide * viewScale;
+    final origin = _frameOrigin(size);
+    final frameSide = SubjectGeometry.canvasSide * frameScale;
+    final contentPan = _clampContentPan(zoom, pan);
 
     canvas.drawRect(Offset.zero & size, Paint()..color = editorCanvasColor);
 
+    void applyFrameAndContent() {
+      canvas.translate(origin.dx, origin.dy);
+      canvas.scale(frameScale);
+      canvas.translate(
+        _canvasCenter.dx + contentPan.dx,
+        _canvasCenter.dy + contentPan.dy,
+      );
+      canvas.scale(zoom);
+      canvas.translate(-_canvasCenter.dx, -_canvasCenter.dy);
+    }
+
     canvas.save();
-    canvas.translate(origin.dx, origin.dy);
-    canvas.scale(viewScale);
+    applyFrameAndContent();
     canvas.clipRect(_canvasFrame);
     _paintCheckerboard(canvas);
     if (tool != EditorTool.crop) {
@@ -1351,14 +1373,13 @@ class _EditorCanvasPainter extends CustomPainter {
     if (tool == EditorTool.crop) {
       canvas.save();
       canvas.clipRect(Offset.zero & size);
-      canvas.translate(origin.dx, origin.dy);
-      canvas.scale(viewScale);
+      applyFrameAndContent();
       _paintCropPreview(canvas, viewScale);
       canvas.restore();
     }
 
     // The frame outline goes on last, in screen space, so it stays a hairline
-    // at every zoom level.
+    // at every zoom level. Zoom must not move or grow this rect.
     canvas.drawRect(
       Rect.fromLTWH(origin.dx, origin.dy, frameSide, frameSide)
           .deflate(_frameBorderWidth / 2),
