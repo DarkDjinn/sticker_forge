@@ -443,6 +443,9 @@ class _EditorCanvasSurfaceState extends State<_EditorCanvasSurface> {
         return pointerCount > 1 ? _GestureMode.viewport : _GestureMode.brush;
       case EditorTool.transform:
         return _GestureMode.subject;
+      // Placeholder until the crop tool's gestures land (crop-tool-0827 T1).
+      case EditorTool.crop:
+        return _GestureMode.viewport;
       case EditorTool.outline:
         return _GestureMode.viewport;
       case EditorTool.text:

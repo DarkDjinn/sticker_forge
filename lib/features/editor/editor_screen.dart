@@ -294,6 +294,9 @@ class _ToolPanel extends StatelessWidget {
     switch (session.tool) {
       case EditorTool.cutout:
         return _CutoutPanel(args: args, session: session);
+      // Placeholder until the crop panel lands (crop-tool-0827 T2).
+      case EditorTool.crop:
+        return const SizedBox.shrink();
       case EditorTool.transform:
         return _TransformPanel(args: args, session: session);
       case EditorTool.outline:

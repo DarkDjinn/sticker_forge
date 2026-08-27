@@ -51,7 +51,18 @@ const String _genericSegmentationFailure =
 
 /// Which tool is active; drives canvas gesture interpretation and the tool
 /// panel shown.
-enum EditorTool { cutout, transform, outline, text }
+///
+/// [crop]: the canvas shows the FULL raw source (no mask/outline/text)
+/// with the working crop rect overlaid; single-finger drags move/resize the
+/// rect (corner/edge/inside, chosen at gesture start), two fingers navigate
+/// the viewport, and each finished gesture commits exactly one
+/// [EditorController.setCropRect]. The rect lives in SOURCE pixel space
+/// (see [CropRect]), is clamped to the source bounds and to a minimum side
+/// of [minCropSourcePx].
+enum EditorTool { cutout, crop, transform, outline, text }
+
+/// Minimum crop side, in source image pixels.
+const double minCropSourcePx = 16.0;
 
 /// Immutable snapshot the UI renders each frame.
 class EditorSession {
