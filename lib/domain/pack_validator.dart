@@ -8,6 +8,29 @@ library;
 import 'models.dart';
 import 'sticker_specs.dart';
 
+/// Frame-level facts about an animated WebP, parsed from ANMF chunk headers
+/// (no bitstream decode). Produced by AssetInspector for animated files;
+/// null on [StickerAssetInfo.animation] for static files or when the ANMF
+/// chunks are missing/truncated (flag-only animation info).
+class AnimationInfo {
+  /// Per-frame durations in ms, in ANMF order. Never empty.
+  final List<int> frameDurationsMs;
+
+  /// True when the FIRST ANMF frame sits at offset (0,0) and covers the
+  /// full VP8X canvas — WhatsApp rests on frame 1 after looping, so a
+  /// partial first frame looks broken (the first-frame rule).
+  final bool firstFrameCoversCanvas;
+
+  const AnimationInfo({
+    required this.frameDurationsMs,
+    required this.firstFrameCoversCanvas,
+  });
+
+  int get frameCount => frameDurationsMs.length;
+
+  int get totalDurationMs => frameDurationsMs.fold(0, (sum, d) => sum + d);
+}
+
 /// Facts about an encoded image file, extracted by AssetInspector.
 class StickerAssetInfo {
   final int width;
@@ -23,6 +46,11 @@ class StickerAssetInfo {
 
   final ImageFormat format;
 
+  /// Frame-level animation facts; null for static files (and for animated
+  /// files whose frame chunks could not be parsed — validators must treat
+  /// that as "no frame-level findings", not as a pass or a failure).
+  final AnimationInfo? animation;
+
   const StickerAssetInfo({
     required this.width,
     required this.height,
@@ -30,6 +58,7 @@ class StickerAssetInfo {
     required this.hasAlpha,
     required this.isAnimated,
     required this.format,
+    this.animation,
   });
 }
 
@@ -68,10 +97,10 @@ enum ValidationCode {
   tooManyEmojis, // > 3
   noEmojis, // warning: emoji drive WhatsApp search
   accessibilityTextTooLong, // > 125 static / > 255 animated
-  // Reserved for Milestone 6 (animated frame parsing)
+  // Animated frame checks (Milestone 6; need StickerAssetInfo.animation)
   frameTooShort, // any frame < 8 ms
   animationTooLong, // total > 10 s
-  firstFrameIncomplete,
+  firstFrameIncomplete, // first ANMF frame does not cover the canvas
 }
 
 class ValidationIssue {

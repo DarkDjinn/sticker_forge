@@ -16,6 +16,7 @@ import UIKit
     // (FlutterEngine.h: `FlutterImplicitEngineBridge.applicationRegistrar`,
     // FlutterPlugin.h: `FlutterBaseRegistrar.messenger()`).
     WebPEncoderChannel.register(with: engineBridge.applicationRegistrar.messenger())
+    AnimatedWebPEncoderChannel.register(with: engineBridge.applicationRegistrar.messenger())
     WhatsAppBridge.register(with: engineBridge.applicationRegistrar.messenger())
     SegmentationChannel.register(with: engineBridge.applicationRegistrar.messenger())
   }

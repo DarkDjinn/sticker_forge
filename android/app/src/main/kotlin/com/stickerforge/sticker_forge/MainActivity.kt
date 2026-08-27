@@ -10,6 +10,7 @@ class MainActivity : FlutterActivity() {
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         WebPEncoderChannel.registerWith(flutterEngine.dartExecutor.binaryMessenger)
+        AnimatedWebPEncoderChannel.registerWith(flutterEngine.dartExecutor.binaryMessenger)
         whatsAppBridge = WhatsAppBridge(this, flutterEngine.dartExecutor.binaryMessenger)
     }
 

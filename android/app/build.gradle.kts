@@ -29,6 +29,14 @@ android {
         versionName = flutter.versionName
     }
 
+    // libwebp WebPAnimEncoder for animated stickers (Milestone 6) — see
+    // src/main/cpp/CMakeLists.txt.
+    externalNativeBuild {
+        cmake {
+            path = file("src/main/cpp/CMakeLists.txt")
+        }
+    }
+
     buildTypes {
         release {
             // TODO: Add your own signing config for the release build.

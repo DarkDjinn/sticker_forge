@@ -31,8 +31,10 @@ target 'Runner' do
   use_frameworks!
 
   # WebP encoding for the com.stickerforge/webp_encoder channel
-  # (see ios/Runner/WebPEncoderChannel.swift).
-  pod 'libwebp'
+  # (see ios/Runner/WebPEncoderChannel.swift) and, via the mux subspec,
+  # WebPAnimEncoder for the com.stickerforge/animated_webp_encoder channel
+  # (see ios/Runner/AnimatedWebPEncoderChannel.swift).
+  pod 'libwebp', :subspecs => ['webp', 'mux']
 
   flutter_install_all_ios_pods File.dirname(File.realpath(__FILE__))
   target 'RunnerTests' do

@@ -13,6 +13,9 @@ import '../domain/asset_inspector.dart';
 import '../domain/pack_validator.dart';
 import '../features/editor/editor_export_service.dart';
 import '../features/editor/segmentation_service.dart';
+import '../features/export/animated_frame_extractor.dart';
+import '../features/export/animated_sticker_import_service.dart';
+import '../features/export/animated_webp_encoder.dart';
 import '../features/export/pack_publisher.dart';
 import '../features/export/pack_report_service.dart';
 import '../features/export/sticker_import_service.dart';
@@ -48,6 +51,25 @@ final stickerImportServiceProvider = Provider<StickerImportService>(
     encoder: ref.watch(webPEncoderProvider),
     storage: ref.watch(fileStorageServiceProvider),
     dao: ref.watch(packDaoProvider),
+  ),
+);
+
+final animatedWebPEncoderProvider = Provider<AnimatedWebPEncoder>(
+  (ref) => AnimatedWebPEncoder(),
+);
+
+final animatedFrameExtractorProvider = Provider<AnimatedFrameExtractor>(
+  (ref) => const AnimatedFrameExtractor(),
+);
+
+final animatedStickerImportServiceProvider =
+    Provider<AnimatedStickerImportService>(
+  (ref) => AnimatedStickerImportService(
+    extractor: ref.watch(animatedFrameExtractorProvider),
+    encoder: ref.watch(animatedWebPEncoderProvider),
+    storage: ref.watch(fileStorageServiceProvider),
+    dao: ref.watch(packDaoProvider),
+    staticImport: ref.watch(stickerImportServiceProvider),
   ),
 );
 
