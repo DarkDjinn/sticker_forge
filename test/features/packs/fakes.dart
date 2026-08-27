@@ -63,6 +63,7 @@ class FakePackDao extends PackDao {
   final List<DeleteStickerCall> deleteStickerCalls = [];
   final List<ReorderStickersCall> reorderStickersCalls = [];
   final List<UpdatePackMetadataCall> updatePackMetadataCalls = [];
+  final List<String> deletePackCalls = [];
 
   @override
   Stream<List<StickerPack>> watchAllPacks() => _packsStream;
@@ -106,6 +107,11 @@ class FakePackDao extends PackDao {
       publisher: publisher,
       trayImagePath: trayImagePath,
     ));
+  }
+
+  @override
+  Future<void> deletePack(String identifier) async {
+    deletePackCalls.add(identifier);
   }
 }
 

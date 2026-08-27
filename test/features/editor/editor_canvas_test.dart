@@ -271,8 +271,9 @@ void _expectPaintedColor(
   Offset at,
   Color expected, {
   int tolerance = 4,
+  int width = 512,
 }) {
-  final base = (at.dy.floor() * _viewportSide.toInt() + at.dx.floor()) * 4;
+  final base = (at.dy.floor() * width + at.dx.floor()) * 4;
   final actual = <int>[
     painted[base],
     painted[base + 1],
@@ -370,8 +371,9 @@ void main() {
     Uint8List? sourceImagePng,
     Uint8List? autoMask,
     OutlineSettings? outline,
+    Size viewport = const Size(_viewportSide, _viewportSide),
   }) async {
-    tester.view.physicalSize = const Size(_viewportSide, _viewportSide);
+    tester.view.physicalSize = viewport;
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.reset);
 
@@ -673,6 +675,47 @@ void main() {
       final mask = await _maskBytesOf(tester, harness.session.maskImage!);
       expect(mask[_pixel(4, 4)], 0);
       expect(mask[_pixel(5, 4)], 255);
+
+      await _endTest(tester);
+    },
+  );
+
+  testWidgets(
+    'a pinch keeps zoomed artwork inside the frame on a tall canvas',
+    (tester) async {
+      const tall = Size(_viewportSide, 700);
+      await pumpCanvas(tester, viewport: tall);
+
+      final first = await tester.startGesture(
+        const Offset(200, 350),
+        pointer: 7,
+      );
+      final second = await tester.startGesture(
+        const Offset(312, 350),
+        pointer: 8,
+      );
+      await tester.pump();
+      await first.moveTo(const Offset(144, 350));
+      await tester.pump();
+      await second.moveTo(const Offset(368, 350));
+      await tester.pump();
+      await first.up();
+      await second.up();
+      await tester.pump();
+
+      // Frame is 512x512 centred in 512x700, so y in [94, 606]. A pixel
+      // well above the frame must stay the canvas backdrop, not the photo
+      // that a post-zoom clip would have spilled there.
+      expect(
+        editorCanvasFrameRect(tall),
+        const Rect.fromLTWH(0, 94, _viewportSide, _viewportSide),
+      );
+      _expectPaintedColor(
+        await _capturePainted(tester),
+        const Offset(256, 20),
+        editorCanvasColor,
+        width: tall.width.toInt(),
+      );
 
       await _endTest(tester);
     },

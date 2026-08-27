@@ -9,6 +9,8 @@
 // - Every test ends by pumping a SizedBox to flush zero-duration cleanup
 //   timers before the framework's pending-timer leak check.
 
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -17,6 +19,7 @@ import 'package:google_fonts/google_fonts.dart';
 
 import 'package:sticker_forge/app/di.dart';
 import 'package:sticker_forge/app/theme/app_theme.dart';
+import 'package:sticker_forge/data/file_storage_service.dart';
 import 'package:sticker_forge/domain/models.dart';
 import 'package:sticker_forge/domain/pack_validator.dart';
 import 'package:sticker_forge/features/packs/pack_detail_screen.dart';
@@ -230,4 +233,149 @@ void main() {
     await _resetGlobalRouterToRoot(tester);
     await _endTest(tester);
   });
+
+  group('long-press delete', () {
+    testWidgets(
+      'long-pressing a pack card opens a menu and does not open the pack',
+      (tester) async {
+        final pack = buildPack(identifier: 'p1', name: 'Cats', stickerCount: 0);
+        final fakeDao = FakePackDao(packsStream: Stream.value([pack]));
+        addTearDown(fakeDao.database.close);
+
+        await _pumpList(tester, pack: pack, dao: fakeDao);
+
+        await tester.longPress(find.byType(PackCard));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 400));
+
+        expect(find.text('Delete pack'), findsOneWidget);
+        expect(find.byType(PackDetailScreen), findsNothing);
+        expect(fakeDao.deletePackCalls, isEmpty);
+
+        await _endTest(tester);
+      },
+    );
+
+    testWidgets(
+      'Delete pack asks first, then drops the row and the pack directory '
+      'and stays on the list',
+      (tester) async {
+        final pack = buildPack(identifier: 'p1', name: 'Cats', stickerCount: 3);
+        final fakeDao = FakePackDao(packsStream: Stream.value([pack]));
+        addTearDown(fakeDao.database.close);
+        final storage = _SpyFileStorage();
+
+        await _pumpList(tester, pack: pack, dao: fakeDao, storage: storage);
+
+        await _openDeleteDialog(tester);
+
+        expect(find.text('Delete "Cats"?'), findsOneWidget);
+        expect(find.textContaining('WhatsApp keeps its copy'), findsOneWidget);
+
+        await tester.tap(find.widgetWithText(TextButton, 'Delete'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 400));
+
+        expect(fakeDao.deletePackCalls, ['p1']);
+        expect(storage.deletePackDirectoryCalls, ['p1']);
+        expect(find.byType(PackDetailScreen), findsNothing);
+        expect(find.byType(PackListScreen), findsOneWidget);
+
+        await _endTest(tester);
+      },
+    );
+
+    testWidgets('cancelling the confirm dialog deletes nothing', (
+      tester,
+    ) async {
+      final pack = buildPack(identifier: 'p1', name: 'Cats', stickerCount: 3);
+      final fakeDao = FakePackDao(packsStream: Stream.value([pack]));
+      addTearDown(fakeDao.database.close);
+      final storage = _SpyFileStorage();
+
+      await _pumpList(tester, pack: pack, dao: fakeDao, storage: storage);
+
+      await _openDeleteDialog(tester);
+      await tester.tap(find.widgetWithText(TextButton, 'Cancel'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+
+      expect(fakeDao.deletePackCalls, isEmpty);
+      expect(storage.deletePackDirectoryCalls, isEmpty);
+      expect(find.byType(PackListScreen), findsOneWidget);
+
+      await _endTest(tester);
+    });
+
+    testWidgets('dismissing the menu deletes nothing', (tester) async {
+      final pack = buildPack(identifier: 'p1', name: 'Cats', stickerCount: 3);
+      final fakeDao = FakePackDao(packsStream: Stream.value([pack]));
+      addTearDown(fakeDao.database.close);
+      final storage = _SpyFileStorage();
+
+      await _pumpList(tester, pack: pack, dao: fakeDao, storage: storage);
+
+      await tester.longPress(find.byType(PackCard));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+
+      await tester.tapAt(const Offset(8, 8));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+
+      expect(find.text('Delete pack'), findsNothing);
+      expect(fakeDao.deletePackCalls, isEmpty);
+      expect(storage.deletePackDirectoryCalls, isEmpty);
+
+      await _endTest(tester);
+    });
+  });
+}
+
+Future<void> _pumpList(
+  WidgetTester tester, {
+  required StickerPack pack,
+  required FakePackDao dao,
+  _SpyFileStorage? storage,
+}) async {
+  await tester.pumpWidget(
+    ProviderScope(
+      overrides: [
+        packDaoProvider.overrideWithValue(dao),
+        packListProvider.overrideWith((ref) => Stream.value([pack])),
+        if (storage != null)
+          fileStorageServiceProvider.overrideWithValue(storage),
+      ],
+      child: MaterialApp(
+        theme: buildAppTheme(Brightness.light),
+        home: const PackListScreen(),
+      ),
+    ),
+  );
+  await tester.pump();
+  await tester.pump(const Duration(milliseconds: 400));
+}
+
+/// Long-presses the first pack card, picks 'Delete pack', and lands on the
+/// confirmation dialog.
+Future<void> _openDeleteDialog(WidgetTester tester) async {
+  await tester.longPress(find.byType(PackCard));
+  await tester.pump();
+  await tester.pump(const Duration(milliseconds: 400));
+
+  await tester.tap(find.text('Delete pack'));
+  await tester.pump();
+  await tester.pump(const Duration(milliseconds: 400));
+}
+
+/// Records pack-directory deletes and never touches disk.
+class _SpyFileStorage extends FileStorageService {
+  _SpyFileStorage() : super(rootProvider: () async => Directory.systemTemp);
+
+  final List<String> deletePackDirectoryCalls = [];
+
+  @override
+  Future<void> deletePackDirectory(String packIdentifier) async {
+    deletePackDirectoryCalls.add(packIdentifier);
+  }
 }

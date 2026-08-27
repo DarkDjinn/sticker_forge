@@ -1345,9 +1345,12 @@ class _EditorCanvasPainter extends CustomPainter {
 
     canvas.drawRect(Offset.zero & size, Paint()..color = editorCanvasColor);
 
-    void applyFrameAndContent() {
+    void applyFrame() {
       canvas.translate(origin.dx, origin.dy);
       canvas.scale(frameScale);
+    }
+
+    void applyContent() {
       canvas.translate(
         _canvasCenter.dx + contentPan.dx,
         _canvasCenter.dy + contentPan.dy,
@@ -1356,9 +1359,13 @@ class _EditorCanvasPainter extends CustomPainter {
       canvas.translate(-_canvasCenter.dx, -_canvasCenter.dy);
     }
 
+    // Clip the frame in un-zoomed 512-space, THEN zoom the artwork. Clipping
+    // after the content transform grew the clip with the photo (the frame
+    // border stayed put, so zoomed pixels spilled around it).
     canvas.save();
-    applyFrameAndContent();
+    applyFrame();
     canvas.clipRect(_canvasFrame);
+    applyContent();
     _paintCheckerboard(canvas);
     if (tool != EditorTool.crop) {
       _paintArtwork(canvas);
@@ -1373,7 +1380,8 @@ class _EditorCanvasPainter extends CustomPainter {
     if (tool == EditorTool.crop) {
       canvas.save();
       canvas.clipRect(Offset.zero & size);
-      applyFrameAndContent();
+      applyFrame();
+      applyContent();
       _paintCropPreview(canvas, viewScale);
       canvas.restore();
     }

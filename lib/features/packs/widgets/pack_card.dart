@@ -8,12 +8,13 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
+import '../../../app/di.dart';
 import '../../../app/theme/tokens.dart';
 import '../../../common/widgets/die_cut_thumbnail.dart';
 import '../../../domain/models.dart';
 import '../../whatsapp/providers.dart';
 
-class PackCard extends StatelessWidget {
+class PackCard extends ConsumerWidget {
   const PackCard({super.key, required this.pack});
 
   final StickerPack pack;
@@ -25,7 +26,7 @@ class PackCard extends StatelessWidget {
   }
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
     final colors = context.colors;
     final textTheme = Theme.of(context).textTheme;
     final countLabel = _stickerCountLabel(pack.stickers.length);
@@ -39,6 +40,7 @@ class PackCard extends StatelessWidget {
         'packDetail',
         pathParameters: {'id': pack.identifier},
       ),
+      onLongPress: () => _onLongPress(context, ref),
       excludeSemantics: true,
       child: Material(
         color: colors.surfaceRaised,
@@ -49,6 +51,7 @@ class PackCard extends StatelessWidget {
             'packDetail',
             pathParameters: {'id': pack.identifier},
           ),
+          onLongPress: () => _onLongPress(context, ref),
           child: ConstrainedBox(
             constraints: const BoxConstraints(
               minHeight: AppSizes.minTouchTarget,
@@ -96,6 +99,106 @@ class PackCard extends StatelessWidget {
         ),
       ),
     );
+  }
+
+  Future<void> _onLongPress(BuildContext context, WidgetRef ref) async {
+    final action = await showModalBottomSheet<_PackCardAction>(
+      context: context,
+      useSafeArea: true,
+      builder: (sheetContext) => const _PackCardSheet(),
+    );
+    if (action != _PackCardAction.delete || !context.mounted) return;
+    await _deletePack(context, ref);
+  }
+
+  /// Same confirm + dao/storage path as pack detail. Stays on the list:
+  /// `watchAllPacks` drops the card once the row is gone.
+  Future<void> _deletePack(BuildContext context, WidgetRef ref) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => _DeletePackConfirmDialog(packName: pack.name),
+    );
+    if (confirmed != true || !context.mounted) return;
+
+    final dao = ref.read(packDaoProvider);
+    final storage = ref.read(fileStorageServiceProvider);
+
+    await dao.deletePack(pack.identifier);
+    await _bestEffort(
+      () => storage.deletePackDirectory(pack.identifier),
+      'directory for pack ${pack.identifier}',
+    );
+  }
+}
+
+enum _PackCardAction { delete }
+
+class _PackCardSheet extends StatelessWidget {
+  const _PackCardSheet();
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.colors;
+    return SafeArea(
+      top: false,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(
+          AppSpacing.x3,
+          AppSpacing.x2,
+          AppSpacing.x3,
+          AppSpacing.x3,
+        ),
+        child: ListTile(
+          leading: Icon(Icons.delete_outline, color: colors.danger),
+          title: Text('Delete pack', style: TextStyle(color: colors.danger)),
+          onTap: () => Navigator.of(context).pop(_PackCardAction.delete),
+        ),
+      ),
+    );
+  }
+}
+
+class _DeletePackConfirmDialog extends StatelessWidget {
+  const _DeletePackConfirmDialog({required this.packName});
+
+  final String packName;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.colors;
+
+    return AlertDialog(
+      title: Text('Delete "$packName"?'),
+      content: const Text(
+        'Its stickers are deleted from this phone. WhatsApp keeps its copy '
+        'until you remove the pack there.',
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(false),
+          child: const Text('Cancel'),
+        ),
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(true),
+          style: TextButton.styleFrom(foregroundColor: colors.danger),
+          child: const Text('Delete'),
+        ),
+      ],
+    );
+  }
+}
+
+/// Runs a file-system cleanup whose failure must not reach the user: the
+/// database row is the source of truth, so an undeletable file is a leak to
+/// log, never a reason to abort the flow that already succeeded.
+Future<void> _bestEffort(
+  Future<void> Function() delete,
+  String description,
+) async {
+  try {
+    await delete();
+  } catch (error) {
+    debugPrint('StickerForge: could not delete $description — $error');
   }
 }
 
@@ -148,14 +251,16 @@ class _InstallBadgeRow extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final whatsapp = ref.watch(
-      packInstallStateProvider(
-        (packId: packId, target: WhatsAppTarget.whatsapp),
-      ),
+      packInstallStateProvider((
+        packId: packId,
+        target: WhatsAppTarget.whatsapp,
+      )),
     );
     final whatsappBusiness = ref.watch(
-      packInstallStateProvider(
-        (packId: packId, target: WhatsAppTarget.whatsappBusiness),
-      ),
+      packInstallStateProvider((
+        packId: packId,
+        target: WhatsAppTarget.whatsappBusiness,
+      )),
     );
 
     final badges = <Widget>[
@@ -197,9 +302,8 @@ class _InstallBadge extends StatelessWidget {
       ),
       child: Text(
         label,
-        style: Theme.of(
-          context,
-        ).textTheme.labelSmall?.copyWith(color: colors.success),
+        style: Theme.of(context).textTheme.labelSmall
+            ?.copyWith(color: colors.success),
       ),
     );
   }
