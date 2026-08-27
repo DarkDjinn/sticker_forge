@@ -41,9 +41,6 @@ const double _maxZoom = 8.0;
 const double _minSubjectScale = 0.1;
 const double _maxSubjectScale = 10.0;
 
-/// Fraction of the sticker frame that has to stay inside the viewport, so a
-/// pan can never push the artwork completely out of view.
-const double _minFrameVisibleFraction = 0.25;
 
 /// Widths in screen pixels; each is divided by the view scale before it is
 /// used inside the 512-space section, so chrome keeps a constant on-screen
@@ -153,12 +150,14 @@ Offset _centredOrigin(Size viewportSize, double frameSide) => Offset(
   (viewportSize.height - frameSide) / 2,
 );
 
+/// Standard pan bounds: an axis where the frame fits inside the viewport is
+/// locked centred (panning it would only move the artwork away for no
+/// reason — at zoom 1 the frame cannot move at all); an axis where the
+/// zoomed frame overflows pans freely but never far enough for a gap to
+/// open between the frame's edge and the viewport's.
 double _clampOriginAxis(double origin, double frameSide, double viewportSide) {
-  final visible = math.min(frameSide, viewportSide) * _minFrameVisibleFraction;
-  final lowest = visible - frameSide;
-  final highest = viewportSide - visible;
-  if (lowest > highest) return origin;
-  return origin.clamp(lowest, highest);
+  if (frameSide <= viewportSide) return (viewportSide - frameSide) / 2;
+  return origin.clamp(viewportSide - frameSide, 0.0);
 }
 
 class EditorCanvas extends ConsumerWidget {

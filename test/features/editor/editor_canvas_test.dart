@@ -467,25 +467,42 @@ void main() {
       const Offset(180, 320),
     );
 
-    // A runaway pan is clamped to leave a quarter of the 360 px frame in
-    // view on each axis, whichever way it ran.
+    // At zoom 1 the frame fits the viewport on both axes, so panning is a
+    // no-op: any pan leaves the frame exactly where the centred layout puts
+    // it. (Regression: the frame used to be pushable 75% off-screen.)
+    for (final runaway in const [Offset(10000, 10000), Offset(-321, 87)]) {
+      expect(
+        canvasToViewportPoint(
+          Offset.zero,
+          viewportSize: viewport,
+          zoom: 1,
+          pan: runaway,
+        ),
+        const Offset(0, 140),
+      );
+    }
+
+    // Zoomed to 2.5 the 900 px frame overflows both axes of 360x640: panning
+    // works but stops when the frame's edge reaches the viewport's edge —
+    // no gap can open. Frame origin ranges are x in [-540, 0], y in
+    // [-260, 0].
     expect(
       canvasToViewportPoint(
         Offset.zero,
         viewportSize: viewport,
-        zoom: 1,
+        zoom: 2.5,
         pan: const Offset(10000, 10000),
       ),
-      const Offset(270, 550),
+      const Offset(0, 0),
     );
     expect(
       canvasToViewportPoint(
         Offset.zero,
         viewportSize: viewport,
-        zoom: 1,
+        zoom: 2.5,
         pan: const Offset(-10000, -10000),
       ),
-      const Offset(-270, -270),
+      const Offset(-540, -260),
     );
   });
 
