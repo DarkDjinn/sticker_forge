@@ -249,33 +249,41 @@ class _ToolRail extends StatelessWidget {
         horizontal: AppSpacing.x4,
         vertical: AppSpacing.x3,
       ),
-      child: SegmentedButton<EditorTool>(
-        key: const Key('editorToolRail'),
-        showSelectedIcon: false,
-        segments: const [
-          ButtonSegment(
-            value: EditorTool.cutout,
-            label: Text('Cutout'),
-            icon: Icon(Icons.content_cut),
-          ),
-          ButtonSegment(
-            value: EditorTool.transform,
-            label: Text('Transform'),
-            icon: Icon(Icons.crop_rotate),
-          ),
-          ButtonSegment(
-            value: EditorTool.outline,
-            label: Text('Outline'),
-            icon: Icon(Icons.border_all),
-          ),
-          ButtonSegment(
-            value: EditorTool.text,
-            label: Text('Text'),
-            icon: Icon(Icons.text_fields),
-          ),
-        ],
-        selected: {tool},
-        onSelectionChanged: (selection) => onSelect(selection.first),
+      child: SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        child: SegmentedButton<EditorTool>(
+          key: const Key('editorToolRail'),
+          showSelectedIcon: false,
+          segments: const [
+            ButtonSegment(
+              value: EditorTool.cutout,
+              label: Text('Cutout'),
+              icon: Icon(Icons.content_cut),
+            ),
+            ButtonSegment(
+              value: EditorTool.crop,
+              label: Text('Crop'),
+              icon: Icon(Icons.crop),
+            ),
+            ButtonSegment(
+              value: EditorTool.transform,
+              label: Text('Transform'),
+              icon: Icon(Icons.open_with),
+            ),
+            ButtonSegment(
+              value: EditorTool.outline,
+              label: Text('Outline'),
+              icon: Icon(Icons.border_all),
+            ),
+            ButtonSegment(
+              value: EditorTool.text,
+              label: Text('Text'),
+              icon: Icon(Icons.text_fields),
+            ),
+          ],
+          selected: {tool},
+          onSelectionChanged: (selection) => onSelect(selection.first),
+        ),
       ),
     );
   }
@@ -294,9 +302,8 @@ class _ToolPanel extends StatelessWidget {
     switch (session.tool) {
       case EditorTool.cutout:
         return _CutoutPanel(args: args, session: session);
-      // Placeholder until the crop panel lands (crop-tool-0827 T2).
       case EditorTool.crop:
-        return const SizedBox.shrink();
+        return _CropPanel(args: args, session: session);
       case EditorTool.transform:
         return _TransformPanel(args: args, session: session);
       case EditorTool.outline:
@@ -468,6 +475,41 @@ class _InlineBanner extends StatelessWidget {
               ),
           ],
         ),
+      ),
+    );
+  }
+}
+
+// --- Crop panel ---------------------------------------------------------------
+
+class _CropPanel extends ConsumerWidget {
+  const _CropPanel({required this.args, required this.session});
+
+  final EditorArgs args;
+  final EditorSession session;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final controller = ref.read(editorControllerProvider(args).notifier);
+    final hasCrop = session.project.cropRect != null;
+
+    return SingleChildScrollView(
+      padding: const EdgeInsets.all(AppSpacing.x4),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            'Drag the corners to crop. Two fingers move the view.',
+            style: Theme.of(context).textTheme.bodyMedium,
+          ),
+          const SizedBox(height: AppSpacing.x3),
+          OutlinedButton.icon(
+            key: const Key('editorResetCropButton'),
+            onPressed: hasCrop ? () => controller.setCropRect(null) : null,
+            icon: const Icon(Icons.restart_alt),
+            label: const Text('Reset crop'),
+          ),
+        ],
       ),
     );
   }

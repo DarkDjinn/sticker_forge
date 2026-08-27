@@ -1,7 +1,8 @@
 // Widget tests for EditorCanvas: painting a session with and without a
 // cutout, the screen<->512 mapping, tool-dependent gestures (brush strokes,
-// two-finger viewport pinch, subject transform drags, text tap-to-select) and
-// the outline silhouette cache.
+// two-finger viewport pinch, subject transform drags, text tap-to-select,
+// crop rect move/resize), the crop-mode preview and the outline silhouette
+// cache.
 //
 // HARD RULES followed here (see test/features/packs/pack_detail_screen_test.dart
 // and the M5 T7 brief):
@@ -30,6 +31,7 @@ import 'package:google_fonts/google_fonts.dart';
 
 import 'package:sticker_forge/app/di.dart';
 import 'package:sticker_forge/app/theme/app_theme.dart';
+import 'package:sticker_forge/app/theme/tokens.dart';
 import 'package:sticker_forge/data/database.dart';
 import 'package:sticker_forge/data/file_storage_service.dart';
 import 'package:sticker_forge/features/editor/editor_project.dart';
@@ -75,6 +77,23 @@ const double _sourceScale = 512 / _sourceSide;
 /// 512-space coordinates. Everything below relies on that.
 const double _viewportSide = 512;
 
+/// The crop tests need a source big enough for the 16-source-pixel minimum
+/// side to be a real constraint, so they bring their own photo: 64 px across a
+/// 512 frame means 8 screen pixels per source pixel.
+const int _cropSourceSide = 64;
+const double _cropSourceScale = _viewportSide / _cropSourceSide;
+
+/// The crop test photo is four flat quadrants, which makes both "the FULL
+/// source is on screen" and "this area is scrimmed" readable off a single
+/// pixel, with no bilinear bleed to allow for.
+const Color _cropQuadrantTopLeft = Color(0xFFC82828);
+const Color _cropQuadrantTopRight = Color(0xFF28C828);
+const Color _cropQuadrantBottomLeft = Color(0xFF2828C8);
+const Color _cropQuadrantBottomRight = Color(0xFFC8C828);
+
+/// The scrim the canvas dims the discarded area with (private over there).
+const Color _cropScrim = Color(0x99000000);
+
 /// Handle on one open editor: the container keeps the autoDispose provider
 /// alive, [session] always reads the current snapshot.
 class _CanvasHarness {
@@ -97,6 +116,59 @@ Future<Uint8List> _buildSourcePng() {
     rgba[i * 4 + 3] = 255;
   }
   return encodeRgbaToPng(rgba, _sourceSide, _sourceSide);
+}
+
+Color _cropQuadrantColor(int x, int y) {
+  final isRight = x >= _cropSourceSide / 2;
+  if (y >= _cropSourceSide / 2) {
+    return isRight ? _cropQuadrantBottomRight : _cropQuadrantBottomLeft;
+  }
+  return isRight ? _cropQuadrantTopRight : _cropQuadrantTopLeft;
+}
+
+Future<Uint8List> _buildCropSourcePng() {
+  final rgba = Uint8List(_cropSourceSide * _cropSourceSide * 4);
+  for (var y = 0; y < _cropSourceSide; y++) {
+    for (var x = 0; x < _cropSourceSide; x++) {
+      final color = _cropQuadrantColor(x, y);
+      final base = (y * _cropSourceSide + x) * 4;
+      rgba[base] = (color.r * 255).round();
+      rgba[base + 1] = (color.g * 255).round();
+      rgba[base + 2] = (color.b * 255).round();
+      rgba[base + 3] = 255;
+    }
+  }
+  return encodeRgbaToPng(rgba, _cropSourceSide, _cropSourceSide);
+}
+
+/// A cutout that keeps only the middle 16x16 block of the crop test photo:
+/// every probe the crop painting test makes sits in an ERASED area, so seeing
+/// the photo there proves the crop preview skips the mask stencil.
+Uint8List _cropBlockMask() {
+  final mask = Uint8List(_cropSourceSide * _cropSourceSide);
+  for (var y = 24; y < 40; y++) {
+    for (var x = 24; x < 40; x++) {
+      mask[y * _cropSourceSide + x] = 255;
+    }
+  }
+  return mask;
+}
+
+/// Where a point of the crop test photo lands on screen (viewport pinned, so
+/// 512-space and screen coordinates coincide).
+Offset _cropSourceToScreen(double x, double y) =>
+    Offset(x * _cropSourceScale, y * _cropSourceScale);
+
+/// [color] as the canvas paints it under the crop scrim.
+Color _scrimmed(Color color) => Color.alphaBlend(_cropScrim, color);
+
+/// [CropRect] has no value equality, so its four sides are compared instead.
+void _expectCropRect(CropRect? actual, Rect expected) {
+  expect(actual, isNotNull, reason: 'expected a crop rect of $expected');
+  expect(actual!.left, closeTo(expected.left, 1e-9), reason: 'left');
+  expect(actual.top, closeTo(expected.top, 1e-9), reason: 'top');
+  expect(actual.width, closeTo(expected.width, 1e-9), reason: 'width');
+  expect(actual.height, closeTo(expected.height, 1e-9), reason: 'height');
 }
 
 /// A mask with a kept 4x4 block in the middle, so the outline has a real
@@ -207,6 +279,7 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
   late Uint8List sourcePng;
+  late Uint8List cropSourcePng;
   late Directory tempDir;
   late AppDatabase db;
   late FileStorageService storage;
@@ -217,6 +290,7 @@ void main() {
     // dart:ui codec, which the fake-async clock inside testWidgets would
     // never complete.
     sourcePng = await _buildSourcePng();
+    cropSourcePng = await _buildCropSourcePng();
   });
 
   setUp(() {
@@ -263,6 +337,7 @@ void main() {
 
   Future<_CanvasHarness> pumpCanvas(
     WidgetTester tester, {
+    Uint8List? sourceImagePng,
     Uint8List? autoMask,
     OutlineSettings? outline,
   }) async {
@@ -289,7 +364,7 @@ void main() {
     final args = EditorArgs(
       packIdentifier: _packId,
       stickerId: _stickerId,
-      initialImageBytes: sourcePng,
+      initialImageBytes: sourceImagePng ?? sourcePng,
     );
     final provider = editorControllerProvider(args);
 
@@ -324,6 +399,28 @@ void main() {
     await tester.pump();
 
     return _CanvasHarness(container, args, container.read(provider.notifier));
+  }
+
+  /// The canvas on the 64x64 crop photo, in the crop tool, optionally with a
+  /// crop rect already applied — which costs ONE history entry, so the crop
+  /// tests below undo twice to get back to an uncropped project.
+  Future<_CanvasHarness> pumpCropCanvas(
+    WidgetTester tester, {
+    CropRect? cropRect,
+    Uint8List? autoMask,
+  }) async {
+    final harness = await pumpCanvas(
+      tester,
+      sourceImagePng: cropSourcePng,
+      autoMask: autoMask,
+    );
+    harness.controller.selectTool(EditorTool.crop);
+    if (cropRect != null) {
+      harness.controller.setCropRect(cropRect);
+    }
+    await tester.pump();
+    expect(harness.session.tool, EditorTool.crop);
+    return harness;
   }
 
   test('the screen<->512 mapping round-trips, and the pan clamp holds', () {
@@ -776,6 +873,328 @@ void main() {
       await _endTest(tester);
     },
   );
+
+  testWidgets(
+    'the crop tool paints the raw full source, scrimmed outside the rect',
+    (tester) async {
+      // The cutout keeps only the middle block, so in any other tool the four
+      // probes below would be checkerboard.
+      final harness = await pumpCropCanvas(
+        tester,
+        cropRect: const CropRect(8, 8, 24, 24),
+        autoMask: _cropBlockMask(),
+      );
+      expect(harness.session.maskImage, isNotNull);
+      // The mask arrived with the session, but the outline silhouette it
+      // implies is still being rasterised; let it land so the capture below is
+      // of a settled frame.
+      await settleFrames(tester);
+
+      final painted = await _capturePainted(tester);
+
+      // The whole 64 px photo is on screen, so its quadrant boundaries sit at
+      // screen 256. Had the painter drawn the crop subrect (8,8)-(32,32)
+      // instead, the frame would be top-left red edge to edge and the three
+      // other quadrant probes would all fail.
+      _expectPaintedColor(
+        painted,
+        _cropSourceToScreen(16, 16),
+        _cropQuadrantTopLeft,
+      );
+      _expectPaintedColor(
+        painted,
+        _cropSourceToScreen(48, 16),
+        _scrimmed(_cropQuadrantTopRight),
+      );
+      _expectPaintedColor(
+        painted,
+        _cropSourceToScreen(16, 48),
+        _scrimmed(_cropQuadrantBottomLeft),
+      );
+      _expectPaintedColor(
+        painted,
+        _cropSourceToScreen(48, 48),
+        _scrimmed(_cropQuadrantBottomRight),
+      );
+
+      // The rect's bottom-right corner carries a filled accent handle, on top
+      // of the scrim.
+      _expectPaintedColor(
+        painted,
+        _cropSourceToScreen(32, 32),
+        AppColors.dark.accent,
+      );
+
+      expect(tester.takeException(), isNull);
+
+      await _endTest(tester);
+    },
+  );
+
+  testWidgets(
+    'a corner drag resizes the crop rect with the opposite corner anchored',
+    (tester) async {
+      final harness = await pumpCropCanvas(
+        tester,
+        cropRect: const CropRect(8, 8, 48, 48),
+      );
+
+      // Source (8,8)-(56,56) is screen (64,64)-(448,448): 8 screen pixels per
+      // source pixel, so this grabs the bottom-right corner and pulls it 64
+      // screen px = 8 source px in on both axes.
+      final gesture = await tester.startGesture(const Offset(448, 448));
+      await tester.pump();
+      await gesture.moveTo(const Offset(416, 416));
+      await tester.pump();
+      await gesture.moveTo(const Offset(384, 384));
+      await tester.pump();
+      await gesture.up();
+      await tester.pump();
+
+      _expectCropRect(
+        harness.session.project.cropRect,
+        const Rect.fromLTWH(8, 8, 40, 40),
+      );
+
+      // The two pointer moves are one history entry, on top of the one the
+      // starting crop rect cost.
+      await tester.runAsync(harness.controller.undo);
+      await tester.pump();
+      _expectCropRect(
+        harness.session.project.cropRect,
+        const Rect.fromLTWH(8, 8, 48, 48),
+      );
+      await tester.runAsync(harness.controller.undo);
+      await tester.pump();
+      expect(harness.session.project.cropRect, isNull);
+      expect(harness.session.canUndo, isFalse);
+
+      await _endTest(tester);
+    },
+  );
+
+  testWidgets('an edge drag moves that edge only', (tester) async {
+    final harness = await pumpCropCanvas(
+      tester,
+      cropRect: const CropRect(8, 8, 48, 48),
+    );
+
+    // The middle of the left edge, dragged 64 screen px (8 source px) right —
+    // and 44 px down, which an edge resize must ignore entirely.
+    final gesture = await tester.startGesture(const Offset(64, 256));
+    await tester.pump();
+    await gesture.moveTo(const Offset(128, 300));
+    await tester.pump();
+    await gesture.up();
+    await tester.pump();
+
+    _expectCropRect(
+      harness.session.project.cropRect,
+      const Rect.fromLTWH(16, 8, 40, 48),
+    );
+
+    await _endTest(tester);
+  });
+
+  testWidgets('a drag inside the rect moves it without changing its size', (
+    tester,
+  ) async {
+    final harness = await pumpCropCanvas(
+      tester,
+      cropRect: const CropRect(8, 8, 48, 48),
+    );
+
+    final gesture = await tester.startGesture(const Offset(256, 256));
+    await tester.pump();
+    await gesture.moveTo(const Offset(320, 192));
+    await tester.pump();
+    await gesture.up();
+    await tester.pump();
+
+    // +64,-64 screen px is +8,-8 source px, and the size is untouched.
+    _expectCropRect(
+      harness.session.project.cropRect,
+      const Rect.fromLTWH(16, 0, 48, 48),
+    );
+
+    await _endTest(tester);
+  });
+
+  testWidgets('a move that runs off the source commits a clamped rect', (
+    tester,
+  ) async {
+    final harness = await pumpCropCanvas(
+      tester,
+      cropRect: const CropRect(8, 8, 48, 48),
+    );
+
+    final gesture = await tester.startGesture(const Offset(256, 256));
+    await tester.pump();
+    await gesture.moveTo(const Offset(500, 500));
+    await tester.pump();
+    await gesture.up();
+    await tester.pump();
+
+    // +244 screen px is +30.5 source px, which would put the rect at 38.5 and
+    // hang 22.5 px off a 64 px source; a move keeps its size, so it stops at
+    // 64 - 48 on both axes.
+    _expectCropRect(
+      harness.session.project.cropRect,
+      const Rect.fromLTWH(16, 16, 48, 48),
+    );
+
+    await _endTest(tester);
+  });
+
+  testWidgets('a resize past the minimum side commits a 16 source px side', (
+    tester,
+  ) async {
+    final harness = await pumpCropCanvas(
+      tester,
+      cropRect: const CropRect(8, 8, 48, 48),
+    );
+
+    // The right edge dragged 348 screen px (43.5 source px) left, which would
+    // leave a 12.5 px wide crop.
+    final gesture = await tester.startGesture(const Offset(448, 256));
+    await tester.pump();
+    await gesture.moveTo(const Offset(100, 256));
+    await tester.pump();
+    await gesture.up();
+    await tester.pump();
+
+    _expectCropRect(
+      harness.session.project.cropRect,
+      const Rect.fromLTWH(8, 8, 16, 48),
+    );
+    expect(minCropSourcePx, 16.0);
+
+    await _endTest(tester);
+  });
+
+  testWidgets(
+    'on a source smaller than the minimum side, a resize gets the whole side',
+    (tester) async {
+      // The default 8x8 photo is smaller than the 16 source px minimum, so the
+      // minimum side degrades to the source side instead of becoming
+      // unsatisfiable.
+      final harness = await pumpCanvas(tester);
+      harness.controller.selectTool(EditorTool.crop);
+      harness.controller.setCropRect(const CropRect(0, 0, 8, 4));
+      await tester.pump();
+
+      // The middle of the bottom edge (source y=4 is screen 256), dragged up.
+      final gesture = await tester.startGesture(const Offset(256, 256));
+      await tester.pump();
+      await gesture.moveTo(const Offset(256, 200));
+      await tester.pump();
+      await gesture.up();
+      await tester.pump();
+
+      _expectCropRect(
+        harness.session.project.cropRect,
+        const Rect.fromLTWH(0, 0, 8, 8),
+      );
+      expect(tester.takeException(), isNull);
+
+      await _endTest(tester);
+    },
+  );
+
+  testWidgets('a drag that starts off the rect navigates instead of cropping', (
+    tester,
+  ) async {
+    final harness = await pumpCropCanvas(
+      tester,
+      cropRect: const CropRect(8, 8, 48, 48),
+    );
+
+    // (20,20) is 62 screen px from the nearest corner of the rect and from
+    // both edges leading to it — well outside the 24 px grab slop.
+    await tester.dragFrom(const Offset(20, 20), const Offset(60, 40));
+    await tester.pump();
+
+    _expectCropRect(
+      harness.session.project.cropRect,
+      const Rect.fromLTWH(8, 8, 48, 48),
+    );
+
+    // The starting crop rect is the ONLY history entry: the pan pushed none.
+    await tester.runAsync(harness.controller.undo);
+    await tester.pump();
+    expect(harness.session.project.cropRect, isNull);
+    expect(harness.session.canUndo, isFalse);
+
+    await _endTest(tester);
+  });
+
+  testWidgets(
+    'a crop drag commits once through a mid-drag pointer-count change',
+    (tester) async {
+      final harness = await pumpCropCanvas(
+        tester,
+        cropRect: const CropRect(8, 8, 48, 48),
+      );
+
+      // Same trap as the transform drags: the recogniser restarts on every
+      // pointer-count change and rebases its own baseline, so committing
+      // against that baseline would drop this drag on the floor.
+      final first = await tester.startGesture(
+        const Offset(256, 256),
+        pointer: 31,
+      );
+      await tester.pump();
+      await first.moveTo(const Offset(320, 192));
+      await tester.pump();
+
+      final second = await tester.startGesture(
+        const Offset(400, 400),
+        pointer: 32,
+      );
+      await tester.pump();
+      // Zero delta, so the two-finger detour must contribute nothing.
+      await second.moveTo(const Offset(400, 400));
+      await tester.pump();
+      await second.up();
+      await tester.pump();
+      await first.up();
+      await tester.pump();
+
+      // Exactly the single-finger result, and reachable in one undo.
+      _expectCropRect(
+        harness.session.project.cropRect,
+        const Rect.fromLTWH(16, 0, 48, 48),
+      );
+      await tester.runAsync(harness.controller.undo);
+      await tester.pump();
+      _expectCropRect(
+        harness.session.project.cropRect,
+        const Rect.fromLTWH(8, 8, 48, 48),
+      );
+
+      await _endTest(tester);
+    },
+  );
+
+  testWidgets('a crop gesture that moves nothing commits nothing', (
+    tester,
+  ) async {
+    final harness = await pumpCropCanvas(tester);
+    expect(harness.session.project.cropRect, isNull);
+    expect(harness.session.canUndo, isFalse);
+
+    // The working rect of an uncropped project is the full source bounds;
+    // releasing on it must not push a phantom undo entry.
+    await tester.tapAt(const Offset(256, 256));
+    await tester.pump();
+
+    expect(harness.session.project.cropRect, isNull);
+    expect(harness.session.canUndo, isFalse);
+    expect(harness.session.isDirty, isTrue, reason: 'the draft itself');
+    expect(tester.takeException(), isNull);
+
+    await _endTest(tester);
+  });
 
   testWidgets('a restore stroke with no cutout stays a no-op', (tester) async {
     final harness = await pumpCanvas(tester);

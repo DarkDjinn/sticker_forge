@@ -5,7 +5,9 @@
 /// BlendMode.srcIn), outline preview, text layers, viewport pinch-zoom/pan,
 /// and tool-dependent gestures (brush strokes -> controller.commitStroke
 /// with 512-space points; transform drags in the transform tool; text layer
-/// drag/scale/rotate + tap-to-select in the text tool).
+/// drag/scale/rotate + tap-to-select in the text tool; the crop rect overlay
+/// and its move/resize drags in the crop tool, where the RAW source is
+/// previewed instead of the composited subject).
 ///
 /// The chrome (tool rail, panels, app bar) lives in EditorScreen (T8), which
 /// embeds this widget and communicates with it ONLY through the shared
@@ -60,6 +62,18 @@ const double _checkerboardCell = 16.0;
 /// rectangle, in 512-space. The same padded box is what taps hit-test
 /// against, so what the user grabs is exactly what they see.
 const double _selectionPadding = 6.0;
+
+/// Crop overlay chrome: border weight and corner-handle radius in screen
+/// pixels (divided by the view scale where they are used), plus the scrim that
+/// dims the part of the source the crop throws away.
+const double _cropBorderWidth = 2.0;
+const double _cropHandleRadius = 6.0;
+const Color _cropScrimColor = Color(0x99000000);
+
+/// How close to a corner or an edge of the crop rect, in SCREEN pixels, one
+/// finger has to land to grab it rather than move the whole rect. Screen
+/// pixels, so the handles feel the same size at every zoom level.
+const double _cropHandleTouchSlop = 24.0;
 
 /// Minimum 512-space distance between two sampled stroke points: a slow drag
 /// would otherwise pile up thousands of near-identical points for the
@@ -172,7 +186,34 @@ class EditorCanvas extends ConsumerWidget {
 
 /// What the in-flight gesture is doing, chosen from the active tool and the
 /// pointer count when the scale recogniser starts.
-enum _GestureMode { none, viewport, brush, subject, textLayer }
+enum _GestureMode { none, viewport, brush, subject, textLayer, crop }
+
+/// What a single-finger crop drag grabbed: a corner (both of its edges move,
+/// so the opposite corner stays anchored), one edge (that edge only), or the
+/// rect itself (position moves, size does not).
+enum _CropHandle {
+  topLeft(movesLeft: true, movesTop: true),
+  top(movesTop: true),
+  topRight(movesRight: true, movesTop: true),
+  right(movesRight: true),
+  bottomRight(movesRight: true, movesBottom: true),
+  bottom(movesBottom: true),
+  bottomLeft(movesLeft: true, movesBottom: true),
+  left(movesLeft: true),
+  move();
+
+  const _CropHandle({
+    this.movesLeft = false,
+    this.movesTop = false,
+    this.movesRight = false,
+    this.movesBottom = false,
+  });
+
+  final bool movesLeft;
+  final bool movesTop;
+  final bool movesRight;
+  final bool movesBottom;
+}
 
 /// A brush stroke being drawn, in 512-space. Immutable: appending a point
 /// makes a new instance, which is what lets the painter compare by identity.
@@ -273,6 +314,15 @@ class _EditorCanvasSurfaceState extends State<_EditorCanvasSurface> {
   LayerTransform? _pendingTextTransform;
   String? _draggedTextLayerId;
 
+  /// The crop rect being dragged, in SOURCE pixel space, and what the finger
+  /// grabbed. [_gestureOriginCropRect] is the commit baseline and follows the
+  /// same never-rebased rule as [_gestureOriginTransform]; [_startCropRect] is
+  /// this sub-gesture's baseline and IS rebased when the recogniser restarts.
+  Rect? _pendingCropRect;
+  Rect? _startCropRect;
+  Rect? _gestureOriginCropRect;
+  _CropHandle? _cropHandle;
+
   /// The stroke under the finger.
   _StrokePreview? _liveStroke;
 
@@ -351,6 +401,7 @@ class _EditorCanvasSurfaceState extends State<_EditorCanvasSurface> {
                   brushRadius: widget.session.brushRadius,
                   stroke: _liveStroke ?? _bakingStroke,
                   brushCursor: _brushCursor,
+                  pendingCropRect: _pendingCropRect,
                   zoom: _zoom,
                   pan: _pan,
                 ),
@@ -366,6 +417,13 @@ class _EditorCanvasSurfaceState extends State<_EditorCanvasSurface> {
 
   Offset _toCanvas(Offset localPoint, Size viewport) => viewportToCanvasPoint(
     localPoint,
+    viewportSize: viewport,
+    zoom: _zoom,
+    pan: _pan,
+  );
+
+  Offset _toScreen(Offset canvasPoint, Size viewport) => canvasToViewportPoint(
+    canvasPoint,
     viewportSize: viewport,
     zoom: _zoom,
     pan: _pan,
@@ -401,7 +459,13 @@ class _EditorCanvasSurfaceState extends State<_EditorCanvasSurface> {
 
   void _handleScaleStart(ScaleStartDetails details, Size viewport) {
     final canvasPoint = _toCanvas(details.localFocalPoint, viewport);
-    final mode = _modeFor(details.pointerCount, canvasPoint);
+    // Hit-tested before the mode is chosen: what the finger grabbed is what
+    // decides between editing the crop rect and navigating the viewport.
+    final cropHandle =
+        widget.session.tool == EditorTool.crop && details.pointerCount == 1
+        ? _cropHandleAt(details.localFocalPoint, viewport)
+        : null;
+    final mode = _modeFor(details.pointerCount, canvasPoint, cropHandle);
     setState(() {
       _pan = _clampedPan(viewport);
       _startZoom = _zoom;
@@ -430,6 +494,13 @@ class _EditorCanvasSurfaceState extends State<_EditorCanvasSurface> {
           _startTransform = _pendingTextTransform ?? layer.transform;
           _gestureOriginTransform ??= layer.transform;
           _pendingTextTransform = _startTransform;
+        case _GestureMode.crop:
+          // Same rebasing rule as the transform drags above: carry on from the
+          // live preview, but keep the commit baseline the session's own rect.
+          _cropHandle = cropHandle;
+          _startCropRect = _pendingCropRect ?? _sessionCropRect();
+          _gestureOriginCropRect ??= _sessionCropRect();
+          _pendingCropRect = _startCropRect;
         case _GestureMode.viewport:
         case _GestureMode.none:
           break;
@@ -437,15 +508,20 @@ class _EditorCanvasSurfaceState extends State<_EditorCanvasSurface> {
     });
   }
 
-  _GestureMode _modeFor(int pointerCount, Offset canvasPoint) {
+  _GestureMode _modeFor(
+    int pointerCount,
+    Offset canvasPoint,
+    _CropHandle? cropHandle,
+  ) {
     switch (widget.session.tool) {
       case EditorTool.cutout:
         return pointerCount > 1 ? _GestureMode.viewport : _GestureMode.brush;
       case EditorTool.transform:
         return _GestureMode.subject;
-      // Placeholder until the crop tool's gestures land (crop-tool-0827 T1).
       case EditorTool.crop:
-        return _GestureMode.viewport;
+        // Two fingers navigate; one finger that landed off the rect navigates
+        // too, so there is always a way to pan out of a corner.
+        return cropHandle == null ? _GestureMode.viewport : _GestureMode.crop;
       case EditorTool.outline:
         return _GestureMode.viewport;
       case EditorTool.text:
@@ -478,6 +554,8 @@ class _EditorCanvasSurfaceState extends State<_EditorCanvasSurface> {
         setState(() {
           _pendingTextTransform = _draggedTransform(details, viewport);
         });
+      case _GestureMode.crop:
+        _updateCropRect(details.localFocalPoint, viewport);
       case _GestureMode.none:
         break;
     }
@@ -509,6 +587,85 @@ class _EditorCanvasSurfaceState extends State<_EditorCanvasSurface> {
     });
   }
 
+  // --- Crop rect gestures -------------------------------------------------
+
+  /// The rect a crop gesture starts from: the session's own crop, or the whole
+  /// source when there is none. Used for the commit baseline, so releasing on
+  /// the full source bounds of an uncropped project is a no-op.
+  Rect _sessionCropRect() =>
+      _projectCropRect(widget.session.project, widget.session.sourceImage);
+
+  /// The rect the overlay draws and gestures act on, in source pixels.
+  Rect _workingCropRect() => _pendingCropRect ?? _sessionCropRect();
+
+  /// What the crop rect grabs at [localPoint] (canvas widget coordinates), or
+  /// null when the point is off the rect — which makes the gesture a viewport
+  /// one. The rect is mapped to the screen through the same helper pair the
+  /// overlay is painted with, so what the user grabs is what they see.
+  _CropHandle? _cropHandleAt(Offset localPoint, Size viewport) {
+    final geometry = _cropPreviewGeometry(widget.session.sourceImage);
+    if (!geometry.isValid) return null;
+    final canvasRect = _cropSourceToCanvasRect(_workingCropRect(), geometry);
+    final screenRect = Rect.fromPoints(
+      _toScreen(canvasRect.topLeft, viewport),
+      _toScreen(canvasRect.bottomRight, viewport),
+    );
+    return _cropHandleFor(localPoint, screenRect);
+  }
+
+  /// Previews the drag: the focal movement is converted to source pixels
+  /// through the inverse of the overlay's own mapping (both endpoints, so the
+  /// two directions cannot drift), then clamped.
+  void _updateCropRect(Offset localFocalPoint, Size viewport) {
+    final handle = _cropHandle;
+    final start = _startCropRect;
+    if (handle == null || start == null) return;
+    final source = widget.session.sourceImage;
+    final geometry = _cropPreviewGeometry(source);
+    if (!geometry.isValid) return;
+
+    final from = _cropCanvasToSourcePoint(_startFocalCanvas, geometry);
+    final to = _cropCanvasToSourcePoint(
+      _toCanvas(localFocalPoint, viewport),
+      geometry,
+    );
+    final dragged = _cropRectAfterDrag(
+      start,
+      handle,
+      to - from,
+      Size(source.width.toDouble(), source.height.toDouble()),
+    );
+    if (dragged == _pendingCropRect) return;
+    setState(() => _pendingCropRect = dragged);
+  }
+
+  /// Hands the finished crop drag to the controller: at most one
+  /// [EditorController.setCropRect], and only when the rect really moved away
+  /// from where the gesture found it (so an uncropped project releasing on the
+  /// full source bounds pushes no undo entry).
+  void _commitCropRect() {
+    final origin = _gestureOriginCropRect;
+    if (origin == null) return;
+    final pending = _pendingCropRect;
+    // A non-positive side would be rejected by the controller; only a project
+    // crop rect from outside the source can produce one, and an anchored
+    // resize has no way to fix it.
+    if (pending != null &&
+        pending != origin &&
+        pending.width > 0 &&
+        pending.height > 0) {
+      widget.controller.setCropRect(
+        CropRect(pending.left, pending.top, pending.width, pending.height),
+      );
+    }
+    setState(() {
+      _pendingCropRect = null;
+      _startCropRect = null;
+      _gestureOriginCropRect = null;
+      _cropHandle = null;
+    });
+  }
+
   /// The dragged layer's transform for this sub-gesture: translated by the
   /// focal movement (converted to 512-space), scaled and rotated by the
   /// pinch. Rotation and scale are about the layer's own centre, which for
@@ -534,6 +691,7 @@ class _EditorCanvasSurfaceState extends State<_EditorCanvasSurface> {
     _mode = _GestureMode.none;
     _bakeLiveStroke();
     _commitDraggedTransform();
+    _commitCropRect();
   }
 
   void _bakeLiveStroke() {
@@ -900,6 +1058,199 @@ _TextLayerBox _textLayerBox(TextLayer layer, LayerTransform transform) {
   return box;
 }
 
+// --- Crop overlay --------------------------------------------------------
+
+/// The geometry the crop tool previews through: the RAW source, uncropped and
+/// untransformed, contain-fitted into the frame. The overlay and its gestures
+/// both go through this, so the rect sits exactly on the photo the user sees.
+SubjectGeometry _cropPreviewGeometry(ui.Image source) => SubjectGeometry(
+  sourceWidth: source.width,
+  sourceHeight: source.height,
+  cropRect: null,
+  transform: const LayerTransform(),
+);
+
+/// Source pixel -> 512-space through [geometry]. With no crop and an identity
+/// transform the frozen chain collapses to a scale about [destRect]'s origin;
+/// [_cropCanvasToSourcePoint] is its exact inverse. The overlay is painted with
+/// one and hit-tested with the other, so the two cannot drift apart.
+Offset _cropSourceToCanvasPoint(Offset sourcePoint, SubjectGeometry geometry) {
+  final dest = geometry.destRect;
+  return Offset(
+    dest.left + sourcePoint.dx * geometry.baseScale,
+    dest.top + sourcePoint.dy * geometry.baseScale,
+  );
+}
+
+/// Inverse of [_cropSourceToCanvasPoint].
+Offset _cropCanvasToSourcePoint(Offset canvasPoint, SubjectGeometry geometry) {
+  final dest = geometry.destRect;
+  return Offset(
+    (canvasPoint.dx - dest.left) / geometry.baseScale,
+    (canvasPoint.dy - dest.top) / geometry.baseScale,
+  );
+}
+
+Rect _cropSourceToCanvasRect(Rect sourceRect, SubjectGeometry geometry) =>
+    Rect.fromPoints(
+      _cropSourceToCanvasPoint(sourceRect.topLeft, geometry),
+      _cropSourceToCanvasPoint(sourceRect.bottomRight, geometry),
+    );
+
+/// The project's crop as a source-space rect; the whole source when there is
+/// no crop.
+Rect _projectCropRect(EditorProject project, ui.Image source) {
+  final crop = project.cropRect;
+  if (crop == null) {
+    return Rect.fromLTWH(
+      0,
+      0,
+      source.width.toDouble(),
+      source.height.toDouble(),
+    );
+  }
+  return Rect.fromLTWH(crop.left, crop.top, crop.width, crop.height);
+}
+
+/// The rect the overlay draws, in source pixels: the in-gesture preview when
+/// there is one, else the project's crop, else the whole source.
+Rect _cropRectFor(EditorProject project, ui.Image source, Rect? pending) =>
+    pending ?? _projectCropRect(project, source);
+
+/// [start] after a drag of [delta] source pixels on [handle], clamped: the
+/// rect stays inside the source, every side stays at least [minCropSourcePx]
+/// long (or the whole source side, when the source itself is smaller than
+/// that), a move keeps its size and a resize keeps its anchor.
+Rect _cropRectAfterDrag(
+  Rect start,
+  _CropHandle handle,
+  Offset delta,
+  Size source,
+) {
+  if (handle == _CropHandle.move) {
+    return Rect.fromLTWH(
+      (start.left + delta.dx).clamp(
+        0.0,
+        math.max(source.width - start.width, 0.0),
+      ),
+      (start.top + delta.dy).clamp(
+        0.0,
+        math.max(source.height - start.height, 0.0),
+      ),
+      start.width,
+      start.height,
+    );
+  }
+
+  final minWidth = math.min(minCropSourcePx, source.width);
+  final minHeight = math.min(minCropSourcePx, source.height);
+  var left = start.left;
+  var top = start.top;
+  var right = start.right;
+  var bottom = start.bottom;
+  if (handle.movesLeft) {
+    left = _clampLowerCropEdge(start.left + delta.dx, right, minWidth);
+  } else if (handle.movesRight) {
+    right = _clampUpperCropEdge(
+      start.right + delta.dx,
+      left,
+      source.width,
+      minWidth,
+    );
+  }
+  if (handle.movesTop) {
+    top = _clampLowerCropEdge(start.top + delta.dy, bottom, minHeight);
+  } else if (handle.movesBottom) {
+    bottom = _clampUpperCropEdge(
+      start.bottom + delta.dy,
+      top,
+      source.height,
+      minHeight,
+    );
+  }
+  return Rect.fromLTRB(left, top, right, bottom);
+}
+
+/// A dragged left/top edge: inside the source and at least [minSide] before
+/// its anchored opposite edge.
+double _clampLowerCropEdge(double moving, double anchor, double minSide) =>
+    moving.clamp(0.0, math.max(anchor - minSide, 0.0));
+
+/// A dragged right/bottom edge: at most [limit] (the source side) and at least
+/// [minSide] past its anchored opposite edge.
+double _clampUpperCropEdge(
+  double moving,
+  double anchor,
+  double limit,
+  double minSide,
+) => moving.clamp(math.min(anchor + minSide, limit), limit);
+
+/// Which part of [screenRect] a finger at [localPoint] grabs, both in screen
+/// pixels; null when the point is off the rect altogether. Corners win over
+/// edges and edges over the interior, and within each group the nearest target
+/// wins, so even a rect narrower than the touch slop stays unambiguous.
+_CropHandle? _cropHandleFor(Offset localPoint, Rect screenRect) {
+  final corner = _nearestCropTarget({
+    _CropHandle.topLeft: (localPoint - screenRect.topLeft).distance,
+    _CropHandle.topRight: (localPoint - screenRect.topRight).distance,
+    _CropHandle.bottomRight: (localPoint - screenRect.bottomRight).distance,
+    _CropHandle.bottomLeft: (localPoint - screenRect.bottomLeft).distance,
+  });
+  if (corner != null) return corner;
+
+  final edge = _nearestCropTarget({
+    _CropHandle.left: _distanceToSegment(
+      localPoint,
+      screenRect.topLeft,
+      screenRect.bottomLeft,
+    ),
+    _CropHandle.top: _distanceToSegment(
+      localPoint,
+      screenRect.topLeft,
+      screenRect.topRight,
+    ),
+    _CropHandle.right: _distanceToSegment(
+      localPoint,
+      screenRect.topRight,
+      screenRect.bottomRight,
+    ),
+    _CropHandle.bottom: _distanceToSegment(
+      localPoint,
+      screenRect.bottomLeft,
+      screenRect.bottomRight,
+    ),
+  });
+  if (edge != null) return edge;
+
+  return screenRect.contains(localPoint) ? _CropHandle.move : null;
+}
+
+/// The closest handle in [distances], or null when none of them is within
+/// [_cropHandleTouchSlop].
+_CropHandle? _nearestCropTarget(Map<_CropHandle, double> distances) {
+  _CropHandle? nearest;
+  var shortest = _cropHandleTouchSlop;
+  for (final entry in distances.entries) {
+    if (entry.value <= shortest) {
+      nearest = entry.key;
+      shortest = entry.value;
+    }
+  }
+  return nearest;
+}
+
+/// Shortest distance from [point] to the segment [from]-[to].
+double _distanceToSegment(Offset point, Offset from, Offset to) {
+  final span = to - from;
+  final spanLengthSquared = span.dx * span.dx + span.dy * span.dy;
+  if (spanLengthSquared <= 0) return (point - from).distance;
+  final relative = point - from;
+  final along =
+      ((relative.dx * span.dx + relative.dy * span.dy) / spanLengthSquared)
+          .clamp(0.0, 1.0);
+  return (relative - span * along).distance;
+}
+
 // --- Painting ------------------------------------------------------------
 
 class _EditorCanvasPainter extends CustomPainter {
@@ -916,6 +1267,7 @@ class _EditorCanvasPainter extends CustomPainter {
     required this.brushRadius,
     required this.stroke,
     required this.brushCursor,
+    required this.pendingCropRect,
     required this.zoom,
     required this.pan,
   });
@@ -936,6 +1288,11 @@ class _EditorCanvasPainter extends CustomPainter {
   final double brushRadius;
   final _StrokePreview? stroke;
   final Offset? brushCursor;
+
+  /// The in-gesture crop rect in SOURCE pixels; null when no crop drag is
+  /// under way (the overlay then follows the project).
+  final Rect? pendingCropRect;
+
   final double zoom;
   final Offset pan;
 
@@ -953,9 +1310,13 @@ class _EditorCanvasPainter extends CustomPainter {
     canvas.scale(viewScale);
     canvas.clipRect(_canvasFrame);
     _paintCheckerboard(canvas);
-    _paintArtwork(canvas);
-    _paintTextLayers(canvas, viewScale);
-    _paintBrushCursor(canvas, viewScale);
+    if (tool == EditorTool.crop) {
+      _paintCropPreview(canvas, viewScale);
+    } else {
+      _paintArtwork(canvas);
+      _paintTextLayers(canvas, viewScale);
+      _paintBrushCursor(canvas, viewScale);
+    }
     canvas.restore();
 
     // The frame outline goes on last, in screen space, so it stays a hairline
@@ -990,6 +1351,46 @@ class _EditorCanvasPainter extends CustomPainter {
           paint,
         );
       }
+    }
+  }
+
+  /// The crop tool's own view of the artwork: the RAW source, uncropped and
+  /// untransformed, with the working rect overlaid. No mask stencil, no
+  /// outline, no text layers and no brush cursor — the user is picking a
+  /// subrect of the original photo, so the whole photo has to be visible.
+  void _paintCropPreview(Canvas canvas, double viewScale) {
+    final geometry = _cropPreviewGeometry(sourceImage);
+    if (!geometry.isValid) return;
+    _drawThroughGeometry(canvas, sourceImage, geometry);
+
+    final rect = _cropSourceToCanvasRect(
+      _cropRectFor(project, sourceImage, pendingCropRect),
+      geometry,
+    );
+    canvas.drawPath(
+      Path.combine(
+        PathOperation.difference,
+        Path()..addRect(geometry.destRect),
+        Path()..addRect(rect),
+      ),
+      Paint()..color = _cropScrimColor,
+    );
+    canvas.drawRect(
+      rect,
+      Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = _cropBorderWidth / viewScale
+        ..color = _canvasColors.accent,
+    );
+    final handlePaint = Paint()..color = _canvasColors.accent;
+    final handleRadius = _cropHandleRadius / viewScale;
+    for (final corner in [
+      rect.topLeft,
+      rect.topRight,
+      rect.bottomRight,
+      rect.bottomLeft,
+    ]) {
+      canvas.drawCircle(corner, handleRadius, handlePaint);
     }
   }
 
@@ -1243,6 +1644,7 @@ class _EditorCanvasPainter extends CustomPainter {
         tool != oldDelegate.tool ||
         brushRadius != oldDelegate.brushRadius ||
         brushCursor != oldDelegate.brushCursor ||
+        pendingCropRect != oldDelegate.pendingCropRect ||
         zoom != oldDelegate.zoom ||
         pan != oldDelegate.pan;
   }

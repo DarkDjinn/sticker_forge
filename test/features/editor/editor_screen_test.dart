@@ -497,6 +497,105 @@ void main() {
     await _endTest(tester);
   });
 
+  group('crop tool', () {
+    testWidgets(
+      'the rail offers five tools in the frozen order and selecting Crop '
+      'shows the crop panel',
+      (tester) async {
+        final harness = await _pumpEditor(
+          tester,
+          tempDir: tempDir,
+          db: db,
+          sourcePng: sourcePng,
+        );
+
+        final rail = tester.widget<SegmentedButton<EditorTool>>(
+          find.byKey(const Key('editorToolRail')),
+        );
+        expect(rail.segments.map((segment) => segment.value), [
+          EditorTool.cutout,
+          EditorTool.crop,
+          EditorTool.transform,
+          EditorTool.outline,
+          EditorTool.text,
+        ]);
+
+        await tester.tap(find.text('Crop'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 50));
+
+        expect(harness.session().tool, EditorTool.crop);
+        expect(
+          find.text('Drag the corners to crop. Two fingers move the view.'),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const Key('editorResetCropButton')),
+          findsOneWidget,
+        );
+
+        await _endTest(tester);
+      },
+    );
+
+    testWidgets('does not overflow when pumped at a narrow (400px) width', (
+      tester,
+    ) async {
+      tester.view.physicalSize = const Size(400, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      await _pumpEditor(tester, tempDir: tempDir, db: db, sourcePng: sourcePng);
+
+      expect(tester.takeException(), isNull);
+
+      await _endTest(tester);
+    });
+
+    testWidgets(
+      "'Reset crop' is disabled without a crop, enabled once one exists, and "
+      'clears it via setCropRect(null) when tapped',
+      (tester) async {
+        final harness = await _pumpEditor(
+          tester,
+          tempDir: tempDir,
+          db: db,
+          sourcePng: sourcePng,
+        );
+        final controller = harness.container.read(
+          editorControllerProvider(_args()).notifier,
+        );
+
+        await tester.tap(find.text('Crop'));
+        await tester.pump();
+
+        final resetButtonFinder = find.byKey(
+          const Key('editorResetCropButton'),
+        );
+        expect(
+          tester.widget<OutlinedButton>(resetButtonFinder).onPressed,
+          isNull,
+        );
+
+        controller.setCropRect(const CropRect(0, 0, 4, 4));
+        await tester.pump();
+
+        expect(harness.session().project.cropRect, isNotNull);
+        expect(
+          tester.widget<OutlinedButton>(resetButtonFinder).onPressed,
+          isNotNull,
+        );
+
+        await tester.tap(resetButtonFinder);
+        await tester.pump();
+
+        expect(harness.session().project.cropRect, isNull);
+
+        await _endTest(tester);
+      },
+    );
+  });
+
   group('save flow', () {
     testWidgets(
       'happy path persists, calls renderAndSave once with the right ids, plays '
