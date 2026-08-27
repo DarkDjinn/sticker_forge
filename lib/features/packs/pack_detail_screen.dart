@@ -15,6 +15,7 @@ import 'package:uuid/uuid.dart';
 
 import '../../app/di.dart';
 import '../../app/theme/tokens.dart';
+import '../../common/image_pick.dart' show kStaticPickMaxDimension;
 import '../../common/widgets/checkerboard.dart';
 import '../../domain/models.dart';
 import '../../domain/pack_validator.dart';
@@ -158,7 +159,7 @@ class _PackDetailView extends ConsumerWidget {
   ) async {
     final bytes = await ref
         .read(imagePickServiceProvider)
-        .pickImageBytes(source: source);
+        .pickImageBytes(source: source, maxDimension: kStaticPickMaxDimension);
     if (bytes == null || !context.mounted) return;
 
     final draftId = const Uuid().v4();
@@ -176,7 +177,9 @@ class _PackDetailView extends ConsumerWidget {
   }
 
   Future<void> _pickAndImport(BuildContext context, WidgetRef ref) async {
-    final bytes = await ref.read(imagePickServiceProvider).pickImageBytes();
+    final bytes = await ref
+        .read(imagePickServiceProvider)
+        .pickImageBytes(maxDimension: kStaticPickMaxDimension);
     if (bytes == null || !context.mounted) return;
     await _import(context, ref, bytes);
   }

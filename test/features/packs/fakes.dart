@@ -120,6 +120,7 @@ class FakeImagePickService extends ImagePickService {
   @override
   Future<Uint8List?> pickImageBytes({
     ImageSource source = ImageSource.gallery,
+    double? maxDimension,
   }) async {
     pickCount++;
     return bytesToReturn;

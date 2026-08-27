@@ -6,6 +6,11 @@ import 'dart:typed_data';
 
 import 'package:image_picker/image_picker.dart';
 
+/// Longest-side cap for STATIC image picks (editor sources, as-is imports,
+/// tray images). Stickers export at 512 and trays at 96, so 2048 keeps 4x
+/// headroom while keeping decode and segmentation memory bounded.
+const double kStaticPickMaxDimension = 2048;
+
 class ImagePickService {
   final ImagePicker _picker;
 
@@ -13,9 +18,21 @@ class ImagePickService {
 
   /// Opens the given [source]; returns the picked image bytes, or null when
   /// the user cancels.
-  Future<Uint8List?> pickImageBytes(
-      {ImageSource source = ImageSource.gallery}) async {
-    final file = await _picker.pickImage(source: source);
+  ///
+  /// [maxDimension], when set, asks the platform to downscale the picked
+  /// image so neither side exceeds it (aspect preserved). Camera photos can
+  /// be 50MP+, which downstream decode/segmentation cannot afford to hold in
+  /// memory. Leave null for animated picks: the plugin's scaling re-encodes
+  /// a single frame, silently flattening GIFs.
+  Future<Uint8List?> pickImageBytes({
+    ImageSource source = ImageSource.gallery,
+    double? maxDimension,
+  }) async {
+    final file = await _picker.pickImage(
+      source: source,
+      maxWidth: maxDimension,
+      maxHeight: maxDimension,
+    );
     if (file == null) return null;
     return file.readAsBytes();
   }

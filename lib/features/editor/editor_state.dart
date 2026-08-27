@@ -29,6 +29,13 @@ const String _maskAssetName = 'mask.png';
 /// Undo depth; the oldest entry is dropped once the stack is full.
 const int _historyLimit = 20;
 
+/// Longest-side cap for the decoded source image. Segmentation builds float
+/// tensors over the whole frame — a 50MP camera photo needs a ~600MB
+/// allocation, which OOM-kills the app on device. Export renders at 512, so
+/// 2048 keeps 4x supersampling headroom. Applied at bootstrap (before
+/// source.png is written), so masks and re-edit assets always match.
+const int _maxSourceDimension = 2048;
+
 const double _defaultBrushRadius = 24.0;
 
 /// Brush edge feathering, in the same space as the radius handed to
@@ -293,7 +300,10 @@ class EditorController extends AsyncNotifier<EditorSession> {
   // --- Session bootstrap -------------------------------------------------
 
   Future<void> _bootstrapNewProject(Uint8List imageBytes) async {
-    final image = await _decodeImage(imageBytes);
+    final image = await _decodeImage(
+      imageBytes,
+      maxDimension: _maxSourceDimension,
+    );
     await _storage.saveEditorAssetBytes(
       arg.packIdentifier,
       arg.stickerId,
@@ -371,13 +381,33 @@ class EditorController extends AsyncNotifier<EditorSession> {
     return _storage.readBytes(path);
   }
 
-  Future<ui.Image> _decodeImage(Uint8List bytes) async {
-    final codec = await ui.instantiateImageCodec(bytes);
+  /// Decodes [bytes]; when [maxDimension] is set and the intrinsic size
+  /// exceeds it, decodes straight to a downscaled frame (aspect preserved)
+  /// so the full-resolution bitmap never exists in memory.
+  Future<ui.Image> _decodeImage(Uint8List bytes, {int? maxDimension}) async {
+    final buffer = await ui.ImmutableBuffer.fromUint8List(bytes);
+    ui.ImageDescriptor? descriptor;
+    ui.Codec? codec;
     try {
+      descriptor = await ui.ImageDescriptor.encoded(buffer);
+      final width = descriptor.width;
+      final height = descriptor.height;
+      final longestSide = math.max(width, height);
+      if (maxDimension != null && longestSide > maxDimension) {
+        final scale = maxDimension / longestSide;
+        codec = await descriptor.instantiateCodec(
+          targetWidth: math.max(1, (width * scale).round()),
+          targetHeight: math.max(1, (height * scale).round()),
+        );
+      } else {
+        codec = await descriptor.instantiateCodec();
+      }
       final frame = await codec.getNextFrame();
       return frame.image;
     } finally {
-      codec.dispose();
+      codec?.dispose();
+      descriptor?.dispose();
+      buffer.dispose();
     }
   }
 

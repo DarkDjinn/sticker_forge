@@ -206,6 +206,53 @@ void main() {
       expect(await File(await editorAssetPath('source.png')).exists(), isTrue);
     });
 
+    test(
+      'downscales an oversized source at bootstrap (OOM regression)',
+      () async {
+        // A 50MP camera photo used to reach segmentation at full resolution,
+        // where ML Kit's ~600MB float tensor allocation killed the process.
+        // 4096x1024 stands in for "over the 2048 cap"; expect an exact halve.
+        final bigPng = await _buildPngBytes(4096, 1024);
+        int? segmentedWidth;
+        int? segmentedHeight;
+        final segmentation = _FakeSegmentationService(
+          available: true,
+          onSegment: (rgba, width, height) async {
+            segmentedWidth = width;
+            segmentedHeight = height;
+            return SegmentationResult(
+              mask: Uint8List(width * height),
+              width: width,
+              height: height,
+            );
+          },
+        );
+        final container = buildContainer(segmentation);
+        final args = EditorArgs(
+          packIdentifier: _packId,
+          stickerId: _stickerId,
+          initialImageBytes: bigPng,
+        );
+
+        await openEditor(container, args);
+        final session = await settle(container, args);
+
+        expect(session.sourceImage.width, 2048);
+        expect(session.sourceImage.height, 512);
+        expect(segmentedWidth, 2048);
+        expect(segmentedHeight, 512);
+
+        // The persisted source.png must match the working image, so masks
+        // and re-edits stay consistent.
+        final savedBytes = await File(
+          await editorAssetPath('source.png'),
+        ).readAsBytes();
+        final decoded = await decodePngToRgba(savedBytes);
+        expect(decoded.width, 2048);
+        expect(decoded.height, 512);
+      },
+    );
+
     test('skips segmentation entirely when it is unavailable', () async {
       final segmentation = _FakeSegmentationService(available: false);
       final container = buildContainer(segmentation);

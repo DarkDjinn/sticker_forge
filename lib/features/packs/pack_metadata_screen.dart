@@ -10,6 +10,7 @@ import 'package:uuid/uuid.dart';
 
 import '../../app/di.dart';
 import '../../app/theme/tokens.dart';
+import '../../common/image_pick.dart' show kStaticPickMaxDimension;
 import '../../common/widgets/die_cut_thumbnail.dart';
 import '../../domain/models.dart';
 import '../../domain/sticker_specs.dart';
@@ -155,8 +156,9 @@ class _MetadataFormState extends ConsumerState<_MetadataForm> {
 
     setState(() => _trayWorking = true);
     try {
-      final bytes =
-          await ref.read(imagePickServiceProvider).pickImageBytes();
+      final bytes = await ref
+          .read(imagePickServiceProvider)
+          .pickImageBytes(maxDimension: kStaticPickMaxDimension);
       if (bytes == null) return;
 
       final path =
