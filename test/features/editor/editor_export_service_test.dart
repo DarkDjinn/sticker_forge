@@ -60,7 +60,11 @@ Uint8List _riffFile(String tag, List<int> payload) {
   ]);
 }
 
-Uint8List _buildVp8x({required int width, required int height, bool alpha = true}) {
+Uint8List _buildVp8x({
+  required int width,
+  required int height,
+  bool alpha = true,
+}) {
   final payload = <int>[
     alpha ? 0x10 : 0,
     0, 0, 0, // reserved
@@ -110,7 +114,11 @@ Future<Uint8List> _solidPng(
   return _finishPng(recorder, width, height);
 }
 
-Future<Uint8List> _finishPng(ui.PictureRecorder recorder, int width, int height) async {
+Future<Uint8List> _finishPng(
+  ui.PictureRecorder recorder,
+  int width,
+  int height,
+) async {
   final picture = recorder.endRecording();
   final image = await picture.toImage(width, height);
   final png = await image.toByteData(format: ui.ImageByteFormat.png);
@@ -147,28 +155,53 @@ Future<Uint8List> _maskPng(Uint8List values, int width, int height) async {
   return png!.buffer.asUint8List(png.offsetInBytes, png.lengthInBytes);
 }
 
-Uint8List _fullMask(int width, int height) => Uint8List(width * height)..fillRange(0, width * height, 255);
+Uint8List _fullMask(int width, int height) =>
+    Uint8List(width * height)..fillRange(0, width * height, 255);
 
 Uint8List _emptyMask(int width, int height) => Uint8List(width * height);
 
 // --- Pixel probes ------------------------------------------------------
 
-int _alphaAt(Uint8List rgba, int x, int y, {int side = StickerSpecs.stickerSidePx}) =>
-    rgba[(y * side + x) * 4 + 3];
+int _alphaAt(
+  Uint8List rgba,
+  int x,
+  int y, {
+  int side = StickerSpecs.stickerSidePx,
+}) => rgba[(y * side + x) * 4 + 3];
 
-int _redAt(Uint8List rgba, int x, int y, {int side = StickerSpecs.stickerSidePx}) =>
-    rgba[(y * side + x) * 4];
+int _redAt(
+  Uint8List rgba,
+  int x,
+  int y, {
+  int side = StickerSpecs.stickerSidePx,
+}) => rgba[(y * side + x) * 4];
 
-int _greenAt(Uint8List rgba, int x, int y, {int side = StickerSpecs.stickerSidePx}) =>
-    rgba[(y * side + x) * 4 + 1];
+int _greenAt(
+  Uint8List rgba,
+  int x,
+  int y, {
+  int side = StickerSpecs.stickerSidePx,
+}) => rgba[(y * side + x) * 4 + 1];
 
-int _blueAt(Uint8List rgba, int x, int y, {int side = StickerSpecs.stickerSidePx}) =>
-    rgba[(y * side + x) * 4 + 2];
+int _blueAt(
+  Uint8List rgba,
+  int x,
+  int y, {
+  int side = StickerSpecs.stickerSidePx,
+}) => rgba[(y * side + x) * 4 + 2];
 
-bool _anyOpaqueInBox(Uint8List rgba, {required int cx, required int cy, required int radius}) {
+bool _anyOpaqueInBox(
+  Uint8List rgba, {
+  required int cx,
+  required int cy,
+  required int radius,
+}) {
   for (var y = cy - radius; y <= cy + radius; y++) {
     for (var x = cx - radius; x <= cx + radius; x++) {
-      if (x < 0 || y < 0 || x >= StickerSpecs.stickerSidePx || y >= StickerSpecs.stickerSidePx) {
+      if (x < 0 ||
+          y < 0 ||
+          x >= StickerSpecs.stickerSidePx ||
+          y >= StickerSpecs.stickerSidePx) {
         continue;
       }
       if (_alphaAt(rgba, x, y) > 0) return true;
@@ -200,7 +233,10 @@ void main() {
   void setValidEncoderResponse() {
     setEncoderResponse((call) {
       final args = call.arguments as Map;
-      return _buildVp8x(width: args['width'] as int, height: args['height'] as int);
+      return _buildVp8x(
+        width: args['width'] as int,
+        height: args['height'] as int,
+      );
     });
   }
 
@@ -238,9 +274,9 @@ void main() {
     setValidEncoderResponse();
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(channel, (call) async {
-      encodeCalls.add(call);
-      return encoderOverride!(call);
-    });
+          encodeCalls.add(call);
+          return encoderOverride!(call);
+        });
   });
 
   tearDown(() async {
@@ -253,28 +289,40 @@ void main() {
   });
 
   group('renderRgba', () {
-    test('untransformed, no mask: source is contain-fit (letterboxed)', () async {
-      // 16x8 opaque source into a 512x512 canvas: scale = 512/16 = 32, so the
-      // drawn image is 512x256 centered vertically (rows 128..383 opaque).
-      await saveAsset('source.png', await _solidPng(16, 8, color: const ui.Color(0xFFFF0000)));
+    test(
+      'untransformed, no mask: source is contain-fit (letterboxed)',
+      () async {
+        // 16x8 opaque source into a 512x512 canvas: scale = 512/16 = 32, so the
+        // drawn image is 512x256 centered vertically (rows 128..383 opaque).
+        await saveAsset(
+          'source.png',
+          await _solidPng(16, 8, color: const ui.Color(0xFFFF0000)),
+        );
 
-      final rgba = await service.renderRgba(
-        packId,
-        stickerId,
-        const EditorProject(sourceImageName: 'source.png'),
-      );
+        final rgba = await service.renderRgba(
+          packId,
+          stickerId,
+          const EditorProject(sourceImageName: 'source.png'),
+        );
 
-      expect(rgba.length, StickerSpecs.stickerSidePx * StickerSpecs.stickerSidePx * 4);
-      // Corner: inside the top letterbox band -> transparent.
-      expect(_alphaAt(rgba, 256, 4), 0);
-      // Center: inside the drawn band -> opaque and red.
-      expect(_alphaAt(rgba, 256, 256), 255);
-      expect(_redAt(rgba, 256, 256), greaterThan(200));
-    });
+        expect(
+          rgba.length,
+          StickerSpecs.stickerSidePx * StickerSpecs.stickerSidePx * 4,
+        );
+        // Corner: inside the top letterbox band -> transparent.
+        expect(_alphaAt(rgba, 256, 4), 0);
+        // Center: inside the drawn band -> opaque and red.
+        expect(_alphaAt(rgba, 256, 256), 255);
+        expect(_redAt(rgba, 256, 256), greaterThan(200));
+      },
+    );
 
     test('mask zeroes out the masked-off pixels', () async {
       const side = 16;
-      await saveAsset('source.png', await _solidPng(side, side, color: const ui.Color(0xFF0000FF)));
+      await saveAsset(
+        'source.png',
+        await _solidPng(side, side, color: const ui.Color(0xFF0000FF)),
+      );
 
       // Left half kept (255), right half fully erased (0).
       final maskValues = Uint8List(side * side);
@@ -302,7 +350,10 @@ void main() {
 
     test('outline paints the outline color outside the silhouette, not inside', () async {
       const side = 8;
-      await saveAsset('source.png', await _solidPng(side, side, color: const ui.Color(0xFF00FF00)));
+      await saveAsset(
+        'source.png',
+        await _solidPng(side, side, color: const ui.Color(0xFF00FF00)),
+      );
 
       // Kept subject: centered 4x4 block (indices 2..5).
       final maskValues = Uint8List(side * side);
@@ -321,7 +372,11 @@ void main() {
         const EditorProject(
           sourceImageName: 'source.png',
           maskImageName: 'mask.png',
-          outline: OutlineSettings(enabled: true, width: 64.0, colorArgb: 0xFF0000FF),
+          outline: OutlineSettings(
+            enabled: true,
+            width: 64.0,
+            colorArgb: 0xFF0000FF,
+          ),
         ),
       );
 
@@ -371,15 +426,81 @@ void main() {
       expect(_blueAt(rgba, 448, 256), lessThan(50));
     });
 
-    test('a text layer renders non-transparent pixels near its offset', () async {
-      // Fully transparent source, so any opaque pixels found are the glyph.
-      await saveAsset('source.png', await _solidPng(4, 4, color: const ui.Color(0x00000000)));
+    test(
+      'a text layer renders non-transparent pixels near its offset',
+      () async {
+        // Fully transparent source, so any opaque pixels found are the glyph.
+        await saveAsset(
+          'source.png',
+          await _solidPng(4, 4, color: const ui.Color(0x00000000)),
+        );
+
+        final rgba = await service.renderRgba(
+          packId,
+          stickerId,
+          const EditorProject(
+            sourceImageName: 'source.png',
+            textLayers: [
+              TextLayer(
+                id: 't1',
+                text: 'A',
+                fontFamily: 'Inter',
+                fontSize: 80,
+                colorArgb: 0xFFFFFFFF,
+                transform: LayerTransform(offset: ui.Offset(256, 256)),
+              ),
+            ],
+          ),
+        );
+
+        expect(_anyOpaqueInBox(rgba, cx: 256, cy: 256, radius: 40), isTrue);
+      },
+    );
+
+    test('a transparent primary plus an opaque extra is not empty', () async {
+      await saveAsset(
+        'source.png',
+        await _solidPng(4, 4, color: const ui.Color(0x00000000)),
+      );
+      await saveAsset(
+        'subject_extra.png',
+        await _solidPng(8, 8, color: const ui.Color(0xFFFF00FF)),
+      );
 
       final rgba = await service.renderRgba(
         packId,
         stickerId,
         const EditorProject(
           sourceImageName: 'source.png',
+          imageSubjects: [
+            ImageSubject(id: 'extra', sourceImageName: 'subject_extra.png'),
+          ],
+        ),
+      );
+
+      expect(_alphaAt(rgba, 256, 256), 255);
+      expect(_redAt(rgba, 256, 256), greaterThan(200));
+      expect(_blueAt(rgba, 256, 256), greaterThan(200));
+    });
+
+    test('extras draw above the primary and below text', () async {
+      await saveAsset(
+        'source.png',
+        await _solidPng(8, 8, color: const ui.Color(0xFF0000FF)),
+      );
+      await saveAsset(
+        'subject_extra.png',
+        await _solidPng(8, 8, color: const ui.Color(0xFFFF0000)),
+      );
+
+      final rgba = await service.renderRgba(
+        packId,
+        stickerId,
+        const EditorProject(
+          sourceImageName: 'source.png',
+          imageSubjects: [
+            ImageSubject(id: 'extra', sourceImageName: 'subject_extra.png'),
+          ],
           textLayers: [
             TextLayer(
               id: 't1',
@@ -393,13 +514,112 @@ void main() {
         ),
       );
 
+      // Away from the glyph, the extra (red) covers the primary (blue).
+      expect(_redAt(rgba, 80, 80), greaterThan(200));
+      expect(_blueAt(rgba, 80, 80), lessThan(50));
       expect(_anyOpaqueInBox(rgba, cx: 256, cy: 256, radius: 40), isTrue);
     });
+
+    test('an extra with a mask gets its own outline', () async {
+      const side = 8;
+      final keep = _emptyMask(side, side);
+      keep[3 * side + 3] = 255;
+      keep[3 * side + 4] = 255;
+      keep[4 * side + 3] = 255;
+      keep[4 * side + 4] = 255;
+      await saveAsset(
+        'source.png',
+        await _solidPng(side, side, color: const ui.Color(0x00000000)),
+      );
+      await saveAsset(
+        'subject_extra.png',
+        await _solidPng(side, side, color: const ui.Color(0xFF00FF00)),
+      );
+      await saveAsset(
+        'subject_extra_mask.png',
+        await _maskPng(keep, side, side),
+      );
+
+      final rgba = await service.renderRgba(
+        packId,
+        stickerId,
+        const EditorProject(
+          sourceImageName: 'source.png',
+          outline: OutlineSettings(enabled: false),
+          imageSubjects: [
+            ImageSubject(
+              id: 'extra',
+              sourceImageName: 'subject_extra.png',
+              maskImageName: 'subject_extra_mask.png',
+              outline: OutlineSettings(
+                enabled: true,
+                width: 64,
+                colorArgb: 0xFFFFFFFF,
+              ),
+            ),
+          ],
+        ),
+      );
+
+      expect(_anyOpaqueInBox(rgba, cx: 256, cy: 256, radius: 80), isTrue);
+    });
+
+    test(
+      'an extra with outline off is not ringed by the project outline',
+      () async {
+        const side = 8;
+        final keep = _emptyMask(side, side);
+        keep[3 * side + 3] = 255;
+        keep[3 * side + 4] = 255;
+        keep[4 * side + 3] = 255;
+        keep[4 * side + 4] = 255;
+        await saveAsset(
+          'source.png',
+          await _solidPng(side, side, color: const ui.Color(0x00000000)),
+        );
+        await saveAsset(
+          'subject_extra.png',
+          await _solidPng(side, side, color: const ui.Color(0xFF00FF00)),
+        );
+        await saveAsset(
+          'subject_extra_mask.png',
+          await _maskPng(keep, side, side),
+        );
+
+        final rgba = await service.renderRgba(
+          packId,
+          stickerId,
+          const EditorProject(
+            sourceImageName: 'source.png',
+            outline: OutlineSettings(
+              enabled: true,
+              width: 64,
+              colorArgb: 0xFFFFFFFF,
+            ),
+            imageSubjects: [
+              ImageSubject(
+                id: 'extra',
+                sourceImageName: 'subject_extra.png',
+                maskImageName: 'subject_extra_mask.png',
+              ),
+            ],
+          ),
+        );
+
+        // Extra fill is a 2x2 block around the centre; a 64-unit ring would
+        // light up pixels well outside that block.
+        expect(_anyOpaqueInBox(rgba, cx: 256, cy: 256, radius: 20), isTrue);
+        expect(_alphaAt(rgba, 80, 80), 0);
+      },
+    );
 
     test('empty mask and no text throws empty_sticker', () async {
       const side = 8;
       await saveAsset('source.png', await _solidPng(side, side));
-      await saveAsset('mask.png', await _maskPng(_emptyMask(side, side), side, side));
+      await saveAsset(
+        'mask.png',
+        await _maskPng(_emptyMask(side, side), side, side),
+      );
 
       await expectLater(
         service.renderRgba(
@@ -426,7 +646,10 @@ void main() {
     test('a full mask does not throw empty_sticker', () async {
       const side = 8;
       await saveAsset('source.png', await _solidPng(side, side));
-      await saveAsset('mask.png', await _maskPng(_fullMask(side, side), side, side));
+      await saveAsset(
+        'mask.png',
+        await _maskPng(_fullMask(side, side), side, side),
+      );
 
       final rgba = await service.renderRgba(
         packId,
@@ -452,110 +675,138 @@ void main() {
       // buggy behavior reads back ~255 here; the fix reads back ~128,
       // matching the untouched straight source color.
 
-      test('an intermediate mask value does not inflate the subject RGB', () async {
-        const side = 8;
-        // Mid-gray so premultiply-then-unpremultiply round-trip errors are
-        // visible in every channel (a saturated color would clip to 255
-        // either way and hide the bug).
-        await saveAsset('source.png', await _solidPng(side, side, color: const ui.Color(0xFF808080)));
-        // Uniform half-coverage mask: applyMaskInPlace only touches alpha
-        // (255 * 128 ~/ 255 == 128 exactly), leaving straight RGB at 128.
-        final maskValues = Uint8List(side * side)..fillRange(0, side * side, 128);
-        await saveAsset('mask.png', await _maskPng(maskValues, side, side));
+      test(
+        'an intermediate mask value does not inflate the subject RGB',
+        () async {
+          const side = 8;
+          // Mid-gray so premultiply-then-unpremultiply round-trip errors are
+          // visible in every channel (a saturated color would clip to 255
+          // either way and hide the bug).
+          await saveAsset(
+            'source.png',
+            await _solidPng(side, side, color: const ui.Color(0xFF808080)),
+          );
+          // Uniform half-coverage mask: applyMaskInPlace only touches alpha
+          // (255 * 128 ~/ 255 == 128 exactly), leaving straight RGB at 128.
+          final maskValues = Uint8List(side * side)
+            ..fillRange(0, side * side, 128);
+          await saveAsset('mask.png', await _maskPng(maskValues, side, side));
 
-        final rgba = await service.renderRgba(
-          packId,
-          stickerId,
-          const EditorProject(
-            sourceImageName: 'source.png',
-            maskImageName: 'mask.png',
-            outline: OutlineSettings(enabled: false),
-          ),
-        );
+          final rgba = await service.renderRgba(
+            packId,
+            stickerId,
+            const EditorProject(
+              sourceImageName: 'source.png',
+              maskImageName: 'mask.png',
+              outline: OutlineSettings(enabled: false),
+            ),
+          );
 
-        // Square source fills the 512x512 canvas edge to edge (s0 = 64); the
-        // mask is uniform, so there's no interpolation blur to account for.
-        expect(_alphaAt(rgba, 256, 256), closeTo(128, 8));
-        expect(_redAt(rgba, 256, 256), closeTo(128, 12));
-        expect(_greenAt(rgba, 256, 256), closeTo(128, 12));
-        expect(_blueAt(rgba, 256, 256), closeTo(128, 12));
-      });
+          // Square source fills the 512x512 canvas edge to edge (s0 = 64); the
+          // mask is uniform, so there's no interpolation blur to account for.
+          expect(_alphaAt(rgba, 256, 256), closeTo(128, 8));
+          expect(_redAt(rgba, 256, 256), closeTo(128, 12));
+          expect(_greenAt(rgba, 256, 256), closeTo(128, 12));
+          expect(_blueAt(rgba, 256, 256), closeTo(128, 12));
+        },
+      );
 
-      test('a semi-transparent outline color does not inflate its RGB', () async {
-        const side = 8;
-        await saveAsset('source.png', await _solidPng(side, side, color: const ui.Color(0xFF00FF00)));
+      test(
+        'a semi-transparent outline color does not inflate its RGB',
+        () async {
+          const side = 8;
+          await saveAsset(
+            'source.png',
+            await _solidPng(side, side, color: const ui.Color(0xFF00FF00)),
+          );
 
-        // Kept subject: centered 4x4 block (indices 2..5), same layout as
-        // the outline-silhouette test above.
-        final maskValues = Uint8List(side * side);
-        for (var y = 2; y <= 5; y++) {
-          for (var x = 2; x <= 5; x++) {
-            maskValues[y * side + x] = 255;
+          // Kept subject: centered 4x4 block (indices 2..5), same layout as
+          // the outline-silhouette test above.
+          final maskValues = Uint8List(side * side);
+          for (var y = 2; y <= 5; y++) {
+            for (var x = 2; x <= 5; x++) {
+              maskValues[y * side + x] = 255;
+            }
           }
-        }
-        await saveAsset('mask.png', await _maskPng(maskValues, side, side));
+          await saveAsset('mask.png', await _maskPng(maskValues, side, side));
 
-        // Mid-gray at half alpha (0x80808080): straight RGB stays 128 after
-        // the fix; the premultiply bug would read this back near 255.
-        final rgba = await service.renderRgba(
-          packId,
-          stickerId,
-          const EditorProject(
-            sourceImageName: 'source.png',
-            maskImageName: 'mask.png',
-            outline: OutlineSettings(enabled: true, width: 64.0, colorArgb: 0x80808080),
-          ),
-        );
+          // Mid-gray at half alpha (0x80808080): straight RGB stays 128 after
+          // the fix; the premultiply bug would read this back near 255.
+          final rgba = await service.renderRgba(
+            packId,
+            stickerId,
+            const EditorProject(
+              sourceImageName: 'source.png',
+              maskImageName: 'mask.png',
+              outline: OutlineSettings(
+                enabled: true,
+                width: 64.0,
+                colorArgb: 0x80808080,
+              ),
+            ),
+          );
 
-        // Source pixel (3,1): in the outline ring (see the outline test
-        // above for why 224,96 lands in the middle of that source pixel's
-        // scaled block).
-        expect(_alphaAt(rgba, 224, 96), closeTo(128, 12));
-        expect(_redAt(rgba, 224, 96), closeTo(128, 16));
-        expect(_greenAt(rgba, 224, 96), closeTo(128, 16));
-        expect(_blueAt(rgba, 224, 96), closeTo(128, 16));
-      });
+          // Source pixel (3,1): in the outline ring (see the outline test
+          // above for why 224,96 lands in the middle of that source pixel's
+          // scaled block).
+          expect(_alphaAt(rgba, 224, 96), closeTo(128, 12));
+          expect(_redAt(rgba, 224, 96), closeTo(128, 16));
+          expect(_greenAt(rgba, 224, 96), closeTo(128, 16));
+          expect(_blueAt(rgba, 224, 96), closeTo(128, 16));
+        },
+      );
     });
   });
 
   group('renderAndSave', () {
     EditorProject buildProject() => const EditorProject(
-          sourceImageName: 'source.png',
-          maskImageName: 'mask.png',
-          outline: OutlineSettings(enabled: false),
-        );
+      sourceImageName: 'source.png',
+      maskImageName: 'mask.png',
+      outline: OutlineSettings(enabled: false),
+    );
 
     Future<void> saveDefaultAssets() async {
       const side = 8;
       await saveAsset('source.png', await _solidPng(side, side));
-      await saveAsset('mask.png', await _maskPng(_fullMask(side, side), side, side));
+      await saveAsset(
+        'mask.png',
+        await _maskPng(_fullMask(side, side), side, side),
+      );
     }
 
-    test('creates a new row with sortOrder = max + 1 and the encoded projectJson', () async {
-      await createPack(
-        stickers: [
-          const Sticker(id: 'existing', filePath: '/tmp/existing.webp', emojis: ['🙂'], sortOrder: 0),
-        ],
-      );
-      await saveDefaultAssets();
-      final project = buildProject();
+    test(
+      'creates a new row with sortOrder = max + 1 and the encoded projectJson',
+      () async {
+        await createPack(
+          stickers: [
+            const Sticker(
+              id: 'existing',
+              filePath: '/tmp/existing.webp',
+              emojis: ['🙂'],
+              sortOrder: 0,
+            ),
+          ],
+        );
+        await saveDefaultAssets();
+        final project = buildProject();
 
-      final sticker = await service.renderAndSave(
-        packIdentifier: packId,
-        stickerId: stickerId,
-        project: project,
-      );
+        final sticker = await service.renderAndSave(
+          packIdentifier: packId,
+          stickerId: stickerId,
+          project: project,
+        );
 
-      expect(sticker.id, stickerId);
-      expect(sticker.sortOrder, 1);
-      expect(sticker.emojis, isEmpty);
-      expect(sticker.accessibilityText, '');
-      expect(sticker.projectJson, project.encode());
-      expect(File(sticker.filePath).existsSync(), isTrue);
+        expect(sticker.id, stickerId);
+        expect(sticker.sortOrder, 1);
+        expect(sticker.emojis, isEmpty);
+        expect(sticker.accessibilityText, '');
+        expect(sticker.projectJson, project.encode());
+        expect(File(sticker.filePath).existsSync(), isTrue);
 
-      final pack = await dao.getPack(packId);
-      expect(pack!.stickers, hasLength(2));
-    });
+        final pack = await dao.getPack(packId);
+        expect(pack!.stickers, hasLength(2));
+      },
+    );
 
     test('new row uses sortOrder 0 when the pack has no stickers', () async {
       await createPack();
@@ -570,38 +821,41 @@ void main() {
       expect(sticker.sortOrder, 0);
     });
 
-    test('replacing an existing row keeps emojis/sortOrder/accessibilityText', () async {
-      await createPack(
-        stickers: [
-          const Sticker(
-            id: stickerId,
-            filePath: '/tmp/old.webp',
-            emojis: ['😀', '🎉'],
-            accessibilityText: 'A cool sticker',
-            sortOrder: 5,
-            projectJson: null,
-          ),
-        ],
-      );
-      await saveDefaultAssets();
-      final project = buildProject();
+    test(
+      'replacing an existing row keeps emojis/sortOrder/accessibilityText',
+      () async {
+        await createPack(
+          stickers: [
+            const Sticker(
+              id: stickerId,
+              filePath: '/tmp/old.webp',
+              emojis: ['😀', '🎉'],
+              accessibilityText: 'A cool sticker',
+              sortOrder: 5,
+              projectJson: null,
+            ),
+          ],
+        );
+        await saveDefaultAssets();
+        final project = buildProject();
 
-      final sticker = await service.renderAndSave(
-        packIdentifier: packId,
-        stickerId: stickerId,
-        project: project,
-      );
+        final sticker = await service.renderAndSave(
+          packIdentifier: packId,
+          stickerId: stickerId,
+          project: project,
+        );
 
-      expect(sticker.emojis, ['😀', '🎉']);
-      expect(sticker.accessibilityText, 'A cool sticker');
-      expect(sticker.sortOrder, 5);
-      expect(sticker.projectJson, project.encode());
-      expect(sticker.filePath, isNot('/tmp/old.webp'));
+        expect(sticker.emojis, ['😀', '🎉']);
+        expect(sticker.accessibilityText, 'A cool sticker');
+        expect(sticker.sortOrder, 5);
+        expect(sticker.projectJson, project.encode());
+        expect(sticker.filePath, isNot('/tmp/old.webp'));
 
-      final pack = await dao.getPack(packId);
-      expect(pack!.stickers, hasLength(1));
-      expect(pack.stickers.single.emojis, ['😀', '🎉']);
-    });
+        final pack = await dao.getPack(packId);
+        expect(pack!.stickers, hasLength(1));
+        expect(pack.stickers.single.emojis, ['😀', '🎉']);
+      },
+    );
 
     test('bumps imageDataVersion by exactly 1', () async {
       await createPack();
@@ -618,46 +872,59 @@ void main() {
       expect(after, before + 1);
     });
 
-    test("encoder 'too_large' failure surfaces through EditorExportException", () async {
-      await createPack();
-      await saveDefaultAssets();
-      final oversized = Uint8List(StickerSpecs.maxStaticStickerBytes + 1);
-      setEncoderResponse((call) => oversized);
+    test(
+      "encoder 'too_large' failure surfaces through EditorExportException",
+      () async {
+        await createPack();
+        await saveDefaultAssets();
+        final oversized = Uint8List(StickerSpecs.maxStaticStickerBytes + 1);
+        setEncoderResponse((call) => oversized);
 
-      await expectLater(
-        service.renderAndSave(
-          packIdentifier: packId,
-          stickerId: stickerId,
-          project: buildProject(),
-        ),
-        throwsA(
-          isA<EditorExportException>().having((e) => e.code, 'code', 'too_large'),
-        ),
-      );
+        await expectLater(
+          service.renderAndSave(
+            packIdentifier: packId,
+            stickerId: stickerId,
+            project: buildProject(),
+          ),
+          throwsA(
+            isA<EditorExportException>().having(
+              (e) => e.code,
+              'code',
+              'too_large',
+            ),
+          ),
+        );
 
-      final pack = await dao.getPack(packId);
-      expect(pack!.stickers, isEmpty);
-    });
+        final pack = await dao.getPack(packId);
+        expect(pack!.stickers, isEmpty);
+      },
+    );
 
-    test("encoder 'encode_failed' failure surfaces through EditorExportException", () async {
-      await createPack();
-      await saveDefaultAssets();
-      setEncoderResponse(
-        (call) => throw PlatformException(code: 'encode_failed', message: 'native crash'),
-      );
+    test(
+      "encoder 'encode_failed' failure surfaces through EditorExportException",
+      () async {
+        await createPack();
+        await saveDefaultAssets();
+        setEncoderResponse(
+          (call) => throw PlatformException(
+            code: 'encode_failed',
+            message: 'native crash',
+          ),
+        );
 
-      await expectLater(
-        service.renderAndSave(
-          packIdentifier: packId,
-          stickerId: stickerId,
-          project: buildProject(),
-        ),
-        throwsA(
-          isA<EditorExportException>()
-              .having((e) => e.code, 'code', 'encode_failed')
-              .having((e) => e.message, 'message', contains('native crash')),
-        ),
-      );
-    });
+        await expectLater(
+          service.renderAndSave(
+            packIdentifier: packId,
+            stickerId: stickerId,
+            project: buildProject(),
+          ),
+          throwsA(
+            isA<EditorExportException>()
+                .having((e) => e.code, 'code', 'encode_failed')
+                .having((e) => e.message, 'message', contains('native crash')),
+          ),
+        );
+      },
+    );
   });
 }

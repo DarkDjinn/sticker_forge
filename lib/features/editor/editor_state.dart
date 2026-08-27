@@ -63,7 +63,7 @@ const String _noSubjectFoundMessage =
 /// [EditorController.setCropRect]. The rect lives in SOURCE pixel space
 /// (see [CropRect]), is clamped to the source bounds and to a minimum side
 /// of [minCropSourcePx].
-enum EditorTool { cutout, crop, transform, outline, text }
+enum EditorTool { cutout, crop, transform, outline, text, image }
 
 /// Minimum crop side, in source image pixels.
 const double minCropSourcePx = 16.0;
@@ -81,6 +81,8 @@ class EditorSession {
     required this.canRedo,
     required this.isSegmenting,
     required this.selectedTextLayerId,
+    this.selectedImageSubjectId,
+    this.extraSubjects = const [],
     required this.isDirty,
   });
 
@@ -101,8 +103,54 @@ class EditorSession {
   final bool isSegmenting;
   final String? selectedTextLayerId;
 
+  /// Extra subject Cutout / Crop / Transform / Outline currently edit.
+  /// Null = the primary subject (existing source/mask).
+  final String? selectedImageSubjectId;
+
+  /// Decoded extra subjects, same order as [EditorProject.imageSubjects].
+  final List<ImageSubjectView> extraSubjects;
+
   /// Unsaved changes exist (drives the save button / leave confirmation).
   final bool isDirty;
+
+  /// The extra [selectedImageSubjectId] refers to, or null when editing
+  /// the primary.
+  ImageSubjectView? get selectedExtra {
+    final id = selectedImageSubjectId;
+    if (id == null) return null;
+    for (final extra in extraSubjects) {
+      if (extra.subject.id == id) return extra;
+    }
+    return null;
+  }
+
+  CropRect? get editingCropRect {
+    final extra = selectedExtra;
+    return extra == null ? project.cropRect : extra.subject.cropRect;
+  }
+
+  LayerTransform get editingTransform {
+    final extra = selectedExtra;
+    return extra == null ? project.subjectTransform : extra.subject.transform;
+  }
+
+  OutlineSettings get editingOutline {
+    final extra = selectedExtra;
+    return extra == null ? project.outline : extra.subject.outline;
+  }
+}
+
+/// Runtime view of one [ImageSubject]: document row plus decoded images.
+class ImageSubjectView {
+  const ImageSubjectView({
+    required this.subject,
+    required this.sourceImage,
+    required this.maskImage,
+  });
+
+  final ImageSubject subject;
+  final ui.Image sourceImage;
+  final ui.Image? maskImage;
 }
 
 /// One controller per open editor. Family arg: (packId, stickerId) where
@@ -125,10 +173,17 @@ class EditorController extends AsyncNotifier<EditorSession> {
   /// frozen render semantics. Null = no cutout.
   Uint8List? _mask;
 
+  /// Live extra masks, keyed by [ImageSubject.id]. A present null value
+  /// means "this extra has no cutout"; a missing key is loaded from disk
+  /// the next time views are rebuilt.
+  final Map<String, Uint8List?> _extraMasks = {};
+
   EditorTool _tool = EditorTool.cutout;
   BrushMode _brushMode = BrushMode.erase;
   double _brushRadius = _defaultBrushRadius;
   String? _selectedTextLayerId;
+  String? _selectedImageSubjectId;
+  List<ImageSubjectView> _extraSubjectViews = const [];
   bool _isSegmenting = false;
   bool _isDirty = false;
   String? _lastError;
@@ -203,7 +258,8 @@ class EditorController extends AsyncNotifier<EditorSession> {
 
   // --- Mutations (each pushes ONE history entry) ---
 
-  /// Bakes a finished brush stroke (512-space points) into the mask.
+  /// Bakes a finished brush stroke (512-space points) into the selected
+  /// subject's mask (extra when [selectedImageSubjectId] is set).
   Future<void> commitStroke(List<double> points) {
     if (points.isEmpty || points.length.isOdd) {
       throw ArgumentError.value(
@@ -220,16 +276,27 @@ class EditorController extends AsyncNotifier<EditorSession> {
     return _serialize(() => _commitStroke(points));
   }
 
-  /// Re-runs auto segmentation, replacing the mask.
+  /// Re-runs auto segmentation on the selected subject.
   Future<void> rerunSegmentation() => _serialize(_rerunSegmentation);
 
-  /// Clears the cutout entirely (fully opaque subject).
+  /// Clears the selected subject's cutout (fully opaque).
   Future<void> clearMask() => _serialize(_clearMask);
 
+  /// Writes the selected extra's transform, or the primary when
+  /// [selectedImageSubjectId] is null.
   void setSubjectTransform(LayerTransform transform) {
-    _mutateProject((project) => project.copyWith(subjectTransform: transform));
+    final extra = _selectedExtraSubject();
+    if (extra == null) {
+      _mutateProject(
+        (project) => project.copyWith(subjectTransform: transform),
+      );
+      return;
+    }
+    updateImageSubject(extra.copyWith(transform: transform));
   }
 
+  /// Writes the selected extra's crop, or the primary when
+  /// [selectedImageSubjectId] is null.
   void setCropRect(CropRect? rect) {
     if (rect != null &&
         (!rect.left.isFinite ||
@@ -242,11 +309,23 @@ class EditorController extends AsyncNotifier<EditorSession> {
         'must have finite origin and positive width/height',
       );
     }
-    _mutateProject((project) => project.copyWith(cropRect: () => rect));
+    final extra = _selectedExtraSubject();
+    if (extra == null) {
+      _mutateProject((project) => project.copyWith(cropRect: () => rect));
+      return;
+    }
+    updateImageSubject(extra.copyWith(cropRect: () => rect));
   }
 
+  /// Writes the selected extra's outline, or the primary when
+  /// [selectedImageSubjectId] is null.
   void setOutline(OutlineSettings outline) {
-    _mutateProject((project) => project.copyWith(outline: outline));
+    final extra = _selectedExtraSubject();
+    if (extra == null) {
+      _mutateProject((project) => project.copyWith(outline: outline));
+      return;
+    }
+    updateImageSubject(extra.copyWith(outline: outline));
   }
 
   /// Adds a layer with default text 'Tap to edit' centered; returns its id
@@ -293,14 +372,72 @@ class EditorController extends AsyncNotifier<EditorSession> {
     });
   }
 
+  /// Picks bytes become a new extra subject: decode (max 2048), save
+  /// `subject_{id}.png`, append centered (default [LayerTransform]), select
+  /// it, run auto-cutout (same banners as the primary). Returns the id.
+  ///
+  /// One history entry covers the add **and** the following cutout, so undo
+  /// returns to "no extra". Extra masks are written to disk at segment time;
+  /// [persistWorkingState] still only persists the primary mask.
+  Future<String> addImageSubject(Uint8List bytes) =>
+      _serialize(() => _addImageSubject(bytes));
+
+  /// Null selects the primary subject. No history entry.
+  void selectImageSubject(String? id) {
+    if (id != null) {
+      _requireImageSubjectIndex(id);
+    }
+    if (_selectedImageSubjectId == id) return;
+    _selectedImageSubjectId = id;
+    _publish();
+  }
+
+  void updateImageSubject(ImageSubject subject) {
+    final index = _requireImageSubjectIndex(subject.id);
+    _mutateProject((project) {
+      final layers = [...project.imageSubjects];
+      layers[index] = subject;
+      return project.copyWith(imageSubjects: layers);
+    });
+    if (index < _extraSubjectViews.length) {
+      final previous = _extraSubjectViews[index];
+      _extraSubjectViews = [
+        for (var i = 0; i < _extraSubjectViews.length; i++)
+          i == index
+              ? ImageSubjectView(
+                  subject: subject,
+                  sourceImage: previous.sourceImage,
+                  maskImage: previous.maskImage,
+                )
+              : _extraSubjectViews[i],
+      ];
+      _publish();
+    }
+  }
+
+  void removeImageSubject(String id) {
+    final index = _requireImageSubjectIndex(id);
+    if (_selectedImageSubjectId == id) {
+      _selectedImageSubjectId = null;
+    }
+    _extraMasks.remove(id);
+    _disposeExtraViewAt(index);
+    _mutateProject((project) {
+      final layers = [...project.imageSubjects];
+      layers.removeAt(index);
+      return project.copyWith(imageSubjects: layers);
+    });
+    // Assets stay on disk so undo can reload the extra. Orphans are
+    // harmless next to source.png / mask.png.
+  }
+
   // --- History (bounded at 20 entries; oldest dropped) ---
   Future<void> undo() => _serialize(_undo);
 
   Future<void> redo() => _serialize(_redo);
 
-  /// Persists the current mask + project to editor assets and returns the
-  /// up-to-date project (export service takes it from here). Does NOT touch
-  /// the Sticker row — that is the export service's job.
+  /// Persists the current primary mask, extra masks, and project.
+  /// Does NOT touch the Sticker row.
   Future<EditorProject> persistWorkingState() =>
       _serialize(_persistWorkingState);
 
@@ -372,6 +509,7 @@ class EditorController extends AsyncNotifier<EditorSession> {
       _mask = await _readMaskAsset(maskImageName, source);
       await _regenerateMaskImage();
     }
+    await _rebuildExtraViews();
     _isDirty = false;
   }
 
@@ -469,17 +607,24 @@ class EditorController extends AsyncNotifier<EditorSession> {
     if (_isSegmenting) return;
     if (!await _segmentation.isAvailable) return;
 
+    final extra = _selectedExtraView();
     _isSegmenting = true;
     _publish();
     try {
-      final mask = await _segmentSource();
+      final mask = extra == null
+          ? await _segmentSource()
+          : await _segmentImage(extra.sourceImage);
       if (_disposed) return;
       // Null means "no subject found": the existing cutout is left alone
       // rather than silently wiped.
       if (mask != null) {
         _pushHistory();
-        _mask = mask;
-        await _regenerateMaskImage();
+        if (extra == null) {
+          _mask = mask;
+          await _regenerateMaskImage();
+        } else {
+          await _applyExtraMask(extra.subject.id, mask);
+        }
         _isDirty = true;
       } else {
         _lastError = _noSubjectFoundMessage;
@@ -494,10 +639,91 @@ class EditorController extends AsyncNotifier<EditorSession> {
     }
   }
 
+  Future<String> _addImageSubject(Uint8List bytes) async {
+    if (_isSegmenting) {
+      throw StateError('Cannot add an image while cutout is still running');
+    }
+    _requireProject();
+
+    final id = const Uuid().v4();
+    final sourceName = 'subject_$id.png';
+    final image = await _decodeImage(bytes, maxDimension: _maxSourceDimension);
+    await _storage.saveEditorAssetBytes(
+      arg.packIdentifier,
+      arg.stickerId,
+      sourceName,
+      await _encodePng(image),
+    );
+
+    final subject = ImageSubject(id: id, sourceImageName: sourceName);
+    _pushHistory();
+    _project = _requireProject().copyWith(
+      imageSubjects: [..._requireProject().imageSubjects, subject],
+    );
+    _selectedImageSubjectId = id;
+    _extraMasks[id] = null;
+    _extraSubjectViews = [
+      ..._extraSubjectViews,
+      ImageSubjectView(subject: subject, sourceImage: image, maskImage: null),
+    ];
+    _isDirty = true;
+    _publish();
+
+    if (await _segmentation.isAvailable) {
+      _isSegmenting = true;
+      _publish();
+      try {
+        final mask = await _segmentImage(image);
+        if (_disposed) return id;
+        if (mask != null) {
+          final maskName = 'subject_${id}_mask.png';
+          await _storage.saveEditorAssetBytes(
+            arg.packIdentifier,
+            arg.stickerId,
+            maskName,
+            await encodeRgbaToPng(_maskToRgba(mask), image.width, image.height),
+          );
+          final masked = subject.copyWith(maskImageName: () => maskName);
+          _project = _requireProject().copyWith(
+            imageSubjects: [
+              for (final row in _requireProject().imageSubjects)
+                row.id == id ? masked : row,
+            ],
+          );
+          _extraMasks[id] = mask;
+          final maskImage = await _maskToImage(mask, image.width, image.height);
+          _extraSubjectViews = [
+            for (final view in _extraSubjectViews)
+              view.subject.id == id
+                  ? ImageSubjectView(
+                      subject: masked,
+                      sourceImage: view.sourceImage,
+                      maskImage: maskImage,
+                    )
+                  : view,
+          ];
+        } else {
+          _lastError = _noSubjectFoundMessage;
+        }
+      } on SegmentationException catch (error) {
+        _lastError = error.message;
+      } catch (_) {
+        _lastError = _genericSegmentationFailure;
+      } finally {
+        _isSegmenting = false;
+        _publish();
+      }
+    }
+    return id;
+  }
+
   /// Runs the engine over the full source image; returns a mask this session
   /// owns, or null when no subject was found.
   Future<Uint8List?> _segmentSource() async {
-    final source = _requireSourceImage();
+    return _segmentImage(_requireSourceImage());
+  }
+
+  Future<Uint8List?> _segmentImage(ui.Image source) async {
     final byteData = await source.toByteData(
       format: ui.ImageByteFormat.rawStraightRgba,
     );
@@ -527,11 +753,20 @@ class EditorController extends AsyncNotifier<EditorSession> {
   // --- Mask mutations ----------------------------------------------------
 
   Future<void> _commitStroke(List<double> points) async {
+    final extra = _selectedExtraView();
+    if (extra != null) {
+      await _commitExtraStroke(extra, points);
+      return;
+    }
+
     final source = _requireSourceImage();
     // Nothing to restore into before a cutout exists.
     if (_mask == null && _brushMode == BrushMode.restore) return;
 
-    final stroke = _strokeInSourceSpace(points);
+    final stroke = _strokeThroughGeometry(
+      points,
+      SubjectGeometry.of(_requireProject(), source),
+    );
     if (stroke == null) return;
 
     final pixelCount = source.width * source.height;
@@ -556,14 +791,54 @@ class EditorController extends AsyncNotifier<EditorSession> {
     _publish();
   }
 
+  Future<void> _commitExtraStroke(
+    ImageSubjectView extra,
+    List<double> points,
+  ) async {
+    final previous = _extraMasks[extra.subject.id];
+    if (previous == null && _brushMode == BrushMode.restore) return;
+
+    final geometry = SubjectGeometry(
+      sourceWidth: extra.sourceImage.width,
+      sourceHeight: extra.sourceImage.height,
+      cropRect: extra.subject.cropRect,
+      transform: extra.subject.transform,
+    );
+    final stroke = _strokeThroughGeometry(points, geometry);
+    if (stroke == null) return;
+
+    final pixelCount = extra.sourceImage.width * extra.sourceImage.height;
+    _pushHistory();
+    final next = previous == null
+        ? (Uint8List(pixelCount)..fillRange(0, pixelCount, 255))
+        : Uint8List.fromList(previous);
+    bakeStroke(
+      next,
+      extra.sourceImage.width,
+      extra.sourceImage.height,
+      points: stroke.points,
+      radius: stroke.radius,
+      mode: _brushMode,
+      softness: math.min(_maxBrushSoftness, stroke.radius),
+    );
+    await _applyExtraMask(extra.subject.id, next);
+    _isDirty = true;
+    _publish();
+  }
+
   Future<void> _clearMask() async {
     _requireSourceImage();
+    final extra = _selectedExtraSubject();
     _pushHistory();
-    _mask = null;
-    // The mask.png on disk is left alone; persistWorkingState decides what
-    // the saved project points at.
-    _project = _requireProject().copyWith(maskImageName: () => null);
-    await _regenerateMaskImage();
+    if (extra == null) {
+      _mask = null;
+      // The mask.png on disk is left alone; persistWorkingState decides what
+      // the saved project points at.
+      _project = _requireProject().copyWith(maskImageName: () => null);
+      await _regenerateMaskImage();
+    } else {
+      await _applyExtraMask(extra.id, null);
+    }
     _isDirty = true;
     _publish();
   }
@@ -573,10 +848,10 @@ class EditorController extends AsyncNotifier<EditorSession> {
   /// canvas centre), and converts the brush radius to source pixels so it
   /// covers the same area the user saw. Null when the subject transform is
   /// degenerate (zero/non-finite scale) and no inverse exists.
-  _SourceSpaceStroke? _strokeInSourceSpace(List<double> points) {
-    final source = _requireSourceImage();
-    final project = _requireProject();
-    final geometry = SubjectGeometry.of(project, source);
+  _SourceSpaceStroke? _strokeThroughGeometry(
+    List<double> points,
+    SubjectGeometry geometry,
+  ) {
     if (!geometry.isInvertible) return null;
 
     final mapped = Float64List(points.length);
@@ -657,24 +932,27 @@ class EditorController extends AsyncNotifier<EditorSession> {
   }
 
   void _pushHistory() {
-    _undoStack.add(_HistorySnapshot(_requireProject(), _mask));
+    _undoStack.add(_captureHistory());
     if (_undoStack.length > _historyLimit) {
       _undoStack.removeAt(0);
     }
     _redoStack.clear();
   }
 
+  _HistorySnapshot _captureHistory() =>
+      _HistorySnapshot(_requireProject(), _mask, Map.of(_extraMasks));
+
   Future<void> _undo() async {
     if (_undoStack.isEmpty) return;
     final entry = _undoStack.removeLast();
-    _redoStack.add(_HistorySnapshot(_requireProject(), _mask));
+    _redoStack.add(_captureHistory());
     await _restore(entry);
   }
 
   Future<void> _redo() async {
     if (_redoStack.isEmpty) return;
     final entry = _redoStack.removeLast();
-    _undoStack.add(_HistorySnapshot(_requireProject(), _mask));
+    _undoStack.add(_captureHistory());
     if (_undoStack.length > _historyLimit) {
       _undoStack.removeAt(0);
     }
@@ -684,12 +962,21 @@ class EditorController extends AsyncNotifier<EditorSession> {
   Future<void> _restore(_HistorySnapshot entry) async {
     _project = entry.project;
     _mask = entry.mask;
+    _extraMasks
+      ..clear()
+      ..addAll(entry.extraMasks);
     await _regenerateMaskImage();
     final selectedId = _selectedTextLayerId;
     if (selectedId != null &&
         !entry.project.textLayers.any((layer) => layer.id == selectedId)) {
       _selectedTextLayerId = null;
     }
+    final selectedExtra = _selectedImageSubjectId;
+    if (selectedExtra != null &&
+        !entry.project.imageSubjects.any((row) => row.id == selectedExtra)) {
+      _selectedImageSubjectId = null;
+    }
+    await _rebuildExtraViews();
     _isDirty = true;
     _publish();
   }
@@ -702,6 +989,142 @@ class EditorController extends AsyncNotifier<EditorSession> {
       throw StateError('No text layer "$id" in this editor project');
     }
     return index;
+  }
+
+  int _requireImageSubjectIndex(String id) {
+    final index = _requireProject().imageSubjects.indexWhere(
+      (row) => row.id == id,
+    );
+    if (index < 0) {
+      throw StateError('No image subject "$id" in this editor project');
+    }
+    return index;
+  }
+
+  Future<void> _rebuildExtraViews() async {
+    final previous = _extraSubjectViews;
+    final next = <ImageSubjectView>[];
+    try {
+      for (final subject in _requireProject().imageSubjects) {
+        final source = await _decodeImage(
+          await _readEditorAsset(subject.sourceImageName),
+        );
+        ui.Image? maskImage;
+        late final Uint8List? mask;
+        if (_extraMasks.containsKey(subject.id)) {
+          mask = _extraMasks[subject.id];
+        } else if (subject.maskImageName != null) {
+          mask = await _readMaskAsset(subject.maskImageName!, source);
+          _extraMasks[subject.id] = mask;
+        } else {
+          _extraMasks[subject.id] = null;
+          mask = null;
+        }
+        if (mask != null) {
+          maskImage = await _maskToImage(mask, source.width, source.height);
+        }
+        next.add(
+          ImageSubjectView(
+            subject: subject,
+            sourceImage: source,
+            maskImage: maskImage,
+          ),
+        );
+      }
+    } catch (_) {
+      for (final view in next) {
+        view.sourceImage.dispose();
+        view.maskImage?.dispose();
+      }
+      rethrow;
+    }
+    _extraSubjectViews = next;
+    for (final view in previous) {
+      view.sourceImage.dispose();
+      view.maskImage?.dispose();
+    }
+  }
+
+  ImageSubject? _selectedExtraSubject() {
+    final id = _selectedImageSubjectId;
+    if (id == null) return null;
+    final index = _requireImageSubjectIndex(id);
+    return _requireProject().imageSubjects[index];
+  }
+
+  ImageSubjectView? _selectedExtraView() {
+    final id = _selectedImageSubjectId;
+    if (id == null) return null;
+    for (final view in _extraSubjectViews) {
+      if (view.subject.id == id) return view;
+    }
+    return null;
+  }
+
+  /// Writes [mask] into the extra's live buffer and view. A null mask
+  /// clears the cutout. Updates [ImageSubject.maskImageName] when the
+  /// first mask appears or when the cutout is cleared. Does not push
+  /// history — callers push first.
+  Future<void> _applyExtraMask(String id, Uint8List? mask) async {
+    _extraMasks[id] = mask;
+    final index = _requireImageSubjectIndex(id);
+    final subject = _requireProject().imageSubjects[index];
+    final named = mask == null
+        ? subject.copyWith(maskImageName: () => null)
+        : subject.maskImageName == null
+        ? subject.copyWith(maskImageName: () => 'subject_${id}_mask.png')
+        : subject;
+    if (!identical(named, subject)) {
+      _project = _requireProject().copyWith(
+        imageSubjects: [
+          for (final row in _requireProject().imageSubjects)
+            row.id == id ? named : row,
+        ],
+      );
+    }
+    if (index >= _extraSubjectViews.length) return;
+    final view = _extraSubjectViews[index];
+    final maskImage = mask == null
+        ? null
+        : await _maskToImage(
+            mask,
+            view.sourceImage.width,
+            view.sourceImage.height,
+          );
+    if (_disposed) {
+      maskImage?.dispose();
+      return;
+    }
+    view.maskImage?.dispose();
+    _extraSubjectViews = [
+      for (var i = 0; i < _extraSubjectViews.length; i++)
+        i == index
+            ? ImageSubjectView(
+                subject: named,
+                sourceImage: view.sourceImage,
+                maskImage: maskImage,
+              )
+            : _extraSubjectViews[i],
+    ];
+  }
+
+  void _disposeExtraViewAt(int index) {
+    if (index < 0 || index >= _extraSubjectViews.length) return;
+    final view = _extraSubjectViews[index];
+    _extraSubjectViews = [
+      for (var i = 0; i < _extraSubjectViews.length; i++)
+        if (i != index) _extraSubjectViews[i],
+    ];
+    view.sourceImage.dispose();
+    view.maskImage?.dispose();
+  }
+
+  void _disposeAllExtraViews() {
+    for (final view in _extraSubjectViews) {
+      view.sourceImage.dispose();
+      view.maskImage?.dispose();
+    }
+    _extraSubjectViews = const [];
   }
 
   // --- Persistence -------------------------------------------------------
@@ -725,6 +1148,47 @@ class EditorController extends AsyncNotifier<EditorSession> {
         maskImageName: () => _maskAssetName,
       );
     }
+
+    var extras = _requireProject().imageSubjects;
+    for (final extra in extras) {
+      final extraMask = _extraMasks[extra.id];
+      if (extraMask == null) {
+        if (extra.maskImageName != null) {
+          extras = [
+            for (final row in extras)
+              row.id == extra.id
+                  ? row.copyWith(maskImageName: () => null)
+                  : row,
+          ];
+        }
+        continue;
+      }
+      final view = _extraSubjectViews
+          .where((row) => row.subject.id == extra.id)
+          .firstOrNull;
+      if (view == null) continue;
+      final name = extra.maskImageName ?? 'subject_${extra.id}_mask.png';
+      await _storage.saveEditorAssetBytes(
+        arg.packIdentifier,
+        arg.stickerId,
+        name,
+        await encodeRgbaToPng(
+          _maskToRgba(extraMask),
+          view.sourceImage.width,
+          view.sourceImage.height,
+        ),
+      );
+      if (extra.maskImageName != name) {
+        extras = [
+          for (final row in extras)
+            row.id == extra.id ? row.copyWith(maskImageName: () => name) : row,
+        ];
+      }
+    }
+    if (!identical(extras, _requireProject().imageSubjects)) {
+      _project = _requireProject().copyWith(imageSubjects: extras);
+    }
+
     _isDirty = false;
     _publish();
     return _requireProject();
@@ -758,6 +1222,8 @@ class EditorController extends AsyncNotifier<EditorSession> {
       canRedo: _redoStack.isNotEmpty,
       isSegmenting: _isSegmenting,
       selectedTextLayerId: _selectedTextLayerId,
+      selectedImageSubjectId: _selectedImageSubjectId,
+      extraSubjects: _extraSubjectViews,
       isDirty: _isDirty,
     );
   }
@@ -782,6 +1248,7 @@ class EditorController extends AsyncNotifier<EditorSession> {
   /// field is reset here rather than at its declaration.
   void _resetSessionState() {
     _disposed = false;
+    _disposeAllExtraViews();
     _sourceImage?.dispose();
     _sourceImage = null;
     _maskImage?.dispose();
@@ -794,6 +1261,9 @@ class EditorController extends AsyncNotifier<EditorSession> {
     _brushMode = BrushMode.erase;
     _brushRadius = _defaultBrushRadius;
     _selectedTextLayerId = null;
+    _selectedImageSubjectId = null;
+    _extraMasks.clear();
+    _extraSubjectViews = const [];
     _isSegmenting = false;
     _isDirty = false;
     _lastError = null;
@@ -802,6 +1272,7 @@ class EditorController extends AsyncNotifier<EditorSession> {
 
   void _handleDispose() {
     _disposed = true;
+    _disposeAllExtraViews();
     _sourceImage?.dispose();
     _sourceImage = null;
     _maskImage?.dispose();
@@ -814,10 +1285,11 @@ class EditorController extends AsyncNotifier<EditorSession> {
 /// writes into a fresh copy, so a snapshot's buffer is never mutated after
 /// the fact.
 class _HistorySnapshot {
-  const _HistorySnapshot(this.project, this.mask);
+  const _HistorySnapshot(this.project, this.mask, this.extraMasks);
 
   final EditorProject project;
   final Uint8List? mask;
+  final Map<String, Uint8List?> extraMasks;
 }
 
 /// A stroke mapped into source-pixel space, with the brush radius converted
@@ -828,7 +1300,6 @@ class _SourceSpaceStroke {
   final List<double> points;
   final double radius;
 }
-
 
 class EditorArgs {
   const EditorArgs({

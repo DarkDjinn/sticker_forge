@@ -1,4 +1,11 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- Release does not inherit the debug-only INTERNET permission Flutter
+         injects for hot reload. Play Services downloads the subject-segmentation
+         model on first use; without this, auto-cutout works in debug and
+         silently returns no mask in release. -->
+    <uses-permission android:name="android.permission.INTERNET"/>
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
+
     <application
         android:label="StickerForge"
         android:name="${applicationName}"
@@ -33,6 +40,12 @@
             android:enabled="true"
             android:exported="true"
             android:readPermission="com.whatsapp.sticker.READ" />
+        <!-- Play Services optional module for subject segmentation. Tells
+             Play to fetch `subject_segment` after install (and on first
+             use if this APK was sideloaded). -->
+        <meta-data
+            android:name="com.google.mlkit.vision.DEPENDENCIES"
+            android:value="subject_segment" />
         <!-- Don't delete the meta-data below.
              This is used by the Flutter tool to generate GeneratedPluginRegistrant.java -->
         <meta-data

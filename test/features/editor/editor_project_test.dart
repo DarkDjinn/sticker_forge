@@ -39,6 +39,15 @@ void _expectTextLayer(TextLayer actual, TextLayer expected) {
   _expectTransform(actual.transform, expected.transform);
 }
 
+void _expectImageSubject(ImageSubject actual, ImageSubject expected) {
+  expect(actual.id, expected.id);
+  expect(actual.sourceImageName, expected.sourceImageName);
+  expect(actual.maskImageName, expected.maskImageName);
+  _expectCropRect(actual.cropRect, expected.cropRect);
+  _expectTransform(actual.transform, expected.transform);
+  _expectOutline(actual.outline, expected.outline);
+}
+
 void _expectProject(EditorProject actual, EditorProject expected) {
   expect(actual.schemaVersion, expected.schemaVersion);
   expect(actual.sourceImageName, expected.sourceImageName);
@@ -49,6 +58,10 @@ void _expectProject(EditorProject actual, EditorProject expected) {
   expect(actual.textLayers.length, expected.textLayers.length);
   for (var i = 0; i < expected.textLayers.length; i++) {
     _expectTextLayer(actual.textLayers[i], expected.textLayers[i]);
+  }
+  expect(actual.imageSubjects.length, expected.imageSubjects.length);
+  for (var i = 0; i < expected.imageSubjects.length; i++) {
+    _expectImageSubject(actual.imageSubjects[i], expected.imageSubjects[i]);
   }
 }
 
@@ -100,6 +113,26 @@ EditorProject _maximalProject() {
         ),
       ),
     ],
+    imageSubjects: [
+      ImageSubject(
+        id: 'subject-1',
+        sourceImageName: 'subject_subject-1.png',
+        maskImageName: 'subject_subject-1_mask.png',
+        cropRect: const CropRect(5.0, 10.0, 200.0, 150.0),
+        transform: const LayerTransform(
+          offset: Offset(128.0, 64.0),
+          scale: 0.9,
+          rotationRad: 0.3,
+          flipH: false,
+          flipV: true,
+        ),
+        outline: const OutlineSettings(
+          enabled: true,
+          width: 6.0,
+          colorArgb: 0xFF0000FF,
+        ),
+      ),
+    ],
   );
 }
 
@@ -137,6 +170,40 @@ void main() {
             (e) => e.message,
             'message',
             contains('source_image_name'),
+          ),
+        ),
+      );
+    });
+
+    test('invalid image_subjects throws FormatException', () {
+      expect(
+        () => EditorProject.decode('''
+{
+  "source_image_name": "source.png",
+  "image_subjects": "not a list"
+}
+'''),
+        throwsA(
+          isA<FormatException>().having(
+            (e) => e.message,
+            'message',
+            contains('image_subjects'),
+          ),
+        ),
+      );
+
+      expect(
+        () => EditorProject.decode('''
+{
+  "source_image_name": "source.png",
+  "image_subjects": ["not a map"]
+}
+'''),
+        throwsA(
+          isA<FormatException>().having(
+            (e) => e.message,
+            'message',
+            contains('image_subjects'),
           ),
         ),
       );
@@ -222,6 +289,27 @@ void main() {
       });
       const expected = EditorProject(sourceImageName: 'source.png');
       _expectProject(fromNulls, expected);
+    });
+
+    test('image subject without outline inherits project outline', () {
+      const projectOutline = OutlineSettings(
+        enabled: true,
+        width: 12.0,
+        colorArgb: 0xFFFF0000,
+      );
+      final decoded = EditorProject.fromJson(<String, Object?>{
+        'source_image_name': 'source.png',
+        'outline': projectOutline.toJson(),
+        'image_subjects': [
+          {
+            'id': 'subject-1',
+            'source_image_name': 'subject_subject-1.png',
+          },
+        ],
+      });
+      expect(decoded.imageSubjects.length, 1);
+      _expectOutline(decoded.imageSubjects.first.outline, projectOutline);
+      _expectOutline(decoded.outline, projectOutline);
     });
   });
 }

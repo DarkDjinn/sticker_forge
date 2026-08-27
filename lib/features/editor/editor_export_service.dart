@@ -48,12 +48,12 @@ class EditorExportService {
   /// keep emojis/sortOrder/accessibilityText, replace filePath bytes and
   /// projectJson; new row: sortOrder = max+1, emojis empty).
   ///
-  /// Render order (all in 512-space): transparent canvas → outline raster
-  /// (dilated mask silhouette in outline color, when enabled and a mask
-  /// exists) → cropped/transformed source with mask applied → text layers in
-  /// list order. Throws [EditorExportException] 'empty_sticker' ("This
-  /// sticker is empty — restore some of the image first") when the masked
-  /// subject has no visible pixels and there are no text layers.
+  /// Render order (all in 512-space): transparent canvas → primary outline
+  /// + primary subject → extra [EditorProject.imageSubjects] (each with the
+  /// global outline when enabled and that extra has a mask) → text layers.
+  /// Throws [EditorExportException] 'empty_sticker' ("This sticker is empty
+  /// — restore some of the image first") when the final RGBA is fully
+  /// transparent.
   ///
   /// Encoding: 100 KB cap, alpha required, tray untouched (only first import
   /// auto-generates trays). The DAO bump refreshes WhatsApp via the publisher
@@ -186,8 +186,26 @@ class EditorExportService {
       }
       _drawSubjectLayer(canvas, subjectImage, geometry);
 
-      for (final layer in project.textLayers) {
-        _drawTextLayer(canvas, layer);
+      final extraDisposables = <ui.Image>[];
+      try {
+        for (final extra in project.imageSubjects) {
+          await _drawImageSubject(
+            canvas,
+            packIdentifier,
+            stickerId,
+            project,
+            extra,
+            extraDisposables,
+          );
+        }
+
+        for (final layer in project.textLayers) {
+          _drawTextLayer(canvas, layer);
+        }
+      } finally {
+        for (final image in extraDisposables) {
+          image.dispose();
+        }
       }
 
       picture = recorder.endRecording();
@@ -381,7 +399,81 @@ class EditorExportService {
     canvas.restore();
   }
 
-  /// Draws [layer] about its own transform.offset as center (the offset IS
+  Future<void> _drawImageSubject(
+    ui.Canvas canvas,
+    String packIdentifier,
+    String stickerId,
+    EditorProject project,
+    ImageSubject extra,
+    List<ui.Image> disposables,
+  ) async {
+    final sourceImage = await _decodeEditorAsset(
+      packIdentifier,
+      stickerId,
+      extra.sourceImageName,
+    );
+    disposables.add(sourceImage);
+
+    final mask = await _loadMask(
+      packIdentifier,
+      stickerId,
+      extra.maskImageName,
+      sourceImage,
+    );
+
+    final sourceRgba = await _toStraightRgba(sourceImage);
+    final ui.Image subjectImage;
+    if (mask != null) {
+      final maskedRgba = Uint8List.fromList(sourceRgba);
+      applyMaskInPlace(maskedRgba, mask);
+      subjectImage = await _imageFromRgba(
+        maskedRgba,
+        sourceImage.width,
+        sourceImage.height,
+      );
+      disposables.add(subjectImage);
+    } else {
+      subjectImage = sourceImage;
+    }
+
+    final geometry = SubjectGeometry(
+      sourceWidth: sourceImage.width,
+      sourceHeight: sourceImage.height,
+      cropRect: extra.cropRect,
+      transform: extra.transform,
+    );
+    if (!geometry.isValid) {
+      throw const EditorExportException(
+        'render_failed',
+        'Rendering failed — try again',
+      );
+    }
+
+    if (extra.outline.enabled && mask != null) {
+      final radius = geometry.canvasLengthToSource(extra.outline.width);
+      final dilated = dilateMask(
+        mask,
+        sourceImage.width,
+        sourceImage.height,
+        radius: radius,
+      );
+      final silhouette = _outlineSilhouetteRgba(
+        dilated,
+        mask,
+        extra.outline.colorArgb,
+      );
+      final outlineImage = await _imageFromRgba(
+        silhouette,
+        sourceImage.width,
+        sourceImage.height,
+      );
+      disposables.add(outlineImage);
+      _drawSubjectLayer(canvas, outlineImage, geometry);
+    }
+    _drawSubjectLayer(canvas, subjectImage, geometry);
+  }
+
+  /// Draws [layer] about its own transform.offset as center (the offset IS)
   /// the layer center in 512-space): rotate then scale about that center.
   /// A stroke, when set, is painted as a second pass underneath the fill.
   void _drawTextLayer(ui.Canvas canvas, TextLayer layer) {

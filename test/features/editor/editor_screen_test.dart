@@ -69,6 +69,8 @@ import 'package:sticker_forge/features/editor/segmentation_service.dart';
 import 'package:sticker_forge/features/editor/widgets/editor_canvas.dart';
 import 'package:sticker_forge/features/export/webp_encoder.dart';
 
+import '../packs/fakes.dart';
+
 const String _packId = 'pack-1';
 const String _stickerId = 'sticker-1';
 const int _sourceSide = 8;
@@ -237,6 +239,7 @@ Future<_Harness> _pumpEditor(
   Duration renderDelay = Duration.zero,
   bool reducedMotion = false,
   double textScaleFactor = 1.0,
+  Uint8List? imagePickBytes,
 }) async {
   final storage = FileStorageService(rootProvider: () async => tempDir);
   final exportService = _FakeEditorExportService(
@@ -252,6 +255,9 @@ Future<_Harness> _pumpEditor(
         _FakeSegmentationService(available: segmentationAvailable),
       ),
       editorExportServiceProvider.overrideWithValue(exportService),
+      imagePickServiceProvider.overrideWithValue(
+        FakeImagePickService(bytesToReturn: imagePickBytes),
+      ),
     ],
   );
   addTearDown(container.dispose);
@@ -531,10 +537,7 @@ void main() {
           find.text('Drag the corners to crop. Two fingers move the view.'),
           findsOneWidget,
         );
-        expect(
-          find.byKey(const Key('editorResetCropButton')),
-          findsOneWidget,
-        );
+        expect(find.byKey(const Key('editorResetCropButton')), findsOneWidget);
 
         await _endTest(tester);
       },
@@ -598,6 +601,52 @@ void main() {
     );
   });
 
+  group('image chrome', () {
+    testWidgets('Add image picks bytes and Remove deletes the extra', (
+      tester,
+    ) async {
+      final harness = await _pumpEditor(
+        tester,
+        tempDir: tempDir,
+        db: db,
+        sourcePng: sourcePng,
+        imagePickBytes: sourcePng,
+      );
+
+      expect(find.byKey(const Key('editorAddImageButton')), findsOneWidget);
+      expect(find.text('Image'), findsNothing);
+
+      await tester.tap(find.byKey(const Key('editorAddImageButton')));
+      await _settle(tester, () => harness.session().extraSubjects.length == 1);
+      expect(harness.session().extraSubjects, hasLength(1));
+      expect(find.byKey(const Key('editorRemoveImageButton')), findsOneWidget);
+
+      await tester.tap(find.byKey(const Key('editorRemoveImageButton')));
+      await tester.pump();
+      expect(harness.session().extraSubjects, isEmpty);
+
+      await _endTest(tester);
+    });
+
+    testWidgets('a cancelled pick does not add an extra', (tester) async {
+      final harness = await _pumpEditor(
+        tester,
+        tempDir: tempDir,
+        db: db,
+        sourcePng: sourcePng,
+        imagePickBytes: null,
+      );
+
+      await tester.tap(find.byKey(const Key('editorAddImageButton')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 50));
+
+      expect(harness.session().extraSubjects, isEmpty);
+
+      await _endTest(tester);
+    });
+  });
+
   group('responsive layout', () {
     testWidgets(
       'lays out cleanly at a short/narrow viewport (384x832) with a 1.3x '
@@ -640,7 +689,12 @@ void main() {
         tester.view.devicePixelRatio = 1.0;
         addTearDown(tester.view.reset);
 
-        await _pumpEditor(tester, tempDir: tempDir, db: db, sourcePng: sourcePng);
+        await _pumpEditor(
+          tester,
+          tempDir: tempDir,
+          db: db,
+          sourcePng: sourcePng,
+        );
         expect(tester.takeException(), isNull);
 
         final box = tester.widget<SizedBox>(

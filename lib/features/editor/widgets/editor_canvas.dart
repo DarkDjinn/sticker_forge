@@ -20,6 +20,7 @@ import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:google_fonts/google_fonts.dart';
@@ -41,7 +42,6 @@ const double _maxZoom = 8.0;
 /// Pinch clamp for the subject's own scale (transform tool).
 const double _minSubjectScale = 0.1;
 const double _maxSubjectScale = 10.0;
-
 
 /// Widths in screen pixels; each is divided by the view scale before it is
 /// used inside the 512-space section, so chrome keeps a constant on-screen
@@ -202,7 +202,15 @@ class EditorCanvas extends ConsumerWidget {
 
 /// What the in-flight gesture is doing, chosen from the active tool and the
 /// pointer count when the scale recogniser starts.
-enum _GestureMode { none, viewport, brush, subject, textLayer, crop }
+enum _GestureMode {
+  none,
+  viewport,
+  brush,
+  subject,
+  textLayer,
+  imageSubject,
+  crop,
+}
 
 /// What a single-finger crop drag grabbed: a corner (both of its edges move,
 /// so the opposite corner stays anchored), one edge (that edge only), or the
@@ -329,6 +337,14 @@ class _EditorCanvasSurfaceState extends State<_EditorCanvasSurface> {
   LayerTransform? _pendingSubjectTransform;
   LayerTransform? _pendingTextTransform;
   String? _draggedTextLayerId;
+  LayerTransform? _pendingExtraTransform;
+  String? _draggedExtraId;
+
+  /// Last laid-out viewport, so an Image-tool tap can be resolved on
+  /// pointer-up without a competing [GestureDetector.onTapUp] (that
+  /// recogniser delays [onScaleStart] and shortens the first drag).
+  Size _viewport = Size.zero;
+  Offset? _imageTapCandidate;
 
   /// The crop rect being dragged, in SOURCE pixel space, and what the finger
   /// grabbed. [_gestureOriginCropRect] is the commit baseline and follows the
@@ -381,6 +397,7 @@ class _EditorCanvasSurfaceState extends State<_EditorCanvasSurface> {
         if (!viewport.isFinite || viewport.shortestSide <= 0) {
           return ColoredBox(color: editorCanvasColor);
         }
+        _viewport = viewport;
         return MouseRegion(
           onHover: (event) => _handleHover(event.localPosition, viewport),
           onExit: (_) => _handleHoverExit(),
@@ -394,9 +411,11 @@ class _EditorCanvasSurfaceState extends State<_EditorCanvasSurface> {
               behavior: HitTestBehavior.opaque,
               onScaleStart: (details) => _handleScaleStart(details, viewport),
               onScaleUpdate: (details) => _handleScaleUpdate(details, viewport),
-              // Only the text tool wants taps; leaving the recogniser out of
-              // the arena elsewhere keeps a quick cutout tap a real (dab)
-              // stroke instead of a swallowed tap.
+              // Only the text tool registers a tap recogniser. Image
+              // resolves taps on pointer-up (see [_imageTapCandidate]) so
+              // a drag's [onScaleStart] is not delayed. Leaving the
+              // recogniser out elsewhere keeps a quick cutout tap a real
+              // (dab) stroke instead of a swallowed tap.
               onTapUp: widget.session.tool == EditorTool.text
                   ? (details) => _handleTextTap(details.localPosition, viewport)
                   : null,
@@ -405,6 +424,8 @@ class _EditorCanvasSurfaceState extends State<_EditorCanvasSurface> {
                 painter: _EditorCanvasPainter(
                   project: widget.session.project,
                   sourceImage: widget.session.sourceImage,
+                  cropSourceImage: _cropSourceImage(),
+                  editingCropRect: widget.session.editingCropRect,
                   maskImage: widget.session.maskImage,
                   outlineImage: _outlineImage,
                   subjectTransform:
@@ -413,6 +434,10 @@ class _EditorCanvasSurfaceState extends State<_EditorCanvasSurface> {
                   textOverrideId: _draggedTextLayerId,
                   textOverrideTransform: _pendingTextTransform,
                   selectedTextLayerId: widget.session.selectedTextLayerId,
+                  extraSubjects: widget.session.extraSubjects,
+                  extraOverrideId: _draggedExtraId,
+                  extraOverrideTransform: _pendingExtraTransform,
+                  selectedImageSubjectId: widget.session.selectedImageSubjectId,
                   tool: widget.session.tool,
                   brushRadius: widget.session.brushRadius,
                   stroke: _liveStroke ?? _bakingStroke,
@@ -454,6 +479,11 @@ class _EditorCanvasSurfaceState extends State<_EditorCanvasSurface> {
 
   void _handlePointerDown(PointerDownEvent event) {
     _activePointers++;
+    if (_activePointers == 1 && widget.session.tool != EditorTool.text) {
+      _imageTapCandidate = event.localPosition;
+    } else {
+      _imageTapCandidate = null;
+    }
     // Two fingers always mean "navigate", never "paint": a second finger
     // abandons the stroke instead of baking an accidental smear. The scale
     // recogniser restarts itself as a viewport gesture from here.
@@ -467,7 +497,43 @@ class _EditorCanvasSurfaceState extends State<_EditorCanvasSurface> {
 
   void _handlePointerRelease(PointerEvent event) {
     if (_activePointers > 0) _activePointers--;
-    if (_activePointers == 0) _finishGesture();
+    if (_activePointers != 0) return;
+    final imageTap = _imageTapCandidate;
+    _imageTapCandidate = null;
+    if (imageTap != null &&
+        widget.session.tool != EditorTool.text &&
+        _viewport.shortestSide > 0) {
+      final nextId = _extraIdAt(imageTap, _viewport);
+      if (nextId != widget.session.selectedImageSubjectId) {
+        if (_liveStroke != null) {
+          setState(() {
+            _liveStroke = null;
+            _brushCursor = null;
+          });
+        }
+        _discardPendingEdits();
+        widget.controller.selectImageSubject(nextId);
+        return;
+      }
+    }
+    _finishGesture();
+  }
+
+  void _discardPendingEdits() {
+    _mode = _GestureMode.none;
+    setState(() {
+      _pendingSubjectTransform = null;
+      _pendingTextTransform = null;
+      _draggedTextLayerId = null;
+      _pendingExtraTransform = null;
+      _draggedExtraId = null;
+      _startTransform = null;
+      _gestureOriginTransform = null;
+      _pendingCropRect = null;
+      _startCropRect = null;
+      _gestureOriginCropRect = null;
+      _cropHandle = null;
+    });
   }
 
   void _handleScaleStart(ScaleStartDetails details, Size viewport) {
@@ -500,6 +566,12 @@ class _EditorCanvasSurfaceState extends State<_EditorCanvasSurface> {
               widget.session.project.subjectTransform;
           _gestureOriginTransform ??= widget.session.project.subjectTransform;
           _pendingSubjectTransform = _startTransform;
+        case _GestureMode.imageSubject:
+          final extra = _extraById(_draggedExtraId) ?? _selectedExtra()!;
+          _draggedExtraId = extra.subject.id;
+          _startTransform = _pendingExtraTransform ?? extra.subject.transform;
+          _gestureOriginTransform ??= extra.subject.transform;
+          _pendingExtraTransform = _startTransform;
         case _GestureMode.textLayer:
           final layer =
               _textLayerById(_draggedTextLayerId) ?? _selectedTextLayer()!;
@@ -530,7 +602,9 @@ class _EditorCanvasSurfaceState extends State<_EditorCanvasSurface> {
       case EditorTool.cutout:
         return pointerCount > 1 ? _GestureMode.viewport : _GestureMode.brush;
       case EditorTool.transform:
-        return _GestureMode.subject;
+        return widget.session.selectedImageSubjectId != null
+            ? _GestureMode.imageSubject
+            : _GestureMode.subject;
       case EditorTool.crop:
         // Two fingers navigate; one finger that landed off the rect navigates
         // too, so there is always a way to pan out of a corner.
@@ -550,10 +624,24 @@ class _EditorCanvasSurfaceState extends State<_EditorCanvasSurface> {
           return _GestureMode.textLayer;
         }
         return _GestureMode.viewport;
+      case EditorTool.image:
+        if (_pendingExtraTransform != null &&
+            _extraById(_draggedExtraId) != null) {
+          return _GestureMode.imageSubject;
+        }
+        final extra = _selectedExtra();
+        if (extra != null && _extraContains(extra, canvasPoint)) {
+          return _GestureMode.imageSubject;
+        }
+        return _GestureMode.viewport;
     }
   }
 
   void _handleScaleUpdate(ScaleUpdateDetails details, Size viewport) {
+    if (_imageTapCandidate != null &&
+        (details.localFocalPoint - _startFocal).distance > kTouchSlop) {
+      _imageTapCandidate = null;
+    }
     switch (_mode) {
       case _GestureMode.viewport:
         _updateViewport(details, viewport);
@@ -562,6 +650,10 @@ class _EditorCanvasSurfaceState extends State<_EditorCanvasSurface> {
       case _GestureMode.subject:
         setState(() {
           _pendingSubjectTransform = _draggedTransform(details, viewport);
+        });
+      case _GestureMode.imageSubject:
+        setState(() {
+          _pendingExtraTransform = _draggedTransform(details, viewport);
         });
       case _GestureMode.textLayer:
         setState(() {
@@ -581,9 +673,7 @@ class _EditorCanvasSurfaceState extends State<_EditorCanvasSurface> {
         (details.localFocalPoint - _frameOrigin(viewport)) /
         _viewportFit(viewport);
     final pan =
-        displayed -
-        (_startFocalCanvas - _canvasCenter) * zoom -
-        _canvasCenter;
+        displayed - (_startFocalCanvas - _canvasCenter) * zoom - _canvasCenter;
     setState(() {
       _zoom = zoom;
       _pan = _clampContentPan(zoom, pan);
@@ -606,11 +696,14 @@ class _EditorCanvasSurfaceState extends State<_EditorCanvasSurface> {
 
   // --- Crop rect gestures -------------------------------------------------
 
+  ui.Image _cropSourceImage() =>
+      widget.session.selectedExtra?.sourceImage ?? widget.session.sourceImage;
+
   /// The rect a crop gesture starts from: the session's own crop, or the whole
   /// source when there is none. Used for the commit baseline, so releasing on
   /// the full source bounds of an uncropped project is a no-op.
   Rect _sessionCropRect() =>
-      _projectCropRect(widget.session.project, widget.session.sourceImage);
+      _subjectCropRect(widget.session.editingCropRect, _cropSourceImage());
 
   /// The rect the overlay draws and gestures act on, in source pixels.
   Rect _workingCropRect() => _pendingCropRect ?? _sessionCropRect();
@@ -629,10 +722,7 @@ class _EditorCanvasSurfaceState extends State<_EditorCanvasSurface> {
   /// one. The rect is mapped to the screen through the same helper pair the
   /// overlay is painted with, so what the user grabs is what they see.
   _CropHandle? _cropHandleAt(Offset localPoint, Size viewport) {
-    final geometry = _cropViewGeometry(
-      widget.session.sourceImage,
-      _cropViewRect(),
-    );
+    final geometry = _cropViewGeometry(_cropSourceImage(), _cropViewRect());
     if (!geometry.isValid) return null;
     final canvasRect = _cropSourceToCanvasRect(_workingCropRect(), geometry);
     final screenRect = Rect.fromPoints(
@@ -649,7 +739,7 @@ class _EditorCanvasSurfaceState extends State<_EditorCanvasSurface> {
     final handle = _cropHandle;
     final start = _startCropRect;
     if (handle == null || start == null) return;
-    final source = widget.session.sourceImage;
+    final source = _cropSourceImage();
     final geometry = _cropViewGeometry(source, _cropViewRect());
     if (!geometry.isValid) return;
 
@@ -767,6 +857,7 @@ class _EditorCanvasSurfaceState extends State<_EditorCanvasSurface> {
     if (origin == null) return;
     final subject = _pendingSubjectTransform;
     final text = _pendingTextTransform;
+    final extra = _pendingExtraTransform;
     if (subject != null && !_sameTransform(subject, origin)) {
       widget.controller.setSubjectTransform(subject);
     }
@@ -776,10 +867,20 @@ class _EditorCanvasSurfaceState extends State<_EditorCanvasSurface> {
         widget.controller.updateTextLayer(layer.copyWith(transform: text));
       }
     }
+    if (extra != null && !_sameTransform(extra, origin)) {
+      final view = _extraById(_draggedExtraId);
+      if (view != null) {
+        widget.controller.updateImageSubject(
+          view.subject.copyWith(transform: extra),
+        );
+      }
+    }
     setState(() {
       _pendingSubjectTransform = null;
       _pendingTextTransform = null;
       _draggedTextLayerId = null;
+      _pendingExtraTransform = null;
+      _draggedExtraId = null;
       _startTransform = null;
       _gestureOriginTransform = null;
     });
@@ -796,6 +897,38 @@ class _EditorCanvasSurfaceState extends State<_EditorCanvasSurface> {
       }
     }
     widget.controller.selectTextLayer(null);
+  }
+
+  String? _extraIdAt(Offset localPoint, Size viewport) {
+    final point = _toCanvas(localPoint, viewport);
+    final extras = widget.session.extraSubjects;
+    for (var index = extras.length - 1; index >= 0; index--) {
+      final extra = extras[index];
+      if (_extraContains(extra, point)) return extra.subject.id;
+    }
+    return null;
+  }
+
+  ImageSubjectView? _selectedExtra() =>
+      _extraById(widget.session.selectedImageSubjectId);
+
+  ImageSubjectView? _extraById(String? id) {
+    if (id == null) return null;
+    for (final extra in widget.session.extraSubjects) {
+      if (extra.subject.id == id) return extra;
+    }
+    return null;
+  }
+
+  bool _extraContains(ImageSubjectView extra, Offset canvasPoint) {
+    final geometry = SubjectGeometry(
+      sourceWidth: extra.sourceImage.width,
+      sourceHeight: extra.sourceImage.height,
+      cropRect: extra.subject.cropRect,
+      transform: extra.subject.transform,
+    );
+    return geometry.isInvertible &&
+        geometry.sourceRect.contains(geometry.canvasToSource(canvasPoint));
   }
 
   void _handleHover(Offset localPoint, Size viewport) {
@@ -876,12 +1009,7 @@ class _EditorCanvasSurfaceState extends State<_EditorCanvasSurface> {
       if (!mounted || token != _outlineToken) return;
 
       editorCanvasOutlineRebuilds++;
-      final dilated = dilateMask(
-        mask,
-        width,
-        height,
-        radius: key.sourceRadius,
-      );
+      final dilated = dilateMask(mask, width, height, radius: key.sourceRadius);
       silhouette = await _imageFromStraightRgba(
         _outlineSilhouetteRgba(dilated, mask, key.colorArgb),
         width,
@@ -905,11 +1033,7 @@ class _EditorCanvasSurfaceState extends State<_EditorCanvasSurface> {
   /// The live mask as [mask_ops] bytes. The controller publishes it as an
   /// image whose alpha channel carries the mask, which is exactly what
   /// [maskFromDecodedRgba] reads.
-  Future<Uint8List> _readMaskBytes(
-    ui.Image mask,
-    int width,
-    int height,
-  ) async {
+  Future<Uint8List> _readMaskBytes(ui.Image mask, int width, int height) async {
     final byteData = await mask.toByteData(
       format: ui.ImageByteFormat.rawStraightRgba,
     );
@@ -1078,10 +1202,7 @@ class _TextLayerBox {
 }
 
 _TextLayerBox _textLayerBox(TextLayer layer, LayerTransform transform) {
-  final painter = _buildTextLayerPainter(
-    layer,
-    color: Color(layer.colorArgb),
-  );
+  final painter = _buildTextLayerPainter(layer, color: Color(layer.colorArgb));
   final box = _TextLayerBox(painter.size, transform);
   painter.dispose();
   return box;
@@ -1130,10 +1251,8 @@ Rect _cropSourceToCanvasRect(Rect sourceRect, SubjectGeometry geometry) =>
       _cropSourceToCanvasPoint(sourceRect.bottomRight, geometry),
     );
 
-/// The project's crop as a source-space rect; the whole source when there is
-/// no crop.
-Rect _projectCropRect(EditorProject project, ui.Image source) {
-  final crop = project.cropRect;
+/// [crop] as a source-space rect; the whole [source] when there is no crop.
+Rect _subjectCropRect(CropRect? crop, ui.Image source) {
   if (crop == null) {
     return Rect.fromLTWH(
       0,
@@ -1146,9 +1265,9 @@ Rect _projectCropRect(EditorProject project, ui.Image source) {
 }
 
 /// The rect the overlay draws, in source pixels: the in-gesture preview when
-/// there is one, else the project's crop, else the whole source.
-Rect _cropRectFor(EditorProject project, ui.Image source, Rect? pending) =>
-    pending ?? _projectCropRect(project, source);
+/// there is one, else the selected subject's crop, else the whole source.
+Rect _cropRectFor(CropRect? crop, ui.Image source, Rect? pending) =>
+    pending ?? _subjectCropRect(crop, source);
 
 /// [start] after a drag of [delta] source pixels on [handle], clamped: the
 /// rect stays inside the source, every side stays at least [minCropSourcePx]
@@ -1290,12 +1409,18 @@ class _EditorCanvasPainter extends CustomPainter {
   _EditorCanvasPainter({
     required this.project,
     required this.sourceImage,
+    required this.cropSourceImage,
+    required this.editingCropRect,
     required this.maskImage,
     required this.outlineImage,
     required this.subjectTransform,
     required this.textOverrideId,
     required this.textOverrideTransform,
     required this.selectedTextLayerId,
+    required this.extraSubjects,
+    required this.extraOverrideId,
+    required this.extraOverrideTransform,
+    required this.selectedImageSubjectId,
     required this.tool,
     required this.brushRadius,
     required this.stroke,
@@ -1308,6 +1433,8 @@ class _EditorCanvasPainter extends CustomPainter {
 
   final EditorProject project;
   final ui.Image sourceImage;
+  final ui.Image cropSourceImage;
+  final CropRect? editingCropRect;
   final ui.Image? maskImage;
   final ui.Image? outlineImage;
 
@@ -1318,6 +1445,10 @@ class _EditorCanvasPainter extends CustomPainter {
   final String? textOverrideId;
   final LayerTransform? textOverrideTransform;
   final String? selectedTextLayerId;
+  final List<ImageSubjectView> extraSubjects;
+  final String? extraOverrideId;
+  final LayerTransform? extraOverrideTransform;
+  final String? selectedImageSubjectId;
   final EditorTool tool;
   final double brushRadius;
   final _StrokePreview? stroke;
@@ -1369,6 +1500,7 @@ class _EditorCanvasPainter extends CustomPainter {
     _paintCheckerboard(canvas);
     if (tool != EditorTool.crop) {
       _paintArtwork(canvas);
+      _paintExtraSubjects(canvas, viewScale);
       _paintTextLayers(canvas, viewScale);
       _paintBrushCursor(canvas, viewScale);
     }
@@ -1389,8 +1521,12 @@ class _EditorCanvasPainter extends CustomPainter {
     // The frame outline goes on last, in screen space, so it stays a hairline
     // at every zoom level. Zoom must not move or grow this rect.
     canvas.drawRect(
-      Rect.fromLTWH(origin.dx, origin.dy, frameSide, frameSide)
-          .deflate(_frameBorderWidth / 2),
+      Rect.fromLTWH(
+        origin.dx,
+        origin.dy,
+        frameSide,
+        frameSide,
+      ).deflate(_frameBorderWidth / 2),
       Paint()
         ..style = PaintingStyle.stroke
         ..strokeWidth = _frameBorderWidth
@@ -1399,10 +1535,7 @@ class _EditorCanvasPainter extends CustomPainter {
   }
 
   void _paintCheckerboard(Canvas canvas) {
-    canvas.drawRect(
-      _canvasFrame,
-      Paint()..color = _canvasColors.checkerboardA,
-    );
+    canvas.drawRect(_canvasFrame, Paint()..color = _canvasColors.checkerboardA);
     final paint = Paint()..color = _canvasColors.checkerboardB;
     final cells = (SubjectGeometry.canvasSide / _checkerboardCell).ceil();
     for (var row = 0; row < cells; row++) {
@@ -1428,31 +1561,41 @@ class _EditorCanvasPainter extends CustomPainter {
   /// layers and no brush cursor — the user is picking a subrect of the
   /// original photo, so the photo is all there is to see.
   void _paintCropPreview(Canvas canvas, double viewScale) {
-    final geometry = _cropViewGeometry(sourceImage, cropViewRect);
+    final geometry = _cropViewGeometry(cropSourceImage, cropViewRect);
     if (!geometry.isValid) return;
 
     final sourceBounds = Rect.fromLTWH(
       0,
       0,
-      sourceImage.width.toDouble(),
-      sourceImage.height.toDouble(),
+      cropSourceImage.width.toDouble(),
+      cropSourceImage.height.toDouble(),
     );
     // The whole photo, dimmed: the crop fills the frame, so this is what an
     // outward drag aims at. A layer opacity rather than a modulated image
     // paint, so the photo is dimmed exactly once whatever is underneath it.
     final contextRect = _cropSourceToCanvasRect(sourceBounds, geometry);
     canvas.saveLayer(contextRect, Paint()..color = _cropContextTint);
-    canvas.drawImageRect(sourceImage, sourceBounds, contextRect, _imagePaint());
+    canvas.drawImageRect(
+      cropSourceImage,
+      sourceBounds,
+      contextRect,
+      _imagePaint(),
+    );
     canvas.restore();
 
     // The working rect at full opacity, over the dimmed copy of itself.
     final workingSourceRect = _cropRectFor(
-      project,
-      sourceImage,
+      editingCropRect,
+      cropSourceImage,
       pendingCropRect,
     );
     final rect = _cropSourceToCanvasRect(workingSourceRect, geometry);
-    canvas.drawImageRect(sourceImage, workingSourceRect, rect, _imagePaint());
+    canvas.drawImageRect(
+      cropSourceImage,
+      workingSourceRect,
+      rect,
+      _imagePaint(),
+    );
 
     canvas.drawPath(
       Path.combine(
@@ -1607,6 +1750,71 @@ class _EditorCanvasPainter extends CustomPainter {
     }
   }
 
+  void _paintExtraSubjects(Canvas canvas, double viewScale) {
+    for (final extra in extraSubjects) {
+      final transform = extra.subject.id == extraOverrideId
+          ? extraOverrideTransform ?? extra.subject.transform
+          : extra.subject.transform;
+      final geometry = SubjectGeometry(
+        sourceWidth: extra.sourceImage.width,
+        sourceHeight: extra.sourceImage.height,
+        cropRect: extra.subject.cropRect,
+        transform: transform,
+      );
+      if (!geometry.isValid) continue;
+      _paintExtraSubject(canvas, extra, geometry);
+      if (extra.subject.id == selectedImageSubjectId) {
+        _paintExtraSelection(canvas, geometry, viewScale);
+      }
+    }
+  }
+
+  void _paintExtraSubject(
+    Canvas canvas,
+    ImageSubjectView extra,
+    SubjectGeometry geometry,
+  ) {
+    final mask = extra.maskImage;
+    if (mask == null) {
+      _drawThroughGeometry(canvas, extra.sourceImage, geometry);
+      return;
+    }
+    canvas.save();
+    geometry.applyCanvasTransform(canvas);
+    canvas.saveLayer(geometry.destRect, Paint());
+    canvas.drawImageRect(
+      mask,
+      geometry.sourceRect,
+      geometry.destRect,
+      _imagePaint(),
+    );
+    canvas.drawImageRect(
+      extra.sourceImage,
+      geometry.sourceRect,
+      geometry.destRect,
+      _imagePaint()..blendMode = BlendMode.srcIn,
+    );
+    canvas.restore();
+    canvas.restore();
+  }
+
+  void _paintExtraSelection(
+    Canvas canvas,
+    SubjectGeometry geometry,
+    double viewScale,
+  ) {
+    canvas.save();
+    geometry.applyCanvasTransform(canvas);
+    canvas.drawRect(
+      geometry.destRect.inflate(4),
+      Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.5 / viewScale
+        ..color = _canvasColors.accent,
+    );
+    canvas.restore();
+  }
+
   /// Mirrors editor_export_service.dart's `_drawTextLayer`: the offset IS the
   /// centre, rotate then scale about it, stroke pass under the fill pass.
   void _paintTextLayer(
@@ -1652,19 +1860,11 @@ class _EditorCanvasPainter extends CustomPainter {
     canvas.restore();
 
     if (layer.id == selectedTextLayerId) {
-      _paintSelectionBox(
-        canvas,
-        _TextLayerBox(textSize, transform),
-        viewScale,
-      );
+      _paintSelectionBox(canvas, _TextLayerBox(textSize, transform), viewScale);
     }
   }
 
-  void _paintSelectionBox(
-    Canvas canvas,
-    _TextLayerBox box,
-    double viewScale,
-  ) {
+  void _paintSelectionBox(Canvas canvas, _TextLayerBox box, double viewScale) {
     final paint = Paint()
       ..style = PaintingStyle.stroke
       ..strokeWidth = _selectionStrokeWidth / viewScale
@@ -1721,6 +1921,8 @@ class _EditorCanvasPainter extends CustomPainter {
   bool shouldRepaint(covariant _EditorCanvasPainter oldDelegate) {
     return !identical(project, oldDelegate.project) ||
         !identical(sourceImage, oldDelegate.sourceImage) ||
+        !identical(cropSourceImage, oldDelegate.cropSourceImage) ||
+        editingCropRect != oldDelegate.editingCropRect ||
         !identical(maskImage, oldDelegate.maskImage) ||
         !identical(outlineImage, oldDelegate.outlineImage) ||
         !identical(stroke, oldDelegate.stroke) ||
@@ -1728,6 +1930,10 @@ class _EditorCanvasPainter extends CustomPainter {
         textOverrideId != oldDelegate.textOverrideId ||
         _textOverrideChanged(oldDelegate) ||
         selectedTextLayerId != oldDelegate.selectedTextLayerId ||
+        !identical(extraSubjects, oldDelegate.extraSubjects) ||
+        extraOverrideId != oldDelegate.extraOverrideId ||
+        _extraOverrideChanged(oldDelegate) ||
+        selectedImageSubjectId != oldDelegate.selectedImageSubjectId ||
         tool != oldDelegate.tool ||
         brushRadius != oldDelegate.brushRadius ||
         brushCursor != oldDelegate.brushCursor ||
@@ -1740,6 +1946,13 @@ class _EditorCanvasPainter extends CustomPainter {
   bool _textOverrideChanged(_EditorCanvasPainter oldDelegate) {
     final mine = textOverrideTransform;
     final theirs = oldDelegate.textOverrideTransform;
+    if (mine == null || theirs == null) return mine != theirs;
+    return !_sameTransform(mine, theirs);
+  }
+
+  bool _extraOverrideChanged(_EditorCanvasPainter oldDelegate) {
+    final mine = extraOverrideTransform;
+    final theirs = oldDelegate.extraOverrideTransform;
     if (mine == null || theirs == null) return mine != theirs;
     return !_sameTransform(mine, theirs);
   }

@@ -9,7 +9,8 @@
 /// - Asset file names (not paths) refer to editor assets saved via
 ///   FileStorageService.saveEditorAssetBytes(pack, sticker, fileName, bytes);
 ///   'source.png' is the imported original, 'mask.png' the cutout mask
-///   (grayscale PNG, white = keep).
+///   (grayscale PNG, white = keep). Extra subjects use
+///   `subject_{id}.png` and `subject_{id}_mask.png`.
 /// - JSON keys are the snake_case of each field name; schemaVersion guards
 ///   forward migrations. Unknown keys are ignored on read.
 library;
@@ -50,13 +51,13 @@ class LayerTransform {
   }
 
   Map<String, Object?> toJson() => {
-        'dx': offset.dx,
-        'dy': offset.dy,
-        'scale': scale,
-        'rotation_rad': rotationRad,
-        'flip_h': flipH,
-        'flip_v': flipV,
-      };
+    'dx': offset.dx,
+    'dy': offset.dy,
+    'scale': scale,
+    'rotation_rad': rotationRad,
+    'flip_h': flipH,
+    'flip_v': flipV,
+  };
 
   factory LayerTransform.fromJson(Map<String, Object?> json) {
     return LayerTransform(
@@ -82,11 +83,11 @@ class CropRect {
   final double height;
 
   Map<String, Object?> toJson() => {
-        'left': left,
-        'top': top,
-        'width': width,
-        'height': height,
-      };
+    'left': left,
+    'top': top,
+    'width': width,
+    'height': height,
+  };
 
   factory CropRect.fromJson(Map<String, Object?> json) {
     return CropRect(
@@ -121,10 +122,10 @@ class OutlineSettings {
   }
 
   Map<String, Object?> toJson() => {
-        'enabled': enabled,
-        'width': width,
-        'color_argb': colorArgb,
-      };
+    'enabled': enabled,
+    'width': width,
+    'color_argb': colorArgb,
+  };
 
   factory OutlineSettings.fromJson(Map<String, Object?> json) {
     return OutlineSettings(
@@ -174,23 +175,24 @@ class TextLayer {
       fontFamily: fontFamily ?? this.fontFamily,
       fontSize: fontSize ?? this.fontSize,
       colorArgb: colorArgb ?? this.colorArgb,
-      strokeColorArgb:
-          strokeColorArgb != null ? strokeColorArgb() : this.strokeColorArgb,
+      strokeColorArgb: strokeColorArgb != null
+          ? strokeColorArgb()
+          : this.strokeColorArgb,
       strokeWidth: strokeWidth ?? this.strokeWidth,
       transform: transform ?? this.transform,
     );
   }
 
   Map<String, Object?> toJson() => {
-        'id': id,
-        'text': text,
-        'font_family': fontFamily,
-        'font_size': fontSize,
-        'color_argb': colorArgb,
-        'stroke_color_argb': strokeColorArgb,
-        'stroke_width': strokeWidth,
-        'transform': transform.toJson(),
-      };
+    'id': id,
+    'text': text,
+    'font_family': fontFamily,
+    'font_size': fontSize,
+    'color_argb': colorArgb,
+    'stroke_color_argb': strokeColorArgb,
+    'stroke_width': strokeWidth,
+    'transform': transform.toJson(),
+  };
 
   factory TextLayer.fromJson(Map<String, Object?> json) {
     LayerTransform transform = const LayerTransform();
@@ -215,6 +217,102 @@ class TextLayer {
   }
 }
 
+/// An extra full subject in the same 512 frame: own source, own mask, own
+/// crop/transform, own outline. Rendered with [SubjectGeometry] (offset is
+/// about the canvas centre — not the text-layer "offset is centre"
+/// convention).
+class ImageSubject {
+  const ImageSubject({
+    required this.id,
+    required this.sourceImageName,
+    this.maskImageName,
+    this.cropRect,
+    this.transform = const LayerTransform(),
+    this.outline = const OutlineSettings(enabled: false),
+  });
+
+  final String id;
+  final String sourceImageName;
+  final String? maskImageName;
+  final CropRect? cropRect;
+  final LayerTransform transform;
+
+  /// Per-subject outline. New extras default off (same as a new primary).
+  final OutlineSettings outline;
+
+  ImageSubject copyWith({
+    String? Function()? maskImageName,
+    CropRect? Function()? cropRect,
+    LayerTransform? transform,
+    OutlineSettings? outline,
+  }) {
+    return ImageSubject(
+      id: id,
+      sourceImageName: sourceImageName,
+      maskImageName: maskImageName != null
+          ? maskImageName()
+          : this.maskImageName,
+      cropRect: cropRect != null ? cropRect() : this.cropRect,
+      transform: transform ?? this.transform,
+      outline: outline ?? this.outline,
+    );
+  }
+
+  Map<String, Object?> toJson() => {
+    'id': id,
+    'source_image_name': sourceImageName,
+    'mask_image_name': maskImageName,
+    'crop_rect': cropRect?.toJson(),
+    'transform': transform.toJson(),
+    'outline': outline.toJson(),
+  };
+
+  /// [fallbackOutline] is used when the JSON has no `outline` key — old
+  /// extras inherited the project's global outline.
+  factory ImageSubject.fromJson(
+    Map<String, Object?> json, {
+    OutlineSettings? fallbackOutline,
+  }) {
+    CropRect? cropRect;
+    if (json.containsKey('crop_rect') && json['crop_rect'] != null) {
+      final raw = json['crop_rect'];
+      if (raw is! Map) {
+        throw FormatException('invalid value for key: crop_rect');
+      }
+      cropRect = CropRect.fromJson(Map<String, Object?>.from(raw));
+    }
+
+    LayerTransform transform = const LayerTransform();
+    if (json.containsKey('transform') && json['transform'] != null) {
+      final raw = json['transform'];
+      if (raw is! Map) {
+        throw FormatException('invalid value for key: transform');
+      }
+      transform = LayerTransform.fromJson(Map<String, Object?>.from(raw));
+    }
+
+    late final OutlineSettings outline;
+    if (json.containsKey('outline') && json['outline'] != null) {
+      final raw = json['outline'];
+      if (raw is! Map) {
+        throw FormatException('invalid value for key: outline');
+      }
+      outline = OutlineSettings.fromJson(Map<String, Object?>.from(raw));
+    } else {
+      outline = fallbackOutline ?? const OutlineSettings(enabled: false);
+    }
+
+    return ImageSubject(
+      id: _requireString(json, 'id'),
+      sourceImageName: _requireString(json, 'source_image_name'),
+      maskImageName: _readNullableString(json, 'mask_image_name'),
+      cropRect: cropRect,
+      transform: transform,
+      outline: outline,
+    );
+  }
+}
+
 /// The whole editable document.
 class EditorProject {
   const EditorProject({
@@ -225,6 +323,7 @@ class EditorProject {
     this.subjectTransform = const LayerTransform(),
     this.outline = const OutlineSettings(),
     this.textLayers = const [],
+    this.imageSubjects = const [],
   });
 
   final int schemaVersion;
@@ -240,6 +339,7 @@ class EditorProject {
   final LayerTransform subjectTransform;
   final OutlineSettings outline;
   final List<TextLayer> textLayers;
+  final List<ImageSubject> imageSubjects;
 
   EditorProject copyWith({
     String? Function()? maskImageName,
@@ -247,29 +347,34 @@ class EditorProject {
     LayerTransform? subjectTransform,
     OutlineSettings? outline,
     List<TextLayer>? textLayers,
+    List<ImageSubject>? imageSubjects,
   }) {
     return EditorProject(
       schemaVersion: schemaVersion,
       sourceImageName: sourceImageName,
-      maskImageName: maskImageName != null ? maskImageName() : this.maskImageName,
+      maskImageName: maskImageName != null
+          ? maskImageName()
+          : this.maskImageName,
       cropRect: cropRect != null ? cropRect() : this.cropRect,
       subjectTransform: subjectTransform ?? this.subjectTransform,
       outline: outline ?? this.outline,
       textLayers: textLayers ?? this.textLayers,
+      imageSubjects: imageSubjects ?? this.imageSubjects,
     );
   }
 
   /// Round-trips through [encode]/[decode]. Throws [FormatException] with a
   /// clear message on malformed input; unknown keys are ignored.
   Map<String, Object?> toJson() => {
-        'schema_version': schemaVersion,
-        'source_image_name': sourceImageName,
-        'mask_image_name': maskImageName,
-        'crop_rect': cropRect?.toJson(),
-        'subject_transform': subjectTransform.toJson(),
-        'outline': outline.toJson(),
-        'text_layers': textLayers.map((layer) => layer.toJson()).toList(),
-      };
+    'schema_version': schemaVersion,
+    'source_image_name': sourceImageName,
+    'mask_image_name': maskImageName,
+    'crop_rect': cropRect?.toJson(),
+    'subject_transform': subjectTransform.toJson(),
+    'outline': outline.toJson(),
+    'text_layers': textLayers.map((layer) => layer.toJson()).toList(),
+    'image_subjects': imageSubjects.map((s) => s.toJson()).toList(),
+  };
 
   factory EditorProject.fromJson(Map<String, Object?> json) {
     CropRect? cropRect;
@@ -288,8 +393,9 @@ class EditorProject {
       if (raw is! Map) {
         throw FormatException('invalid value for key: subject_transform');
       }
-      subjectTransform =
-          LayerTransform.fromJson(Map<String, Object?>.from(raw));
+      subjectTransform = LayerTransform.fromJson(
+        Map<String, Object?>.from(raw),
+      );
     }
 
     OutlineSettings outline = const OutlineSettings();
@@ -315,6 +421,25 @@ class EditorProject {
       }
     }
 
+    final List<ImageSubject> imageSubjects = [];
+    if (json.containsKey('image_subjects') && json['image_subjects'] != null) {
+      final raw = json['image_subjects'];
+      if (raw is! List) {
+        throw FormatException('invalid value for key: image_subjects');
+      }
+      for (final entry in raw) {
+        if (entry is! Map) {
+          throw FormatException('invalid value for key: image_subjects');
+        }
+        imageSubjects.add(
+          ImageSubject.fromJson(
+            Map<String, Object?>.from(entry),
+            fallbackOutline: outline,
+          ),
+        );
+      }
+    }
+
     return EditorProject(
       schemaVersion: _readInt(json, 'schema_version', defaultValue: 1),
       sourceImageName: _requireString(json, 'source_image_name'),
@@ -323,6 +448,7 @@ class EditorProject {
       subjectTransform: subjectTransform,
       outline: outline,
       textLayers: textLayers,
+      imageSubjects: imageSubjects,
     );
   }
 

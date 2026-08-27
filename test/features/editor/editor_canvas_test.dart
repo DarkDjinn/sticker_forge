@@ -131,6 +131,24 @@ Future<Uint8List> _buildSourcePng() {
   return encodeRgbaToPng(rgba, _sourceSide, _sourceSide);
 }
 
+/// Flat extra used to prove paint order against the patterned primary.
+const Color _extraFill = Color(0xFFFF00FF);
+
+Future<Uint8List> _buildSolidPng(Color color) {
+  final rgba = Uint8List(_sourceSide * _sourceSide * 4);
+  final r = (color.r * 255).round();
+  final g = (color.g * 255).round();
+  final b = (color.b * 255).round();
+  final a = (color.a * 255).round();
+  for (var i = 0; i < _sourceSide * _sourceSide; i++) {
+    rgba[i * 4] = r;
+    rgba[i * 4 + 1] = g;
+    rgba[i * 4 + 2] = b;
+    rgba[i * 4 + 3] = a;
+  }
+  return encodeRgbaToPng(rgba, _sourceSide, _sourceSide);
+}
+
 Color _cropQuadrantColor(int x, int y) {
   final isRight = x >= _cropSourceSide / 2;
   if (y >= _cropSourceSide / 2) {
@@ -235,10 +253,8 @@ int _pixel(int x, int y) => y * _sourceSide + x;
 
 /// Centre of the canvas region a source pixel occupies: one source pixel is
 /// [_sourceScale] canvas units, and canvas units are screen pixels here.
-Offset _sourcePixelCentre(int x, int y) => Offset(
-  (x + 0.5) * _sourceScale,
-  (y + 0.5) * _sourceScale,
-);
+Offset _sourcePixelCentre(int x, int y) =>
+    Offset((x + 0.5) * _sourceScale, (y + 0.5) * _sourceScale);
 
 /// Straight-alpha RGBA of everything the canvas actually painted, captured
 /// through the test-only repaint boundary [pumpCanvas] wraps it in.
@@ -298,6 +314,39 @@ void _expectPaintedColor(
   }
 }
 
+bool _anyPaintedNear(
+  Uint8List painted,
+  Offset at,
+  Color expected, {
+  int radius = 40,
+  int tolerance = 40,
+  int width = 512,
+}) {
+  final wanted = <int>[
+    (expected.r * 255).round(),
+    (expected.g * 255).round(),
+    (expected.b * 255).round(),
+    (expected.a * 255).round(),
+  ];
+  final cx = at.dx.round();
+  final cy = at.dy.round();
+  for (var dy = -radius; dy <= radius; dy++) {
+    for (var dx = -radius; dx <= radius; dx++) {
+      final x = cx + dx;
+      final y = cy + dy;
+      if (x < 0 || y < 0 || x >= width || y >= width) continue;
+      final base = (y * width + x) * 4;
+      if ((painted[base] - wanted[0]).abs() <= tolerance &&
+          (painted[base + 1] - wanted[1]).abs() <= tolerance &&
+          (painted[base + 2] - wanted[2]).abs() <= tolerance &&
+          (painted[base + 3] - wanted[3]).abs() <= tolerance) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 /// Marks the repaint boundary [_capturePainted] reads the pixels back from.
 const Key _captureKey = ValueKey('editor-canvas-capture');
 
@@ -310,6 +359,7 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
   late Uint8List sourcePng;
+  late Uint8List extraPng;
   late Uint8List cropSourcePng;
   late Directory tempDir;
   late AppDatabase db;
@@ -321,6 +371,7 @@ void main() {
     // dart:ui codec, which the fake-async clock inside testWidgets would
     // never complete.
     sourcePng = await _buildSourcePng();
+    extraPng = await _buildSolidPng(_extraFill);
     cropSourcePng = await _buildCropSourcePng();
   });
 
@@ -381,8 +432,11 @@ void main() {
       available: autoMask != null,
       onSegment: autoMask == null
           ? null
-          : (rgba, width, height) async =>
-                SegmentationResult(mask: autoMask, width: width, height: height),
+          : (rgba, width, height) async => SegmentationResult(
+              mask: autoMask,
+              width: width,
+              height: height,
+            ),
     );
     final container = ProviderContainer(
       overrides: [
@@ -424,7 +478,10 @@ void main() {
           theme: buildAppTheme(Brightness.dark),
           // The boundary is test-only scaffolding: it is what lets a test read
           // back the pixels the canvas really put on screen.
-          home: RepaintBoundary(key: _captureKey, child: EditorCanvas(args: args)),
+          home: RepaintBoundary(
+            key: _captureKey,
+            child: EditorCanvas(args: args),
+          ),
         ),
       ),
     );
@@ -747,10 +804,7 @@ void main() {
 
       await tester.runAsync(harness.controller.undo);
       await tester.pump();
-      expect(
-        harness.session.project.subjectTransform.offset,
-        Offset.zero,
-      );
+      expect(harness.session.project.subjectTransform.offset, Offset.zero);
       expect(harness.session.canUndo, isFalse);
 
       await _endTest(tester);
@@ -809,6 +863,201 @@ void main() {
       await _endTest(tester);
     },
   );
+
+  testWidgets(
+    'an extra paints above the primary and below text; a tap selects it '
+    'and a miss clears the selection',
+    (tester) async {
+      final harness = await pumpCanvas(tester);
+      late String extraId;
+      await tester.runAsync(() async {
+        extraId = await harness.controller.addImageSubject(extraPng);
+      });
+      harness.controller.selectTool(EditorTool.transform);
+      harness.controller.selectImageSubject(null);
+      await tester.pump();
+
+      // Away from the later glyph: the extra (magenta) covers the primary.
+      _expectPaintedColor(
+        await _capturePainted(tester),
+        const Offset(80, 80),
+        _extraFill,
+      );
+
+      harness.controller.addTextLayer();
+      await tester.pump();
+      final withText = await _capturePainted(tester);
+      _expectPaintedColor(withText, const Offset(80, 80), _extraFill);
+      // Default layer is a white "Text" centred on the canvas — search a
+      // box so a glyph hole or kerning gap at the exact centre is fine.
+      expect(
+        _anyPaintedNear(
+          withText,
+          const Offset(256, 256),
+          const Color(0xFFFFFFFF),
+        ),
+        isTrue,
+        reason: 'text should sit above the extra at the canvas centre',
+      );
+
+      await tester.tapAt(const Offset(256, 256));
+      await tester.pump();
+      expect(harness.session.selectedImageSubjectId, extraId);
+
+      harness.controller.updateImageSubject(
+        harness.session.project.imageSubjects.single.copyWith(
+          transform: const LayerTransform(scale: 0.25),
+        ),
+      );
+      await tester.pump();
+      await tester.tapAt(const Offset(20, 20));
+      await tester.pump();
+      expect(harness.session.selectedImageSubjectId, isNull);
+
+      await _endTest(tester);
+    },
+  );
+
+  testWidgets(
+    'an image-tool drag commits one extra transform, undoable in one step',
+    (tester) async {
+      final harness = await pumpCanvas(tester);
+      late String extraId;
+      await tester.runAsync(() async {
+        extraId = await harness.controller.addImageSubject(extraPng);
+      });
+      harness.controller.selectTool(EditorTool.transform);
+      harness.controller.selectImageSubject(extraId);
+      await tester.pump();
+
+      final gesture = await tester.startGesture(const Offset(200, 200));
+      await tester.pump();
+      await gesture.moveTo(const Offset(260, 220));
+      await tester.pump();
+      await gesture.moveTo(const Offset(300, 260));
+      await tester.pump();
+      await gesture.up();
+      await tester.pump();
+
+      final extra = harness.session.project.imageSubjects.single;
+      expect(extra.transform.offset, const Offset(100, 60));
+      expect(harness.session.canUndo, isTrue);
+
+      await tester.runAsync(harness.controller.undo);
+      await tester.pump();
+      expect(
+        harness.session.project.imageSubjects.single.transform.offset,
+        Offset.zero,
+      );
+
+      await _endTest(tester);
+    },
+  );
+
+  testWidgets('the Transform tool moves the selected extra, not the primary', (
+    tester,
+  ) async {
+    final harness = await pumpCanvas(tester);
+    late String extraId;
+    await tester.runAsync(() async {
+      extraId = await harness.controller.addImageSubject(extraPng);
+    });
+    harness.controller.selectImageSubject(extraId);
+    harness.controller.selectTool(EditorTool.transform);
+    await tester.pump();
+
+    final gesture = await tester.startGesture(const Offset(200, 200));
+    await tester.pump();
+    await gesture.moveTo(const Offset(300, 260));
+    await tester.pump();
+    await gesture.up();
+    await tester.pump();
+
+    expect(
+      harness.session.project.imageSubjects.single.transform.offset,
+      const Offset(100, 60),
+    );
+    expect(harness.session.project.subjectTransform.offset, Offset.zero);
+
+    await _endTest(tester);
+  });
+
+  testWidgets('the crop tool on the primary does not paint extras', (
+    tester,
+  ) async {
+    final harness = await pumpCanvas(tester);
+    await tester.runAsync(() async {
+      await harness.controller.addImageSubject(extraPng);
+    });
+    harness.controller.selectImageSubject(null);
+    harness.controller.selectTool(EditorTool.crop);
+    await tester.pump();
+
+    // Same probe as the uncut source fill test: crop previews the RAW
+    // primary photo, so this pixel is the primary — not the magenta extra.
+    const i = 3 * _sourceSide + 2;
+    _expectPaintedColor(
+      await _capturePainted(tester),
+      _sourcePixelCentre(2, 3),
+      Color.fromARGB(255, (i * 7) % 256, (i * 13) % 256, (i * 29) % 256),
+    );
+
+    await _endTest(tester);
+  });
+
+  testWidgets('the crop tool on an extra previews that extra and crops it', (
+    tester,
+  ) async {
+    final harness = await pumpCanvas(tester);
+    late String extraId;
+    await tester.runAsync(() async {
+      extraId = await harness.controller.addImageSubject(extraPng);
+    });
+    harness.controller.selectImageSubject(extraId);
+    harness.controller.selectTool(EditorTool.crop);
+    await tester.pump();
+
+    _expectPaintedColor(
+      await _capturePainted(tester),
+      _sourcePixelCentre(2, 3),
+      _extraFill,
+    );
+
+    harness.controller.setCropRect(const CropRect(2, 2, 4, 4));
+    await tester.pump();
+    expect(harness.session.project.cropRect, isNull);
+    expect(harness.session.project.imageSubjects.single.cropRect, isNotNull);
+    expect(harness.session.project.imageSubjects.single.cropRect!.left, 2);
+
+    await _endTest(tester);
+  });
+
+  testWidgets('a cutout drag on a selected extra leaves the primary mask', (
+    tester,
+  ) async {
+    final harness = await pumpCanvas(tester);
+    await tester.runAsync(() async {
+      await harness.controller.addImageSubject(extraPng);
+    });
+    harness.controller.selectTool(EditorTool.cutout);
+    await tester.pump();
+
+    final gesture = await tester.startGesture(const Offset(256, 256));
+    await tester.pump();
+    await gesture.moveTo(const Offset(300, 256));
+    await tester.pump();
+    await gesture.up();
+    await tester.pump();
+
+    await settle(tester, () {
+      final extra = harness.session.extraSubjects.single.maskImage;
+      return extra != null;
+    });
+    expect(harness.session.maskImage, isNull);
+    expect(harness.session.extraSubjects.single.maskImage, isNotNull);
+
+    await _endTest(tester);
+  });
 
   testWidgets(
     'in the text tool a tap selects the layer under it and a miss clears the '

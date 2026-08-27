@@ -247,9 +247,8 @@ void main() {
 
         // The persisted source.png must match the working image, so masks
         // and re-edits stay consistent.
-        final savedBytes = await File(
-          await editorAssetPath('source.png'),
-        ).readAsBytes();
+        final savedBytes = await File(await editorAssetPath('source.png'))
+            .readAsBytes();
         final decoded = await decodePngToRgba(savedBytes);
         expect(decoded.width, 2048);
         expect(decoded.height, 512);
@@ -289,24 +288,27 @@ void main() {
       expect(controller.takeLastError(), isNull);
     });
 
-    test('treats "no subject found" as no mask and a one-shot message', () async {
-      final segmentation = _FakeSegmentationService(
-        available: true,
-        onSegment: (_, _, _) async => null,
-      );
-      final container = buildContainer(segmentation);
-      final args = newStickerArgs();
+    test(
+      'treats "no subject found" as no mask and a one-shot message',
+      () async {
+        final segmentation = _FakeSegmentationService(
+          available: true,
+          onSegment: (_, _, _) async => null,
+        );
+        final container = buildContainer(segmentation);
+        final args = newStickerArgs();
 
-      final controller = await openEditor(container, args);
-      final session = await settle(container, args);
+        final controller = await openEditor(container, args);
+        final session = await settle(container, args);
 
-      expect(session.maskImage, isNull);
-      expect(
-        controller.takeLastError(),
-        'Couldn\'t find a subject — erase the background yourself.',
-      );
-      expect(controller.takeLastError(), isNull);
-    });
+        expect(session.maskImage, isNull);
+        expect(
+          controller.takeLastError(),
+          'Couldn\'t find a subject — erase the background yourself.',
+        );
+        expect(controller.takeLastError(), isNull);
+      },
+    );
   });
 
   group('commitStroke', () {
@@ -516,6 +518,395 @@ void main() {
 
       expect(() => controller.removeTextLayer(id), throwsStateError);
     });
+  });
+
+  group('image subjects', () {
+    test('add cutouts, update, remove, and undo back to none', () async {
+      final extraMask = _patternMask(_sourceSide * _sourceSide);
+      var calls = 0;
+      final segmentation = _FakeSegmentationService(
+        available: true,
+        onSegment: (rgba, width, height) async {
+          calls++;
+          if (calls == 1) return null;
+          return SegmentationResult(
+            mask: extraMask,
+            width: width,
+            height: height,
+          );
+        },
+      );
+      final container = buildContainer(segmentation);
+      final args = newStickerArgs();
+      final controller = await openEditor(container, args);
+      await settle(container, args);
+
+      final extraPng = await _buildPngBytes(_sourceSide, _sourceSide);
+      final id = await controller.addImageSubject(extraPng);
+      await settle(container, args);
+
+      var session = sessionOf(container, args);
+      expect(session.selectedImageSubjectId, id);
+      expect(session.extraSubjects, hasLength(1));
+      expect(session.project.imageSubjects.single.id, id);
+      expect(
+        session.project.imageSubjects.single.sourceImageName,
+        'subject_$id.png',
+      );
+      expect(
+        session.project.imageSubjects.single.maskImageName,
+        'subject_${id}_mask.png',
+      );
+      expect(session.extraSubjects.single.maskImage, isNotNull);
+      expect(
+        await File(await editorAssetPath('subject_$id.png')).exists(),
+        isTrue,
+      );
+
+      controller.updateImageSubject(
+        session.project.imageSubjects.single.copyWith(
+          transform: const LayerTransform(scale: 1.25),
+        ),
+      );
+      session = sessionOf(container, args);
+      expect(session.project.imageSubjects.single.transform.scale, 1.25);
+
+      controller.removeImageSubject(id);
+      session = sessionOf(container, args);
+      expect(session.project.imageSubjects, isEmpty);
+      expect(session.extraSubjects, isEmpty);
+      expect(session.selectedImageSubjectId, isNull);
+
+      await controller.undo();
+      session = sessionOf(container, args);
+      expect(session.project.imageSubjects.single.transform.scale, 1.25);
+
+      await controller.undo();
+      session = sessionOf(container, args);
+      expect(session.project.imageSubjects.single.transform.scale, 1.0);
+
+      await controller.undo();
+      session = sessionOf(container, args);
+      expect(session.project.imageSubjects, isEmpty);
+      expect(session.extraSubjects, isEmpty);
+    });
+
+    test('re-edit reloads extras from assets without re-segmenting', () async {
+      final extraMask = Uint8List(_sourceSide * _sourceSide)
+        ..fillRange(0, _sourceSide * _sourceSide, 180);
+      var calls = 0;
+      final segmentation = _FakeSegmentationService(
+        available: true,
+        onSegment: (rgba, width, height) async {
+          calls++;
+          if (calls == 1) return null;
+          return SegmentationResult(
+            mask: extraMask,
+            width: width,
+            height: height,
+          );
+        },
+      );
+      final dao = PackDao(db);
+      await dao.createPack(
+        StickerPack(
+          identifier: _packId,
+          name: 'Pack',
+          publisher: 'Me',
+          trayImagePath: '${tempDir.path}/tray.png',
+          isAnimated: false,
+          imageDataVersion: 1,
+          createdAt: DateTime.utc(2026, 1, 1),
+          updatedAt: DateTime.utc(2026, 1, 1),
+          stickers: const [],
+        ),
+      );
+
+      final firstContainer = buildContainer(segmentation);
+      final firstArgs = newStickerArgs();
+      final controller = await openEditor(firstContainer, firstArgs);
+      await settle(firstContainer, firstArgs);
+      await controller.addImageSubject(
+        await _buildPngBytes(_sourceSide, _sourceSide),
+      );
+      await settle(firstContainer, firstArgs);
+      final persisted = await controller.persistWorkingState();
+      expect(persisted.imageSubjects, hasLength(1));
+
+      await dao.upsertSticker(
+        _packId,
+        Sticker(
+          id: _stickerId,
+          filePath: '${tempDir.path}/$_stickerId.webp',
+          emojis: const [],
+          sortOrder: 0,
+          projectJson: persisted.encode(),
+        ),
+      );
+
+      final secondContainer = buildContainer(
+        _FakeSegmentationService(
+          available: true,
+          onSegment: (_, _, _) async => fail('re-edit must not re-segment'),
+        ),
+      );
+      await openEditor(secondContainer, reEditArgs());
+      final reopened = sessionOf(secondContainer, reEditArgs());
+      expect(reopened.extraSubjects, hasLength(1));
+      expect(reopened.extraSubjects.single.maskImage, isNotNull);
+      expect(reopened.isSegmenting, isFalse);
+    });
+
+    test('selectImageSubject rejects unknown ids', () async {
+      final container = buildContainer(_FakeSegmentationService());
+      final args = newStickerArgs();
+      final controller = await openEditor(container, args);
+      expect(() => controller.selectImageSubject('missing'), throwsStateError);
+    });
+
+    test(
+      'crop, transform, and outline write only the selected extra',
+      () async {
+        final container = buildContainer(_FakeSegmentationService());
+        final args = newStickerArgs();
+        final controller = await openEditor(container, args);
+        final id = await controller.addImageSubject(
+          await _buildPngBytes(_sourceSide, _sourceSide),
+        );
+
+        const extraCrop = CropRect(1, 1, 4, 4);
+        const extraTransform = LayerTransform(scale: 1.5);
+        const extraOutline = OutlineSettings(
+          enabled: true,
+          width: 10,
+          colorArgb: 0xFF00FF00,
+        );
+        controller.setCropRect(extraCrop);
+        controller.setSubjectTransform(extraTransform);
+        controller.setOutline(extraOutline);
+
+        var session = sessionOf(container, args);
+        expect(session.project.cropRect, isNull);
+        expect(session.project.subjectTransform.scale, 1.0);
+        expect(session.project.outline.enabled, isFalse);
+        expect(session.project.imageSubjects.single.cropRect, isNotNull);
+        expect(
+          session.project.imageSubjects.single.cropRect!.left,
+          extraCrop.left,
+        );
+        expect(session.project.imageSubjects.single.transform.scale, 1.5);
+        expect(session.project.imageSubjects.single.outline.enabled, isTrue);
+        expect(session.project.imageSubjects.single.outline.width, 10);
+        expect(session.editingCropRect!.left, extraCrop.left);
+        expect(session.editingTransform.scale, 1.5);
+        expect(session.editingOutline.enabled, isTrue);
+
+        controller.selectImageSubject(null);
+        controller.setCropRect(const CropRect(0, 0, 6, 6));
+        controller.setSubjectTransform(const LayerTransform(scale: 0.8));
+        controller.setOutline(const OutlineSettings(enabled: true, width: 4));
+        session = sessionOf(container, args);
+        expect(session.project.cropRect, isNotNull);
+        expect(session.project.subjectTransform.scale, 0.8);
+        expect(session.project.outline.width, 4);
+        expect(session.project.imageSubjects.single.transform.scale, 1.5);
+        expect(session.project.imageSubjects.single.outline.width, 10);
+        expect(id, isNotEmpty);
+      },
+    );
+
+    test(
+      'a stroke on a selected extra does not change the primary mask',
+      () async {
+        final primaryMask = _patternMask(_sourceSide * _sourceSide);
+        var calls = 0;
+        final segmentation = _FakeSegmentationService(
+          available: true,
+          onSegment: (rgba, width, height) async {
+            calls++;
+            if (calls == 1) {
+              return SegmentationResult(
+                mask: primaryMask,
+                width: width,
+                height: height,
+              );
+            }
+            return SegmentationResult(
+              mask: Uint8List(_sourceSide * _sourceSide)
+                ..fillRange(0, _sourceSide * _sourceSide, 255),
+              width: width,
+              height: height,
+            );
+          },
+        );
+        final container = buildContainer(segmentation);
+        final args = newStickerArgs();
+        final controller = await openEditor(container, args);
+        await settle(container, args);
+        await controller.addImageSubject(
+          await _buildPngBytes(_sourceSide, _sourceSide),
+        );
+        await settle(container, args);
+
+        controller.setBrushRadius(128.0);
+        await controller.commitStroke([256.0, 256.0, 256.0, 256.0]);
+
+        final session = sessionOf(container, args);
+        expect(await _maskBytesOf(session.maskImage!), primaryMask);
+        final extraMask = await _maskBytesOf(
+          session.extraSubjects.single.maskImage!,
+        );
+        expect(extraMask[4 * _sourceSide + 4], 0);
+        expect(session.canUndo, isTrue);
+
+        await controller.undo();
+        final undone = sessionOf(container, args);
+        expect(await _maskBytesOf(undone.maskImage!), primaryMask);
+        expect(
+          await _maskBytesOf(undone.extraSubjects.single.maskImage!),
+          Uint8List(_sourceSide * _sourceSide)
+            ..fillRange(0, _sourceSide * _sourceSide, 255),
+        );
+      },
+    );
+
+    test(
+      'clearMask and rerunSegmentation on an extra leave the primary',
+      () async {
+        final primaryMask = _patternMask(_sourceSide * _sourceSide);
+        final extraFirst = Uint8List(_sourceSide * _sourceSide)
+          ..fillRange(0, _sourceSide * _sourceSide, 180);
+        final extraSecond = Uint8List(_sourceSide * _sourceSide)
+          ..fillRange(0, _sourceSide * _sourceSide, 90);
+        var calls = 0;
+        final segmentation = _FakeSegmentationService(
+          available: true,
+          onSegment: (rgba, width, height) async {
+            calls++;
+            if (calls == 1) {
+              return SegmentationResult(
+                mask: primaryMask,
+                width: width,
+                height: height,
+              );
+            }
+            if (calls == 2) {
+              return SegmentationResult(
+                mask: extraFirst,
+                width: width,
+                height: height,
+              );
+            }
+            return SegmentationResult(
+              mask: extraSecond,
+              width: width,
+              height: height,
+            );
+          },
+        );
+        final container = buildContainer(segmentation);
+        final args = newStickerArgs();
+        final controller = await openEditor(container, args);
+        await settle(container, args);
+        await controller.addImageSubject(
+          await _buildPngBytes(_sourceSide, _sourceSide),
+        );
+        await settle(container, args);
+
+        await controller.clearMask();
+        var session = sessionOf(container, args);
+        expect(await _maskBytesOf(session.maskImage!), primaryMask);
+        expect(session.extraSubjects.single.maskImage, isNull);
+
+        await controller.rerunSegmentation();
+        await settle(container, args);
+        session = sessionOf(container, args);
+        expect(await _maskBytesOf(session.maskImage!), primaryMask);
+        expect(
+          await _maskBytesOf(session.extraSubjects.single.maskImage!),
+          extraSecond,
+        );
+      },
+    );
+
+    test(
+      'persistWorkingState writes an extra stroke mask for re-edit',
+      () async {
+        final extraMask = Uint8List(_sourceSide * _sourceSide)
+          ..fillRange(0, _sourceSide * _sourceSide, 255);
+        var calls = 0;
+        final segmentation = _FakeSegmentationService(
+          available: true,
+          onSegment: (rgba, width, height) async {
+            calls++;
+            if (calls == 1) return null;
+            return SegmentationResult(
+              mask: extraMask,
+              width: width,
+              height: height,
+            );
+          },
+        );
+        final dao = PackDao(db);
+        await dao.createPack(
+          StickerPack(
+            identifier: _packId,
+            name: 'Pack',
+            publisher: 'Me',
+            trayImagePath: '${tempDir.path}/tray.png',
+            isAnimated: false,
+            imageDataVersion: 1,
+            createdAt: DateTime.utc(2026, 1, 1),
+            updatedAt: DateTime.utc(2026, 1, 1),
+            stickers: const [],
+          ),
+        );
+
+        final firstContainer = buildContainer(segmentation);
+        final firstArgs = newStickerArgs();
+        final controller = await openEditor(firstContainer, firstArgs);
+        await settle(firstContainer, firstArgs);
+        final id = await controller.addImageSubject(
+          await _buildPngBytes(_sourceSide, _sourceSide),
+        );
+        await settle(firstContainer, firstArgs);
+        controller.setBrushRadius(128.0);
+        await controller.commitStroke([256.0, 256.0, 256.0, 256.0]);
+        final persisted = await controller.persistWorkingState();
+        expect(
+          persisted.imageSubjects.single.maskImageName,
+          'subject_${id}_mask.png',
+        );
+        expect(
+          await File(await editorAssetPath('subject_${id}_mask.png')).exists(),
+          isTrue,
+        );
+
+        await dao.upsertSticker(
+          _packId,
+          Sticker(
+            id: _stickerId,
+            filePath: '${tempDir.path}/$_stickerId.webp',
+            emojis: const [],
+            sortOrder: 0,
+            projectJson: persisted.encode(),
+          ),
+        );
+
+        final secondContainer = buildContainer(
+          _FakeSegmentationService(
+            available: true,
+            onSegment: (_, _, _) async => fail('re-edit must not re-segment'),
+          ),
+        );
+        await openEditor(secondContainer, reEditArgs());
+        final reopened = sessionOf(secondContainer, reEditArgs());
+        final reopenedMask = await _maskBytesOf(
+          reopened.extraSubjects.single.maskImage!,
+        );
+        expect(reopenedMask[4 * _sourceSide + 4], 0);
+      },
+    );
   });
 
   group('rerunSegmentation', () {

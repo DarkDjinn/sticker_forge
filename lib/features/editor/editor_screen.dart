@@ -191,6 +191,7 @@ class _EditorScaffold extends ConsumerWidget {
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
                   children: [
+                    _ImageChrome(args: args, session: session),
                     _ToolRail(
                       tool: session.tool,
                       onSelect: controller.selectTool,
@@ -336,6 +337,8 @@ class _ToolPanel extends StatelessWidget {
         return _OutlinePanel(args: args, session: session);
       case EditorTool.text:
         return _TextPanel(args: args, session: session);
+      case EditorTool.image:
+        return const SizedBox.shrink();
     }
   }
 }
@@ -517,7 +520,7 @@ class _CropPanel extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final controller = ref.read(editorControllerProvider(args).notifier);
-    final hasCrop = session.project.cropRect != null;
+    final hasCrop = session.editingCropRect != null;
 
     return SingleChildScrollView(
       padding: const EdgeInsets.all(AppSpacing.x4),
@@ -552,7 +555,7 @@ class _TransformPanel extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final controller = ref.read(editorControllerProvider(args).notifier);
-    final transform = session.project.subjectTransform;
+    final transform = session.editingTransform;
 
     return SingleChildScrollView(
       padding: const EdgeInsets.all(AppSpacing.x4),
@@ -614,7 +617,7 @@ class _OutlinePanel extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final controller = ref.read(editorControllerProvider(args).notifier);
-    final outline = session.project.outline;
+    final outline = session.editingOutline;
 
     return SingleChildScrollView(
       padding: const EdgeInsets.all(AppSpacing.x4),
@@ -715,6 +718,56 @@ class _ColorSwatchRow extends StatelessWidget {
           ),
       ],
     );
+  }
+}
+
+// --- Extra-image chrome (above the tool rail) --------------------------------
+
+class _ImageChrome extends ConsumerWidget {
+  const _ImageChrome({required this.args, required this.session});
+
+  final EditorArgs args;
+  final EditorSession session;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final controller = ref.read(editorControllerProvider(args).notifier);
+    final selected = session.selectedImageSubjectId;
+
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(
+        AppSpacing.x4,
+        AppSpacing.x2,
+        AppSpacing.x4,
+        0,
+      ),
+      child: Row(
+        children: [
+          OutlinedButton.icon(
+            key: const Key('editorAddImageButton'),
+            onPressed: session.isSegmenting
+                ? null
+                : () => _addImage(ref, controller),
+            icon: const Icon(Icons.add_photo_alternate_outlined),
+            label: const Text('Add image'),
+          ),
+          if (selected != null) ...[
+            const SizedBox(width: AppSpacing.x3),
+            OutlinedButton(
+              key: const Key('editorRemoveImageButton'),
+              onPressed: () => controller.removeImageSubject(selected),
+              child: const Text('Remove'),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Future<void> _addImage(WidgetRef ref, EditorController controller) async {
+    final bytes = await ref.read(imagePickServiceProvider).pickImageBytes();
+    if (bytes == null) return;
+    await controller.addImageSubject(bytes);
   }
 }
 
@@ -1223,10 +1276,7 @@ class _PeelToSaveOverlayState extends State<_PeelToSaveOverlay>
                     offset: Offset(0, _flyProgress.value * flyDistance),
                     child: Transform.rotate(
                       angle: _rotationDegrees.value * math.pi / 180,
-                      child: Transform.scale(
-                        scale: _scale.value,
-                        child: child,
-                      ),
+                      child: Transform.scale(scale: _scale.value, child: child),
                     ),
                   ),
                 ),
