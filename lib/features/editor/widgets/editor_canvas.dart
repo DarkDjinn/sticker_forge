@@ -7,7 +7,8 @@
 /// with 512-space points; transform drags in the transform tool; text layer
 /// drag/scale/rotate + tap-to-select in the text tool; the crop rect overlay
 /// and its move/resize drags in the crop tool, where the RAW source is
-/// previewed instead of the composited subject).
+/// previewed instead of the composited subject — the committed crop filling
+/// the frame, its surroundings dimmed around it).
 ///
 /// The chrome (tool rail, panels, app bar) lives in EditorScreen (T8), which
 /// embeds this widget and communicates with it ONLY through the shared
@@ -66,6 +67,12 @@ const double _selectionPadding = 6.0;
 const double _cropBorderWidth = 2.0;
 const double _cropHandleRadius = 6.0;
 const Color _cropScrimColor = Color(0x99000000);
+
+/// How much of the cropped-away surroundings survives once the crop itself
+/// fills the frame: 0x59/0xFF = 35% of the photo, so an outward drag has
+/// something to aim at. Applied as a layer opacity, so only the alpha of this
+/// color is ever used.
+const Color _cropContextTint = Color(0x59000000);
 
 /// How close to a corner or an edge of the crop rect, in SCREEN pixels, one
 /// finger has to land to grab it rather than move the whole rect. Screen
@@ -401,6 +408,7 @@ class _EditorCanvasSurfaceState extends State<_EditorCanvasSurface> {
                   stroke: _liveStroke ?? _bakingStroke,
                   brushCursor: _brushCursor,
                   pendingCropRect: _pendingCropRect,
+                  cropViewRect: _cropViewRect(),
                   zoom: _zoom,
                   pan: _pan,
                 ),
@@ -597,12 +605,24 @@ class _EditorCanvasSurfaceState extends State<_EditorCanvasSurface> {
   /// The rect the overlay draws and gestures act on, in source pixels.
   Rect _workingCropRect() => _pendingCropRect ?? _sessionCropRect();
 
+  /// The SOURCE rect the crop view is contain-fitted to, so the crop the user
+  /// committed fills the frame.
+  ///
+  /// While a crop drag is under way this is the never-rebased gesture origin —
+  /// the rect the view was fitted to when the finger went down — so the view
+  /// cannot re-fit mid-drag and the handles keep tracking the finger. The
+  /// release commit clears it, and the view snaps onto the new crop.
+  Rect _cropViewRect() => _gestureOriginCropRect ?? _sessionCropRect();
+
   /// What the crop rect grabs at [localPoint] (canvas widget coordinates), or
   /// null when the point is off the rect — which makes the gesture a viewport
   /// one. The rect is mapped to the screen through the same helper pair the
   /// overlay is painted with, so what the user grabs is what they see.
   _CropHandle? _cropHandleAt(Offset localPoint, Size viewport) {
-    final geometry = _cropPreviewGeometry(widget.session.sourceImage);
+    final geometry = _cropViewGeometry(
+      widget.session.sourceImage,
+      _cropViewRect(),
+    );
     if (!geometry.isValid) return null;
     final canvasRect = _cropSourceToCanvasRect(_workingCropRect(), geometry);
     final screenRect = Rect.fromPoints(
@@ -620,7 +640,7 @@ class _EditorCanvasSurfaceState extends State<_EditorCanvasSurface> {
     final start = _startCropRect;
     if (handle == null || start == null) return;
     final source = widget.session.sourceImage;
-    final geometry = _cropPreviewGeometry(source);
+    final geometry = _cropViewGeometry(source, _cropViewRect());
     if (!geometry.isValid) return;
 
     final from = _cropCanvasToSourcePoint(_startFocalCanvas, geometry);
@@ -1059,36 +1079,40 @@ _TextLayerBox _textLayerBox(TextLayer layer, LayerTransform transform) {
 
 // --- Crop overlay --------------------------------------------------------
 
-/// The geometry the crop tool previews through: the RAW source, uncropped and
-/// untransformed, contain-fitted into the frame. The overlay and its gestures
-/// both go through this, so the rect sits exactly on the photo the user sees.
-SubjectGeometry _cropPreviewGeometry(ui.Image source) => SubjectGeometry(
-  sourceWidth: source.width,
-  sourceHeight: source.height,
-  cropRect: null,
-  transform: const LayerTransform(),
-);
+/// The geometry the crop tool previews through: the RAW source, untransformed,
+/// contain-fitted into the frame through [viewRect] — the crop the last commit
+/// left. The overlay and its gestures both go through this, so the rect sits
+/// exactly on the photo the user sees.
+SubjectGeometry _cropViewGeometry(ui.Image source, Rect viewRect) =>
+    SubjectGeometry(
+      sourceWidth: source.width,
+      sourceHeight: source.height,
+      cropRect: CropRect(
+        viewRect.left,
+        viewRect.top,
+        viewRect.width,
+        viewRect.height,
+      ),
+      transform: const LayerTransform(),
+    );
 
-/// Source pixel -> 512-space through [geometry]. With no crop and an identity
-/// transform the frozen chain collapses to a scale about [destRect]'s origin;
-/// [_cropCanvasToSourcePoint] is its exact inverse. The overlay is painted with
-/// one and hit-tested with the other, so the two cannot drift apart.
+/// Source pixel -> 512-space through [geometry]. With an identity transform the
+/// frozen chain collapses to a scale that takes [SubjectGeometry.sourceRect]
+/// onto [SubjectGeometry.destRect]; [_cropCanvasToSourcePoint] is the frozen
+/// inverse of the very same chain. The overlay is painted with one and
+/// hit-tested with the other, so the two cannot drift apart.
 Offset _cropSourceToCanvasPoint(Offset sourcePoint, SubjectGeometry geometry) {
   final dest = geometry.destRect;
+  final source = geometry.sourceRect;
   return Offset(
-    dest.left + sourcePoint.dx * geometry.baseScale,
-    dest.top + sourcePoint.dy * geometry.baseScale,
+    dest.left + (sourcePoint.dx - source.left) * geometry.baseScale,
+    dest.top + (sourcePoint.dy - source.top) * geometry.baseScale,
   );
 }
 
 /// Inverse of [_cropSourceToCanvasPoint].
-Offset _cropCanvasToSourcePoint(Offset canvasPoint, SubjectGeometry geometry) {
-  final dest = geometry.destRect;
-  return Offset(
-    (canvasPoint.dx - dest.left) / geometry.baseScale,
-    (canvasPoint.dy - dest.top) / geometry.baseScale,
-  );
-}
+Offset _cropCanvasToSourcePoint(Offset canvasPoint, SubjectGeometry geometry) =>
+    geometry.canvasToSource(canvasPoint);
 
 Rect _cropSourceToCanvasRect(Rect sourceRect, SubjectGeometry geometry) =>
     Rect.fromPoints(
@@ -1267,6 +1291,7 @@ class _EditorCanvasPainter extends CustomPainter {
     required this.stroke,
     required this.brushCursor,
     required this.pendingCropRect,
+    required this.cropViewRect,
     required this.zoom,
     required this.pan,
   });
@@ -1292,6 +1317,10 @@ class _EditorCanvasPainter extends CustomPainter {
   /// under way (the overlay then follows the project).
   final Rect? pendingCropRect;
 
+  /// The SOURCE rect the crop tool's view is contain-fitted to, frozen for the
+  /// duration of a crop gesture. Only the crop tool reads it.
+  final Rect cropViewRect;
+
   final double zoom;
   final Offset pan;
 
@@ -1309,14 +1338,24 @@ class _EditorCanvasPainter extends CustomPainter {
     canvas.scale(viewScale);
     canvas.clipRect(_canvasFrame);
     _paintCheckerboard(canvas);
-    if (tool == EditorTool.crop) {
-      _paintCropPreview(canvas, viewScale);
-    } else {
+    if (tool != EditorTool.crop) {
       _paintArtwork(canvas);
       _paintTextLayers(canvas, viewScale);
       _paintBrushCursor(canvas, viewScale);
     }
     canvas.restore();
+
+    // The crop tool is the one tool that paints OUTSIDE the frame — that is
+    // where the cropped-away context lives once the crop itself fills the
+    // frame — so it gets its own pass, bounded by the canvas widget instead.
+    if (tool == EditorTool.crop) {
+      canvas.save();
+      canvas.clipRect(Offset.zero & size);
+      canvas.translate(origin.dx, origin.dy);
+      canvas.scale(viewScale);
+      _paintCropPreview(canvas, viewScale);
+      canvas.restore();
+    }
 
     // The frame outline goes on last, in screen space, so it stays a hairline
     // at every zoom level.
@@ -1353,23 +1392,43 @@ class _EditorCanvasPainter extends CustomPainter {
     }
   }
 
-  /// The crop tool's own view of the artwork: the RAW source, uncropped and
-  /// untransformed, with the working rect overlaid. No mask stencil, no
-  /// outline, no text layers and no brush cursor — the user is picking a
-  /// subrect of the original photo, so the whole photo has to be visible.
+  /// The crop tool's own view of the artwork: the RAW source, untransformed,
+  /// contain-fitted through [cropViewRect] so the committed crop fills the
+  /// frame, with everything the crop throws away still visible dimmed around
+  /// it and the working rect overlaid. No mask stencil, no outline, no text
+  /// layers and no brush cursor — the user is picking a subrect of the
+  /// original photo, so the photo is all there is to see.
   void _paintCropPreview(Canvas canvas, double viewScale) {
-    final geometry = _cropPreviewGeometry(sourceImage);
+    final geometry = _cropViewGeometry(sourceImage, cropViewRect);
     if (!geometry.isValid) return;
-    _drawThroughGeometry(canvas, sourceImage, geometry);
 
-    final rect = _cropSourceToCanvasRect(
-      _cropRectFor(project, sourceImage, pendingCropRect),
-      geometry,
+    final sourceBounds = Rect.fromLTWH(
+      0,
+      0,
+      sourceImage.width.toDouble(),
+      sourceImage.height.toDouble(),
     );
+    // The whole photo, dimmed: the crop fills the frame, so this is what an
+    // outward drag aims at. A layer opacity rather than a modulated image
+    // paint, so the photo is dimmed exactly once whatever is underneath it.
+    final contextRect = _cropSourceToCanvasRect(sourceBounds, geometry);
+    canvas.saveLayer(contextRect, Paint()..color = _cropContextTint);
+    canvas.drawImageRect(sourceImage, sourceBounds, contextRect, _imagePaint());
+    canvas.restore();
+
+    // The working rect at full opacity, over the dimmed copy of itself.
+    final workingSourceRect = _cropRectFor(
+      project,
+      sourceImage,
+      pendingCropRect,
+    );
+    final rect = _cropSourceToCanvasRect(workingSourceRect, geometry);
+    canvas.drawImageRect(sourceImage, workingSourceRect, rect, _imagePaint());
+
     canvas.drawPath(
       Path.combine(
         PathOperation.difference,
-        Path()..addRect(geometry.destRect),
+        Path()..addRect(contextRect),
         Path()..addRect(rect),
       ),
       Paint()..color = _cropScrimColor,
@@ -1644,6 +1703,7 @@ class _EditorCanvasPainter extends CustomPainter {
         brushRadius != oldDelegate.brushRadius ||
         brushCursor != oldDelegate.brushCursor ||
         pendingCropRect != oldDelegate.pendingCropRect ||
+        cropViewRect != oldDelegate.cropViewRect ||
         zoom != oldDelegate.zoom ||
         pan != oldDelegate.pan;
   }
