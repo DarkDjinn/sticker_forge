@@ -3,6 +3,7 @@
 
 import 'dart:math';
 import 'dart:typed_data';
+import 'dart:ui' as ui;
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
@@ -199,6 +200,49 @@ void main() {
         maxBytes: StickerSpecs.maxStaticStickerBytes,
         requireAlpha: true,
       );
+    });
+
+    test('semi-transparent pixels decode with straight (uninflated) RGB',
+        () async {
+      // Regression for the encoder channel's straight-alpha contract
+      // (webp_encoder.dart): a flat mid-gray at alpha 128. If the Android
+      // bitmap were treated as premultiplied (the pre-fix behaviour),
+      // compress would un-premultiply on encode and the decoded RGB would
+      // inflate toward 255. Flat color survives lossy WebP almost exactly,
+      // so a wide tolerance still separates 128 (fixed) from ~255 (bug).
+      const side = StickerSpecs.stickerSidePx;
+      final rgba = Uint8List(side * side * 4);
+      for (var i = 0; i < rgba.length; i += 4) {
+        rgba[i] = 128;
+        rgba[i + 1] = 128;
+        rgba[i + 2] = 128;
+        rgba[i + 3] = 128;
+      }
+      final result = await encoder.encode(
+        rgba,
+        width: side,
+        height: side,
+        maxBytes: StickerSpecs.maxStaticStickerBytes,
+      );
+
+      final codec = await ui.instantiateImageCodec(result.bytes);
+      final frame = await codec.getNextFrame();
+      final decoded = await frame.image.toByteData(
+        format: ui.ImageByteFormat.rawStraightRgba,
+      );
+      codec.dispose();
+      expect(decoded, isNotNull);
+      final pixels = decoded!.buffer.asUint8List();
+      // Probe the image centre, well away from any edge artifacts.
+      final probe = ((side ~/ 2) * side + side ~/ 2) * 4;
+      for (var channel = 0; channel < 3; channel++) {
+        expect(
+          pixels[probe + channel],
+          inInclusiveRange(98, 158),
+          reason: 'channel $channel inflated — premultiply regression',
+        );
+      }
+      expect(pixels[probe + 3], inInclusiveRange(98, 158));
     });
 
     test('bad quality ladder input fails fast', () async {
