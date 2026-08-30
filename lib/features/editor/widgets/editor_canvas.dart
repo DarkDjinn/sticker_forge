@@ -5,10 +5,12 @@
 /// BlendMode.srcIn), outline preview, text layers, viewport pinch-zoom/pan,
 /// and tool-dependent gestures (brush strokes -> controller.commitStroke
 /// with 512-space points; transform drags in the transform tool; text layer
-/// drag/scale/rotate + tap-to-select in the text tool; the crop rect overlay
-/// and its move/resize drags in the crop tool, where the RAW source is
-/// previewed instead of the composited subject — the committed crop filling
-/// the frame, its surroundings dimmed around it).
+/// drag/scale/rotate + tap-to-edit in the text tool; box-stretch handles
+/// that change boxWidth/boxHeight only; draw-tool strokes via
+/// addDrawStroke; the crop rect overlay and its move/resize drags in the
+/// crop tool, where the RAW source is previewed instead of the composited
+/// subject — the committed crop filling the frame, its surroundings dimmed
+/// around it).
 ///
 /// The chrome (tool rail, panels, app bar) lives in EditorScreen (T8), which
 /// embeds this widget and communicates with it ONLY through the shared
@@ -21,17 +23,19 @@ import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
-import 'package:flutter/widgets.dart';
+import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:google_fonts/google_fonts.dart';
+import 'package:uuid/uuid.dart';
 
 import '../../../app/theme/app_theme.dart';
 import '../../../app/theme/tokens.dart';
+import '../draw_layer_paint.dart';
 import '../editor_project.dart';
 import '../editor_state.dart';
 import '../mask_ops.dart';
 import '../segmentation_service.dart' show maskFromDecodedRgba;
 import '../subject_geometry.dart';
+import '../text_layer_paint.dart';
 
 /// Viewport zoom bounds. Zoom and pan move the artwork INSIDE a fixed
 /// sticker frame; they never touch the subject's own [LayerTransform], so
@@ -78,6 +82,12 @@ const Color _cropContextTint = Color(0x59000000);
 /// finger has to land to grab it rather than move the whole rect. Screen
 /// pixels, so the handles feel the same size at every zoom level.
 const double _cropHandleTouchSlop = 24.0;
+
+/// Text-box stretch handle radius (screen px) and how close a finger has
+/// to land to grab one rather than drag the layer.
+const double _textBoxHandleRadius = 6.0;
+const double _textBoxHandleTouchSlop = 24.0;
+const double _textBoxHandleHitSize = 24.0;
 
 /// Minimum 512-space distance between two sampled stroke points: a slow drag
 /// would otherwise pile up thousands of near-identical points for the
@@ -206,11 +216,17 @@ enum _GestureMode {
   none,
   viewport,
   brush,
+  draw,
   subject,
   textLayer,
+  textBoxHandle,
   imageSubject,
   crop,
 }
+
+/// Mid-edge handle that stretches a text layer's box without changing
+/// [TextLayer.fontSize].
+enum _TextBoxHandle { left, top, right, bottom }
 
 /// What a single-finger crop drag grabbed: a corner (both of its edges move,
 /// so the opposite corner stays anchored), one edge (that edge only), or the
@@ -362,6 +378,30 @@ class _EditorCanvasSurfaceState extends State<_EditorCanvasSurface> {
   /// not blink out of existence between pointer-up and the baked mask.
   _StrokePreview? _bakingStroke;
 
+  /// In-progress draw-tool stroke, committed through [addDrawStroke].
+  DrawStroke? _liveDrawStroke;
+
+  /// Live preview of a text-box stretch; committed once on pointer-up.
+  _TextBoxHandle? _textBoxHandle;
+
+  /// Handle under the finger at pointer-down. The text tool's tap
+  /// recogniser delays [onScaleStart] past touch slop, so hit-testing the
+  /// handle only then would miss it.
+  _TextBoxHandle? _pointerDownTextBoxHandle;
+  Offset? _pointerDownLocal;
+  Offset _overlayHandleDelta = Offset.zero;
+  double? _startBoxWidth;
+  double? _startBoxHeight;
+  double? _gestureOriginBoxWidth;
+  double? _gestureOriginBoxHeight;
+  double? _pendingBoxWidth;
+  double? _pendingBoxHeight;
+
+  /// On-canvas text field. Text is committed once when editing ends.
+  TextEditingController? _textController;
+  FocusNode? _textFocusNode;
+  String? _boundEditingLayerId;
+
   Offset? _brushCursor;
 
   _OutlineKey? _outlineKey;
@@ -372,6 +412,7 @@ class _EditorCanvasSurfaceState extends State<_EditorCanvasSurface> {
   void initState() {
     super.initState();
     _syncOutline();
+    _syncTextEditing();
   }
 
   @override
@@ -379,11 +420,13 @@ class _EditorCanvasSurfaceState extends State<_EditorCanvasSurface> {
     super.didUpdateWidget(oldWidget);
     if (!identical(widget.session, oldWidget.session)) {
       _syncOutline();
+      _syncTextEditing();
     }
   }
 
   @override
   void dispose() {
+    _disposeTextEditing();
     _outlineImage?.dispose();
     _outlineImage = null;
     super.dispose();
@@ -398,57 +441,81 @@ class _EditorCanvasSurfaceState extends State<_EditorCanvasSurface> {
           return ColoredBox(color: editorCanvasColor);
         }
         _viewport = viewport;
-        return MouseRegion(
-          onHover: (event) => _handleHover(event.localPosition, viewport),
-          onExit: (_) => _handleHoverExit(),
-          // Raw pointers, so the end of a gesture is known independently of
-          // the scale recogniser's own start/end bookkeeping.
-          child: Listener(
-            onPointerDown: _handlePointerDown,
-            onPointerUp: _handlePointerRelease,
-            onPointerCancel: _handlePointerRelease,
-            child: GestureDetector(
-              behavior: HitTestBehavior.opaque,
-              onScaleStart: (details) => _handleScaleStart(details, viewport),
-              onScaleUpdate: (details) => _handleScaleUpdate(details, viewport),
-              // Only the text tool registers a tap recogniser. Image
-              // resolves taps on pointer-up (see [_imageTapCandidate]) so
-              // a drag's [onScaleStart] is not delayed. Leaving the
-              // recogniser out elsewhere keeps a quick cutout tap a real
-              // (dab) stroke instead of a swallowed tap.
-              onTapUp: widget.session.tool == EditorTool.text
-                  ? (details) => _handleTextTap(details.localPosition, viewport)
-                  : null,
-              child: CustomPaint(
-                size: viewport,
-                painter: _EditorCanvasPainter(
-                  project: widget.session.project,
-                  sourceImage: widget.session.sourceImage,
-                  cropSourceImage: _cropSourceImage(),
-                  editingCropRect: widget.session.editingCropRect,
-                  maskImage: widget.session.maskImage,
-                  outlineImage: _outlineImage,
-                  subjectTransform:
-                      _pendingSubjectTransform ??
-                      widget.session.project.subjectTransform,
-                  textOverrideId: _draggedTextLayerId,
-                  textOverrideTransform: _pendingTextTransform,
-                  selectedTextLayerId: widget.session.selectedTextLayerId,
-                  extraSubjects: widget.session.extraSubjects,
-                  extraOverrideId: _draggedExtraId,
-                  extraOverrideTransform: _pendingExtraTransform,
-                  selectedImageSubjectId: widget.session.selectedImageSubjectId,
-                  tool: widget.session.tool,
-                  brushRadius: widget.session.brushRadius,
-                  stroke: _liveStroke ?? _bakingStroke,
-                  brushCursor: _brushCursor,
-                  pendingCropRect: _pendingCropRect,
-                  cropViewRect: _cropViewRect(),
-                  zoom: _zoom,
-                  pan: _pan,
+        return SizedBox(
+          width: viewport.width,
+          height: viewport.height,
+          child: Stack(
+            clipBehavior: Clip.none,
+            children: [
+              Positioned.fill(
+                child: MouseRegion(
+                  onHover: (event) =>
+                      _handleHover(event.localPosition, viewport),
+                  onExit: (_) => _handleHoverExit(),
+                  // Raw pointers, so the end of a gesture is known
+                  // independently of the scale recogniser's own start/end
+                  // bookkeeping.
+                  child: Listener(
+                    onPointerDown: _handlePointerDown,
+                    onPointerUp: _handlePointerRelease,
+                    onPointerCancel: _handlePointerRelease,
+                    child: GestureDetector(
+                      behavior: HitTestBehavior.opaque,
+                      onScaleStart: (details) =>
+                          _handleScaleStart(details, viewport),
+                      onScaleUpdate: (details) =>
+                          _handleScaleUpdate(details, viewport),
+                      // Only the text tool registers a tap recogniser.
+                      // Image resolves taps on pointer-up (see
+                      // [_imageTapCandidate]) so a drag's [onScaleStart]
+                      // is not delayed. Draw and cutout leave the
+                      // recogniser out so a tap-dab is a real stroke.
+                      onTapUp: widget.session.tool == EditorTool.text
+                          ? (details) =>
+                                _handleTextTap(details.localPosition, viewport)
+                          : null,
+                      child: CustomPaint(
+                        size: viewport,
+                        painter: _EditorCanvasPainter(
+                          project: widget.session.project,
+                          sourceImage: widget.session.sourceImage,
+                          cropSourceImage: _cropSourceImage(),
+                          editingCropRect: widget.session.editingCropRect,
+                          maskImage: widget.session.maskImage,
+                          outlineImage: _outlineImage,
+                          subjectTransform:
+                              _pendingSubjectTransform ??
+                              widget.session.project.subjectTransform,
+                          textOverrideId: _draggedTextLayerId,
+                          textOverrideTransform: _pendingTextTransform,
+                          selectedTextLayerId:
+                              widget.session.selectedTextLayerId,
+                          editingTextLayerId: widget.session.editingTextLayerId,
+                          pendingTextBoxWidth: _pendingBoxWidth,
+                          pendingTextBoxHeight: _pendingBoxHeight,
+                          extraSubjects: widget.session.extraSubjects,
+                          extraOverrideId: _draggedExtraId,
+                          extraOverrideTransform: _pendingExtraTransform,
+                          selectedImageSubjectId:
+                              widget.session.selectedImageSubjectId,
+                          tool: widget.session.tool,
+                          brushRadius: widget.session.brushRadius,
+                          stroke: _liveStroke ?? _bakingStroke,
+                          liveDrawStroke: _liveDrawStroke,
+                          brushCursor: _brushCursor,
+                          pendingCropRect: _pendingCropRect,
+                          cropViewRect: _cropViewRect(),
+                          zoom: _zoom,
+                          pan: _pan,
+                        ),
+                      ),
+                    ),
+                  ),
                 ),
               ),
-            ),
+              ..._textBoxHandleOverlays(viewport),
+              ?_editingTextFieldOverlay(viewport),
+            ],
           ),
         );
       },
@@ -479,18 +546,50 @@ class _EditorCanvasSurfaceState extends State<_EditorCanvasSurface> {
 
   void _handlePointerDown(PointerDownEvent event) {
     _activePointers++;
-    if (_activePointers == 1 && widget.session.tool != EditorTool.text) {
+    // Draw has the same extra-tap exemption as text: a tap-dab must not
+    // be stolen by [_imageTapCandidate].
+    if (_activePointers == 1 &&
+        widget.session.tool != EditorTool.text &&
+        widget.session.tool != EditorTool.draw) {
       _imageTapCandidate = event.localPosition;
     } else {
       _imageTapCandidate = null;
     }
+    if (_activePointers == 1 &&
+        widget.session.tool == EditorTool.text &&
+        _viewport.shortestSide > 0) {
+      _pointerDownLocal = event.localPosition;
+      _pointerDownTextBoxHandle = _textBoxHandleAt(
+        event.localPosition,
+        _viewport,
+      );
+    } else {
+      _pointerDownLocal = null;
+      _pointerDownTextBoxHandle = null;
+    }
     // Two fingers always mean "navigate", never "paint": a second finger
     // abandons the stroke instead of baking an accidental smear. The scale
     // recogniser restarts itself as a viewport gesture from here.
-    if (_activePointers > 1 && _liveStroke != null) {
+    if (_activePointers > 1 &&
+        (_liveStroke != null || _liveDrawStroke != null)) {
       setState(() {
         _liveStroke = null;
+        _liveDrawStroke = null;
         _brushCursor = null;
+      });
+    }
+    if (_activePointers > 1 &&
+        (_textBoxHandle != null || _pointerDownTextBoxHandle != null)) {
+      setState(() {
+        _textBoxHandle = null;
+        _pointerDownTextBoxHandle = null;
+        _pointerDownLocal = null;
+        _pendingBoxWidth = null;
+        _pendingBoxHeight = null;
+        _startBoxWidth = null;
+        _startBoxHeight = null;
+        _gestureOriginBoxWidth = null;
+        _gestureOriginBoxHeight = null;
       });
     }
   }
@@ -502,6 +601,7 @@ class _EditorCanvasSurfaceState extends State<_EditorCanvasSurface> {
     _imageTapCandidate = null;
     if (imageTap != null &&
         widget.session.tool != EditorTool.text &&
+        widget.session.tool != EditorTool.draw &&
         _viewport.shortestSide > 0) {
       final nextId = _extraIdAt(imageTap, _viewport);
       if (nextId != widget.session.selectedImageSubjectId) {
@@ -533,6 +633,15 @@ class _EditorCanvasSurfaceState extends State<_EditorCanvasSurface> {
       _startCropRect = null;
       _gestureOriginCropRect = null;
       _cropHandle = null;
+      _textBoxHandle = null;
+      _pointerDownTextBoxHandle = null;
+      _pointerDownLocal = null;
+      _pendingBoxWidth = null;
+      _pendingBoxHeight = null;
+      _startBoxWidth = null;
+      _startBoxHeight = null;
+      _gestureOriginBoxWidth = null;
+      _gestureOriginBoxHeight = null;
     });
   }
 
@@ -544,7 +653,17 @@ class _EditorCanvasSurfaceState extends State<_EditorCanvasSurface> {
         widget.session.tool == EditorTool.crop && details.pointerCount == 1
         ? _cropHandleAt(details.localFocalPoint, viewport)
         : null;
-    final mode = _modeFor(details.pointerCount, canvasPoint, cropHandle);
+    final textBoxHandle =
+        widget.session.tool == EditorTool.text && details.pointerCount == 1
+        ? (_pointerDownTextBoxHandle ??
+              _textBoxHandleAt(details.localFocalPoint, viewport))
+        : null;
+    final mode = _modeFor(
+      details.pointerCount,
+      canvasPoint,
+      cropHandle,
+      textBoxHandle,
+    );
     setState(() {
       _pan = _clampedPan();
       _startZoom = _zoom;
@@ -558,6 +677,29 @@ class _EditorCanvasSurfaceState extends State<_EditorCanvasSurface> {
             canvasPoint.dy,
           ], widget.session.brushMode);
           _brushCursor = canvasPoint;
+        case _GestureMode.draw:
+          _liveDrawStroke = DrawStroke(
+            id: const Uuid().v4(),
+            kind: widget.session.drawBrushKind,
+            colorArgb: widget.session.drawColorArgb,
+            width: widget.session.drawBrushWidth,
+            points: [canvasPoint.dx, canvasPoint.dy],
+          );
+        case _GestureMode.textBoxHandle:
+          final layer = _selectedTextLayer()!;
+          final size = textLayerBoxSize(layer);
+          _textBoxHandle = textBoxHandle ?? _textBoxHandle;
+          // Measure from finger-down, not from the delayed scale-start
+          // (the tap recogniser eats the first ~slop of the drag).
+          final down = _pointerDownLocal;
+          if (down != null) {
+            _startFocal = down;
+            _startFocalCanvas = _toCanvas(down, viewport);
+          }
+          _startBoxWidth = _pendingBoxWidth ?? size.width;
+          _startBoxHeight = _pendingBoxHeight ?? size.height;
+          _gestureOriginBoxWidth ??= size.width;
+          _gestureOriginBoxHeight ??= size.height;
         case _GestureMode.subject:
           // Carry on from the live preview when the recogniser restarted
           // mid-gesture (a finger came or went), so nothing jumps.
@@ -597,6 +739,7 @@ class _EditorCanvasSurfaceState extends State<_EditorCanvasSurface> {
     int pointerCount,
     Offset canvasPoint,
     _CropHandle? cropHandle,
+    _TextBoxHandle? textBoxHandle,
   ) {
     switch (widget.session.tool) {
       case EditorTool.cutout:
@@ -612,6 +755,14 @@ class _EditorCanvasSurfaceState extends State<_EditorCanvasSurface> {
       case EditorTool.outline:
         return _GestureMode.viewport;
       case EditorTool.text:
+        // A handle grab is never a layer drag. Two fingers abandon the
+        // stretch and pinch the layer (scale, not fontSize / box).
+        if (pointerCount == 1 &&
+            (textBoxHandle != null ||
+                _textBoxHandle != null ||
+                _pointerDownTextBoxHandle != null)) {
+          return _GestureMode.textBoxHandle;
+        }
         // A drag already under way keeps the layer it grabbed, even once the
         // focal point has left that layer's box.
         if (_pendingTextTransform != null &&
@@ -620,7 +771,10 @@ class _EditorCanvasSurfaceState extends State<_EditorCanvasSurface> {
         }
         final layer = _selectedTextLayer();
         if (layer != null &&
-            _textLayerBox(layer, layer.transform).contains(canvasPoint)) {
+            _workingTextLayerBox(
+              layer,
+              layer.transform,
+            ).contains(canvasPoint)) {
           return _GestureMode.textLayer;
         }
         return _GestureMode.viewport;
@@ -634,6 +788,8 @@ class _EditorCanvasSurfaceState extends State<_EditorCanvasSurface> {
           return _GestureMode.imageSubject;
         }
         return _GestureMode.viewport;
+      case EditorTool.draw:
+        return pointerCount > 1 ? _GestureMode.viewport : _GestureMode.draw;
     }
   }
 
@@ -647,6 +803,10 @@ class _EditorCanvasSurfaceState extends State<_EditorCanvasSurface> {
         _updateViewport(details, viewport);
       case _GestureMode.brush:
         _extendStroke(details.localFocalPoint, viewport);
+      case _GestureMode.draw:
+        _extendDrawStroke(details.localFocalPoint, viewport);
+      case _GestureMode.textBoxHandle:
+        _updateTextBoxStretch(details.localFocalPoint, viewport);
       case _GestureMode.subject:
         setState(() {
           _pendingSubjectTransform = _draggedTransform(details, viewport);
@@ -691,6 +851,22 @@ class _EditorCanvasSurfaceState extends State<_EditorCanvasSurface> {
     setState(() {
       _liveStroke = stroke.extendedTo(point);
       _brushCursor = point;
+    });
+  }
+
+  void _extendDrawStroke(Offset localPoint, Size viewport) {
+    final stroke = _liveDrawStroke;
+    if (stroke == null) return;
+    final point = _toCanvas(localPoint, viewport);
+    final last = Offset(
+      stroke.points[stroke.points.length - 2],
+      stroke.points.last,
+    );
+    if ((point - last).distance < _minStrokeSampleDistance) return;
+    setState(() {
+      _liveDrawStroke = stroke.copyWith(
+        points: [...stroke.points, point.dx, point.dy],
+      );
     });
   }
 
@@ -808,9 +984,61 @@ class _EditorCanvasSurfaceState extends State<_EditorCanvasSurface> {
   /// which is what keeps undo at one entry per gesture.
   void _finishGesture() {
     _mode = _GestureMode.none;
+    _commitLiveDrawStroke();
     _bakeLiveStroke();
     _commitDraggedTransform();
     _commitCropRect();
+    _commitTextBoxStretch();
+  }
+
+  void _commitLiveDrawStroke() {
+    final stroke = _liveDrawStroke;
+    if (stroke == null) return;
+    setState(() => _liveDrawStroke = null);
+    if (stroke.points.isEmpty || stroke.points.length.isOdd) return;
+    widget.controller.addDrawStroke(stroke);
+  }
+
+  void _commitTextBoxStretch() {
+    final handle = _textBoxHandle;
+    final layer = _selectedTextLayer();
+    final pendingWidth = _pendingBoxWidth;
+    final pendingHeight = _pendingBoxHeight;
+    final originWidth = _gestureOriginBoxWidth;
+    final originHeight = _gestureOriginBoxHeight;
+    setState(() {
+      _textBoxHandle = null;
+      _pointerDownTextBoxHandle = null;
+      _pointerDownLocal = null;
+      _overlayHandleDelta = Offset.zero;
+      _pendingBoxWidth = null;
+      _pendingBoxHeight = null;
+      _startBoxWidth = null;
+      _startBoxHeight = null;
+      _gestureOriginBoxWidth = null;
+      _gestureOriginBoxHeight = null;
+    });
+    if (handle == null || layer == null) return;
+    switch (handle) {
+      case _TextBoxHandle.left:
+      case _TextBoxHandle.right:
+        if (pendingWidth != null &&
+            originWidth != null &&
+            pendingWidth != originWidth) {
+          widget.controller.updateTextLayer(
+            layer.copyWith(boxWidth: () => pendingWidth),
+          );
+        }
+      case _TextBoxHandle.top:
+      case _TextBoxHandle.bottom:
+        if (pendingHeight != null &&
+            originHeight != null &&
+            pendingHeight != originHeight) {
+          widget.controller.updateTextLayer(
+            layer.copyWith(boxHeight: () => pendingHeight),
+          );
+        }
+    }
   }
 
   void _bakeLiveStroke() {
@@ -891,11 +1119,13 @@ class _EditorCanvasSurfaceState extends State<_EditorCanvasSurface> {
     final layers = widget.session.project.textLayers;
     for (var index = layers.length - 1; index >= 0; index--) {
       final layer = layers[index];
-      if (_textLayerBox(layer, layer.transform).contains(point)) {
-        widget.controller.selectTextLayer(layer.id);
+      if (_workingTextLayerBox(layer, layer.transform).contains(point)) {
+        _commitEditingText();
+        widget.controller.beginEditingTextLayer(layer.id);
         return;
       }
     }
+    _commitEditingText();
     widget.controller.selectTextLayer(null);
   }
 
@@ -953,6 +1183,335 @@ class _EditorCanvasSurfaceState extends State<_EditorCanvasSurface> {
       if (layer.id == id) return layer;
     }
     return null;
+  }
+
+  Size _workingBoxSize(TextLayer layer) {
+    final natural = textLayerBoxSize(layer);
+    if (layer.id != widget.session.selectedTextLayerId) return natural;
+    return Size(
+      _pendingBoxWidth ?? natural.width,
+      _pendingBoxHeight ?? natural.height,
+    );
+  }
+
+  _TextLayerBox _workingTextLayerBox(
+    TextLayer layer,
+    LayerTransform transform,
+  ) => _TextLayerBox(_workingBoxSize(layer), transform);
+
+  void _updateTextBoxStretch(Offset localFocalPoint, Size viewport) {
+    final handle = _textBoxHandle;
+    final layer = _selectedTextLayer();
+    final startWidth = _startBoxWidth;
+    final startHeight = _startBoxHeight;
+    if (handle == null ||
+        layer == null ||
+        startWidth == null ||
+        startHeight == null) {
+      return;
+    }
+    final box = _workingTextLayerBox(layer, layer.transform);
+    final startLocal = box.toLocal(_startFocalCanvas);
+    final currentLocal = box.toLocal(_toCanvas(localFocalPoint, viewport));
+    final delta = currentLocal - startLocal;
+    switch (handle) {
+      case _TextBoxHandle.right:
+        final width = (startWidth + 2 * delta.dx).clamp(
+          minTextBoxSide,
+          double.infinity,
+        );
+        if (width != _pendingBoxWidth) {
+          setState(() => _pendingBoxWidth = width);
+        }
+      case _TextBoxHandle.left:
+        final width = (startWidth - 2 * delta.dx).clamp(
+          minTextBoxSide,
+          double.infinity,
+        );
+        if (width != _pendingBoxWidth) {
+          setState(() => _pendingBoxWidth = width);
+        }
+      case _TextBoxHandle.bottom:
+        final height = (startHeight + 2 * delta.dy).clamp(
+          minTextBoxSide,
+          double.infinity,
+        );
+        if (height != _pendingBoxHeight) {
+          setState(() => _pendingBoxHeight = height);
+        }
+      case _TextBoxHandle.top:
+        final height = (startHeight - 2 * delta.dy).clamp(
+          minTextBoxSide,
+          double.infinity,
+        );
+        if (height != _pendingBoxHeight) {
+          setState(() => _pendingBoxHeight = height);
+        }
+    }
+  }
+
+  _TextBoxHandle? _textBoxHandleAt(Offset localPoint, Size viewport) {
+    final layer = _selectedTextLayer();
+    if (layer == null) return null;
+    final transform = _pendingTextTransform ?? layer.transform;
+    final midpoints = _workingTextLayerBox(layer, transform).edgeMidpoints;
+    _TextBoxHandle? nearest;
+    var shortest = _textBoxHandleTouchSlop;
+    for (final handle in _TextBoxHandle.values) {
+      final screen = _toScreen(midpoints[handle.index], viewport);
+      final distance = (localPoint - screen).distance;
+      if (distance <= shortest) {
+        nearest = handle;
+        shortest = distance;
+      }
+    }
+    return nearest;
+  }
+
+  List<Widget> _textBoxHandleOverlays(Size viewport) {
+    if (widget.session.tool != EditorTool.text) return const [];
+    final layer = _selectedTextLayer();
+    if (layer == null) return const [];
+    final transform = layer.id == _draggedTextLayerId
+        ? (_pendingTextTransform ?? layer.transform)
+        : layer.transform;
+    final midpoints = _workingTextLayerBox(layer, transform).edgeMidpoints;
+    return [
+      for (final handle in _TextBoxHandle.values)
+        _textBoxHandleOverlay(
+          handle,
+          _toScreen(midpoints[handle.index], viewport),
+          viewport,
+        ),
+    ];
+  }
+
+  Widget _textBoxHandleOverlay(
+    _TextBoxHandle handle,
+    Offset screen,
+    Size viewport,
+  ) {
+    const size = _textBoxHandleHitSize;
+    return Positioned(
+      left: screen.dx - size / 2,
+      top: screen.dy - size / 2,
+      width: size,
+      height: size,
+      child: GestureDetector(
+        key: _textBoxHandleKey(handle),
+        behavior: HitTestBehavior.opaque,
+        onPanStart: (_) => _beginOverlayHandleDrag(handle),
+        onPanUpdate: (details) =>
+            _updateOverlayHandleDrag(handle, details, viewport),
+        onPanEnd: (_) => _commitTextBoxStretch(),
+        onPanCancel: _discardHandleStretch,
+      ),
+    );
+  }
+
+  void _beginOverlayHandleDrag(_TextBoxHandle handle) {
+    final layer = _selectedTextLayer();
+    if (layer == null) return;
+    final size = textLayerBoxSize(layer);
+    setState(() {
+      _mode = _GestureMode.textBoxHandle;
+      _textBoxHandle = handle;
+      _overlayHandleDelta = Offset.zero;
+      _startBoxWidth = size.width;
+      _startBoxHeight = size.height;
+      _gestureOriginBoxWidth = size.width;
+      _gestureOriginBoxHeight = size.height;
+    });
+  }
+
+  void _updateOverlayHandleDrag(
+    _TextBoxHandle handle,
+    DragUpdateDetails details,
+    Size viewport,
+  ) {
+    if (_textBoxHandle != handle) return;
+    _overlayHandleDelta += details.delta;
+    _applyHandleScreenDelta(handle, _overlayHandleDelta, viewport);
+  }
+
+  void _applyHandleScreenDelta(
+    _TextBoxHandle handle,
+    Offset screenDelta,
+    Size viewport,
+  ) {
+    final layer = _selectedTextLayer();
+    final startWidth = _startBoxWidth;
+    final startHeight = _startBoxHeight;
+    if (layer == null || startWidth == null || startHeight == null) return;
+    final canvasDelta = screenDelta / _viewScale(viewport, _zoom);
+    final transform = layer.transform;
+    final scale = transform.scale.abs() < 1e-9 ? 1.0 : transform.scale;
+    final cosine = math.cos(-transform.rotationRad);
+    final sine = math.sin(-transform.rotationRad);
+    final local = Offset(
+      (canvasDelta.dx * cosine - canvasDelta.dy * sine) / scale,
+      (canvasDelta.dx * sine + canvasDelta.dy * cosine) / scale,
+    );
+    switch (handle) {
+      case _TextBoxHandle.right:
+        final width = (startWidth + 2 * local.dx).clamp(
+          minTextBoxSide,
+          double.infinity,
+        );
+        if (width != _pendingBoxWidth) {
+          setState(() => _pendingBoxWidth = width);
+        }
+      case _TextBoxHandle.left:
+        final width = (startWidth - 2 * local.dx).clamp(
+          minTextBoxSide,
+          double.infinity,
+        );
+        if (width != _pendingBoxWidth) {
+          setState(() => _pendingBoxWidth = width);
+        }
+      case _TextBoxHandle.bottom:
+        final height = (startHeight + 2 * local.dy).clamp(
+          minTextBoxSide,
+          double.infinity,
+        );
+        if (height != _pendingBoxHeight) {
+          setState(() => _pendingBoxHeight = height);
+        }
+      case _TextBoxHandle.top:
+        final height = (startHeight - 2 * local.dy).clamp(
+          minTextBoxSide,
+          double.infinity,
+        );
+        if (height != _pendingBoxHeight) {
+          setState(() => _pendingBoxHeight = height);
+        }
+    }
+  }
+
+  void _discardHandleStretch() {
+    setState(() {
+      _mode = _GestureMode.none;
+      _textBoxHandle = null;
+      _pointerDownTextBoxHandle = null;
+      _pointerDownLocal = null;
+      _pendingBoxWidth = null;
+      _pendingBoxHeight = null;
+      _startBoxWidth = null;
+      _startBoxHeight = null;
+      _gestureOriginBoxWidth = null;
+      _gestureOriginBoxHeight = null;
+      _overlayHandleDelta = Offset.zero;
+    });
+  }
+
+  Key _textBoxHandleKey(_TextBoxHandle handle) {
+    switch (handle) {
+      case _TextBoxHandle.left:
+        return const Key('editorTextBoxHandleLeft');
+      case _TextBoxHandle.top:
+        return const Key('editorTextBoxHandleTop');
+      case _TextBoxHandle.right:
+        return const Key('editorTextBoxHandleRight');
+      case _TextBoxHandle.bottom:
+        return const Key('editorTextBoxHandleBottom');
+    }
+  }
+
+  Widget? _editingTextFieldOverlay(Size viewport) {
+    if (widget.session.tool != EditorTool.text) return null;
+    final controller = _textController;
+    final focusNode = _textFocusNode;
+    final id = widget.session.editingTextLayerId;
+    if (controller == null || focusNode == null || id == null) return null;
+    final layer = _textLayerById(id);
+    if (layer == null) return null;
+    final transform = layer.id == _draggedTextLayerId
+        ? (_pendingTextTransform ?? layer.transform)
+        : layer.transform;
+    final boxSize = _workingBoxSize(layer);
+    final viewScale = _viewScale(viewport, _zoom);
+    final screenCenter = _toScreen(transform.offset, viewport);
+    final screenW = math.max(
+      boxSize.width * transform.scale.abs() * viewScale,
+      minTextBoxSide,
+    );
+    final screenH = math.max(
+      boxSize.height * transform.scale.abs() * viewScale,
+      minTextBoxSide,
+    );
+    return Positioned(
+      left: screenCenter.dx - screenW / 2,
+      top: screenCenter.dy - screenH / 2,
+      width: screenW,
+      height: screenH,
+      child: Transform.rotate(
+        angle: transform.rotationRad,
+        child: Material(
+          type: MaterialType.transparency,
+          child: TextField(
+            key: const Key('editorCanvasTextField'),
+            controller: controller,
+            focusNode: focusNode,
+            autofocus: true,
+            textAlign: TextAlign.center,
+            cursorColor: Color(layer.colorArgb),
+            style: TextStyle(
+              fontFamily: resolveTextLayerFontFamily(layer.fontFamily),
+              fontSize: layer.fontSize * transform.scale.abs() * viewScale,
+              color: Color(layer.colorArgb),
+              height: 1.0,
+            ),
+            decoration: const InputDecoration(
+              border: InputBorder.none,
+              isDense: true,
+              contentPadding: EdgeInsets.zero,
+            ),
+            onSubmitted: (_) {
+              _commitEditingText();
+              widget.controller.endEditingTextLayer();
+            },
+          ),
+        ),
+      ),
+    );
+  }
+
+  void _syncTextEditing() {
+    final id = widget.session.editingTextLayerId;
+    if (id == _boundEditingLayerId) return;
+    _disposeTextEditing();
+    if (id == null) return;
+    final layer = _textLayerById(id);
+    if (layer == null) return;
+    _boundEditingLayerId = id;
+    _textController = TextEditingController(text: layer.text);
+    _textFocusNode = FocusNode()..addListener(_handleTextFocusChange);
+  }
+
+  void _handleTextFocusChange() {
+    if (_textFocusNode == null || _textFocusNode!.hasFocus) return;
+    _commitEditingText();
+    if (widget.session.editingTextLayerId != null) {
+      widget.controller.endEditingTextLayer();
+    }
+  }
+
+  void _commitEditingText() {
+    final controller = _textController;
+    final id = _boundEditingLayerId;
+    if (controller == null || id == null) return;
+    final layer = _textLayerById(id);
+    if (layer == null || controller.text == layer.text) return;
+    widget.controller.updateTextLayer(layer.copyWith(text: controller.text));
+  }
+
+  void _disposeTextEditing() {
+    _textFocusNode?.removeListener(_handleTextFocusChange);
+    _textFocusNode?.dispose();
+    _textFocusNode = null;
+    _textController?.dispose();
+    _textController = null;
+    _boundEditingLayerId = null;
   }
 
   // --- Outline silhouette cache ------------------------------------------
@@ -1120,42 +1679,6 @@ bool _sameTransform(LayerTransform a, LayerTransform b) =>
 
 // --- Text layers ---------------------------------------------------------
 
-/// Builds the layer's [TextPainter] the way the export renderer does
-/// (editor_export_service.dart `_drawTextLayer`), so the canvas and the
-/// exported sticker lay text out identically. Callers dispose it.
-TextPainter _buildTextLayerPainter(
-  TextLayer layer, {
-  Paint? foreground,
-  Color? color,
-}) {
-  final painter = TextPainter(
-    text: TextSpan(
-      text: layer.text,
-      style: TextStyle(
-        fontFamily: _resolveFontFamily(layer.fontFamily),
-        fontSize: layer.fontSize,
-        color: color,
-        foreground: foreground,
-      ),
-    ),
-    textDirection: TextDirection.ltr,
-  );
-  painter.layout();
-  return painter;
-}
-
-/// Resolves [fontFamily] (one of [EditorFonts.families]) to the loaded
-/// google_fonts family, falling back to the platform default when it cannot
-/// be resolved — offline test hosts in particular. Same fallback as the
-/// export renderer, so a preview never uses a face the export would not.
-String? _resolveFontFamily(String fontFamily) {
-  try {
-    return GoogleFonts.getFont(fontFamily).fontFamily;
-  } catch (_) {
-    return null;
-  }
-}
-
 /// A text layer's on-canvas box: the glyph bounds plus [_selectionPadding],
 /// placed by [transform]. Both the selection rectangle and tap hit-testing
 /// come from here, so they agree by construction.
@@ -1175,6 +1698,30 @@ class _TextLayerBox {
     _place(halfWidth, halfHeight),
     _place(-halfWidth, halfHeight),
   ];
+
+  /// Midpoints of the left, top, right, bottom edges — matches
+  /// [_TextBoxHandle] declaration order.
+  List<Offset> get edgeMidpoints {
+    final boxCorners = corners;
+    return [
+      Offset.lerp(boxCorners[3], boxCorners[0], 0.5)!,
+      Offset.lerp(boxCorners[0], boxCorners[1], 0.5)!,
+      Offset.lerp(boxCorners[1], boxCorners[2], 0.5)!,
+      Offset.lerp(boxCorners[2], boxCorners[3], 0.5)!,
+    ];
+  }
+
+  /// Inverse of [_place] without the flip (flips do not change containment).
+  Offset toLocal(Offset canvasPoint) {
+    if (transform.scale.abs() < 1e-9) return Offset.zero;
+    final relative = canvasPoint - transform.offset;
+    final cosine = math.cos(-transform.rotationRad);
+    final sine = math.sin(-transform.rotationRad);
+    return Offset(
+      (relative.dx * cosine - relative.dy * sine) / transform.scale,
+      (relative.dx * sine + relative.dy * cosine) / transform.scale,
+    );
+  }
 
   /// Forward chain, matching the painter: scale (flips as negative axis
   /// scale) -> rotate -> translate by the layer's offset.
@@ -1202,10 +1749,7 @@ class _TextLayerBox {
 }
 
 _TextLayerBox _textLayerBox(TextLayer layer, LayerTransform transform) {
-  final painter = _buildTextLayerPainter(layer, color: Color(layer.colorArgb));
-  final box = _TextLayerBox(painter.size, transform);
-  painter.dispose();
-  return box;
+  return _TextLayerBox(textLayerBoxSize(layer), transform);
 }
 
 // --- Crop overlay --------------------------------------------------------
@@ -1417,6 +1961,9 @@ class _EditorCanvasPainter extends CustomPainter {
     required this.textOverrideId,
     required this.textOverrideTransform,
     required this.selectedTextLayerId,
+    required this.editingTextLayerId,
+    required this.pendingTextBoxWidth,
+    required this.pendingTextBoxHeight,
     required this.extraSubjects,
     required this.extraOverrideId,
     required this.extraOverrideTransform,
@@ -1424,6 +1971,7 @@ class _EditorCanvasPainter extends CustomPainter {
     required this.tool,
     required this.brushRadius,
     required this.stroke,
+    required this.liveDrawStroke,
     required this.brushCursor,
     required this.pendingCropRect,
     required this.cropViewRect,
@@ -1445,6 +1993,9 @@ class _EditorCanvasPainter extends CustomPainter {
   final String? textOverrideId;
   final LayerTransform? textOverrideTransform;
   final String? selectedTextLayerId;
+  final String? editingTextLayerId;
+  final double? pendingTextBoxWidth;
+  final double? pendingTextBoxHeight;
   final List<ImageSubjectView> extraSubjects;
   final String? extraOverrideId;
   final LayerTransform? extraOverrideTransform;
@@ -1452,6 +2003,7 @@ class _EditorCanvasPainter extends CustomPainter {
   final EditorTool tool;
   final double brushRadius;
   final _StrokePreview? stroke;
+  final DrawStroke? liveDrawStroke;
   final Offset? brushCursor;
 
   /// The in-gesture crop rect in SOURCE pixels; null when no crop drag is
@@ -1501,6 +2053,7 @@ class _EditorCanvasPainter extends CustomPainter {
     if (tool != EditorTool.crop) {
       _paintArtwork(canvas);
       _paintExtraSubjects(canvas, viewScale);
+      paintDrawStrokes(canvas, project.drawStrokes, live: liveDrawStroke);
       _paintTextLayers(canvas, viewScale);
       _paintBrushCursor(canvas, viewScale);
     }
@@ -1746,8 +2299,30 @@ class _EditorCanvasPainter extends CustomPainter {
       final transform = layer.id == textOverrideId
           ? (textOverrideTransform ?? layer.transform)
           : layer.transform;
-      _paintTextLayer(canvas, layer, transform, viewScale);
+      final painted = _layerWithPendingBox(layer);
+      // Skip glyphs while the on-canvas field is up (text tool only), so
+      // they do not double.
+      if (layer.id != editingTextLayerId || tool != EditorTool.text) {
+        paintTextLayer(canvas, painted, transform: transform);
+      }
+      if (layer.id == selectedTextLayerId) {
+        final box = _textLayerBox(painted, transform);
+        _paintSelectionBox(canvas, box, viewScale);
+        if (tool == EditorTool.text) {
+          _paintTextBoxHandles(canvas, box, viewScale);
+        }
+      }
     }
+  }
+
+  TextLayer _layerWithPendingBox(TextLayer layer) {
+    if (layer.id != selectedTextLayerId) return layer;
+    return layer.copyWith(
+      boxWidth: pendingTextBoxWidth != null ? () => pendingTextBoxWidth : null,
+      boxHeight: pendingTextBoxHeight != null
+          ? () => pendingTextBoxHeight
+          : null,
+    );
   }
 
   void _paintExtraSubjects(Canvas canvas, double viewScale) {
@@ -1815,55 +2390,6 @@ class _EditorCanvasPainter extends CustomPainter {
     canvas.restore();
   }
 
-  /// Mirrors editor_export_service.dart's `_drawTextLayer`: the offset IS the
-  /// centre, rotate then scale about it, stroke pass under the fill pass.
-  void _paintTextLayer(
-    Canvas canvas,
-    TextLayer layer,
-    LayerTransform transform,
-    double viewScale,
-  ) {
-    canvas.save();
-    canvas.translate(transform.offset.dx, transform.offset.dy);
-    canvas.rotate(transform.rotationRad);
-    canvas.scale(
-      transform.scale * (transform.flipH ? -1.0 : 1.0),
-      transform.scale * (transform.flipV ? -1.0 : 1.0),
-    );
-
-    final strokeColor = layer.strokeColorArgb;
-    if (strokeColor != null && layer.strokeWidth > 0) {
-      final strokePainter = _buildTextLayerPainter(
-        layer,
-        foreground: Paint()
-          ..style = PaintingStyle.stroke
-          ..strokeWidth = layer.strokeWidth
-          ..color = Color(strokeColor),
-      );
-      strokePainter.paint(
-        canvas,
-        Offset(-strokePainter.width / 2, -strokePainter.height / 2),
-      );
-      strokePainter.dispose();
-    }
-
-    final fillPainter = _buildTextLayerPainter(
-      layer,
-      color: Color(layer.colorArgb),
-    );
-    fillPainter.paint(
-      canvas,
-      Offset(-fillPainter.width / 2, -fillPainter.height / 2),
-    );
-    final textSize = fillPainter.size;
-    fillPainter.dispose();
-    canvas.restore();
-
-    if (layer.id == selectedTextLayerId) {
-      _paintSelectionBox(canvas, _TextLayerBox(textSize, transform), viewScale);
-    }
-  }
-
   void _paintSelectionBox(Canvas canvas, _TextLayerBox box, double viewScale) {
     final paint = Paint()
       ..style = PaintingStyle.stroke
@@ -1881,6 +2407,18 @@ class _EditorCanvasPainter extends CustomPainter {
         gap,
         paint,
       );
+    }
+  }
+
+  void _paintTextBoxHandles(
+    Canvas canvas,
+    _TextLayerBox box,
+    double viewScale,
+  ) {
+    final paint = Paint()..color = _canvasColors.accent;
+    final radius = _textBoxHandleRadius / viewScale;
+    for (final midpoint in box.edgeMidpoints) {
+      canvas.drawCircle(midpoint, radius, paint);
     }
   }
 
@@ -1926,10 +2464,14 @@ class _EditorCanvasPainter extends CustomPainter {
         !identical(maskImage, oldDelegate.maskImage) ||
         !identical(outlineImage, oldDelegate.outlineImage) ||
         !identical(stroke, oldDelegate.stroke) ||
+        !identical(liveDrawStroke, oldDelegate.liveDrawStroke) ||
         !_sameTransform(subjectTransform, oldDelegate.subjectTransform) ||
         textOverrideId != oldDelegate.textOverrideId ||
         _textOverrideChanged(oldDelegate) ||
         selectedTextLayerId != oldDelegate.selectedTextLayerId ||
+        editingTextLayerId != oldDelegate.editingTextLayerId ||
+        pendingTextBoxWidth != oldDelegate.pendingTextBoxWidth ||
+        pendingTextBoxHeight != oldDelegate.pendingTextBoxHeight ||
         !identical(extraSubjects, oldDelegate.extraSubjects) ||
         extraOverrideId != oldDelegate.extraOverrideId ||
         _extraOverrideChanged(oldDelegate) ||

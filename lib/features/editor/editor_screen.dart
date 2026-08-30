@@ -27,6 +27,7 @@ import 'editor_project.dart';
 import 'editor_state.dart';
 import 'mask_ops.dart' show BrushMode;
 import 'widgets/editor_canvas.dart';
+import 'widgets/editor_color_picker.dart';
 
 /// Tool panel height as a fraction of the body's available height, clamped
 /// between [_minToolPanelHeight] and [_maxToolPanelHeight]. Tall viewports
@@ -306,6 +307,11 @@ class _ToolRail extends StatelessWidget {
               label: Text('Text'),
               icon: Icon(Icons.text_fields),
             ),
+            ButtonSegment(
+              value: EditorTool.draw,
+              label: Text('Draw'),
+              icon: Icon(Icons.brush),
+            ),
           ],
           selected: {tool},
           onSelectionChanged: (selection) => onSelect(selection.first),
@@ -337,6 +343,8 @@ class _ToolPanel extends StatelessWidget {
         return _OutlinePanel(args: args, session: session);
       case EditorTool.text:
         return _TextPanel(args: args, session: session);
+      case EditorTool.draw:
+        return _DrawPanel(args: args, session: session);
       case EditorTool.image:
         return const SizedBox.shrink();
     }
@@ -675,11 +683,13 @@ class _ColorSwatchRow extends StatelessWidget {
     required this.colorsArgb,
     required this.selected,
     required this.onSelected,
+    this.trailing,
   });
 
   final List<int> colorsArgb;
   final int selected;
   final ValueChanged<int>? onSelected;
+  final Widget? trailing;
 
   @override
   Widget build(BuildContext context) {
@@ -716,6 +726,7 @@ class _ColorSwatchRow extends StatelessWidget {
               ),
             ),
           ),
+        ?trailing,
       ],
     );
   }
@@ -770,6 +781,35 @@ class _ImageChrome extends ConsumerWidget {
     await controller.addImageSubject(bytes);
   }
 }
+
+const List<({TextBackgroundKind kind, String key, String label})>
+_textBackgroundOptions = [
+  (
+    kind: TextBackgroundKind.none,
+    key: 'editorTextBackgroundNone',
+    label: 'None',
+  ),
+  (
+    kind: TextBackgroundKind.white,
+    key: 'editorTextBackgroundWhite',
+    label: 'White',
+  ),
+  (
+    kind: TextBackgroundKind.dark,
+    key: 'editorTextBackgroundDark',
+    label: 'Dark',
+  ),
+  (
+    kind: TextBackgroundKind.textColor,
+    key: 'editorTextBackgroundTextColor',
+    label: 'Text color',
+  ),
+  (
+    kind: TextBackgroundKind.custom,
+    key: 'editorTextBackgroundCustom',
+    label: 'Custom',
+  ),
+];
 
 // --- Text panel ---------------------------------------------------------------
 
@@ -872,6 +912,12 @@ class _TextLayerEditor extends ConsumerWidget {
           selected: layer.colorArgb,
           onSelected: (argb) =>
               controller.updateTextLayer(layer.copyWith(colorArgb: argb)),
+          trailing: EditorColorPickerButton(
+            key: const Key('editorTextFillColorPicker'),
+            colorArgb: layer.colorArgb,
+            onPicked: (argb) =>
+                controller.updateTextLayer(layer.copyWith(colorArgb: argb)),
+          ),
         ),
         Row(
           children: [
@@ -900,7 +946,39 @@ class _TextLayerEditor extends ConsumerWidget {
             onSelected: (argb) => controller.updateTextLayer(
               layer.copyWith(strokeColorArgb: () => argb),
             ),
+            trailing: EditorColorPickerButton(
+              colorArgb: layer.strokeColorArgb!,
+              onPicked: (argb) => controller.updateTextLayer(
+                layer.copyWith(strokeColorArgb: () => argb),
+              ),
+            ),
           ),
+        const SizedBox(height: AppSpacing.x2),
+        Text('Background', style: Theme.of(context).textTheme.labelMedium),
+        Wrap(
+          spacing: AppSpacing.x2,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            for (final option in _textBackgroundOptions)
+              ChoiceChip(
+                key: Key(option.key),
+                label: Text(option.label),
+                selected: layer.backgroundKind == option.kind,
+                onSelected: (_) => controller.updateTextLayer(
+                  layer.copyWith(backgroundKind: option.kind),
+                ),
+              ),
+            EditorColorPickerButton(
+              colorArgb: layer.backgroundArgb,
+              onPicked: (argb) => controller.updateTextLayer(
+                layer.copyWith(
+                  backgroundKind: TextBackgroundKind.custom,
+                  backgroundArgb: argb,
+                ),
+              ),
+            ),
+          ],
+        ),
       ],
     );
   }
@@ -965,6 +1043,88 @@ class _TextEditDialogState extends State<_TextEditDialog> {
           child: const Text('Save'),
         ),
       ],
+    );
+  }
+}
+
+// --- Draw panel ---------------------------------------------------------------
+
+class _DrawPanel extends ConsumerWidget {
+  const _DrawPanel({required this.args, required this.session});
+
+  final EditorArgs args;
+  final EditorSession session;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final controller = ref.read(editorControllerProvider(args).notifier);
+    final isEraser = session.drawBrushKind == DrawBrushKind.eraser;
+    final hasStrokes = session.project.drawStrokes.isNotEmpty;
+
+    return SingleChildScrollView(
+      padding: const EdgeInsets.all(AppSpacing.x4),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text('Brush', style: Theme.of(context).textTheme.labelMedium),
+          Wrap(
+            spacing: AppSpacing.x2,
+            children: [
+              ChoiceChip(
+                key: const Key('editorDrawBrushPen'),
+                label: const Text('Pen'),
+                selected: session.drawBrushKind == DrawBrushKind.pen,
+                onSelected: (_) =>
+                    controller.setDrawBrushKind(DrawBrushKind.pen),
+              ),
+              ChoiceChip(
+                key: const Key('editorDrawBrushMarker'),
+                label: const Text('Marker'),
+                selected: session.drawBrushKind == DrawBrushKind.marker,
+                onSelected: (_) =>
+                    controller.setDrawBrushKind(DrawBrushKind.marker),
+              ),
+              ChoiceChip(
+                key: const Key('editorDrawBrushEraser'),
+                label: const Text('Eraser'),
+                selected: isEraser,
+                onSelected: (_) =>
+                    controller.setDrawBrushKind(DrawBrushKind.eraser),
+              ),
+            ],
+          ),
+          const SizedBox(height: AppSpacing.x2),
+          Text('Width', style: Theme.of(context).textTheme.labelMedium),
+          Slider(
+            key: const Key('editorDrawWidthSlider'),
+            min: 2,
+            max: 40,
+            value: session.drawBrushWidth.clamp(2, 40),
+            onChanged: controller.setDrawBrushWidth,
+          ),
+          if (!isEraser) ...[
+            const SizedBox(height: AppSpacing.x2),
+            Text('Color', style: Theme.of(context).textTheme.labelMedium),
+            const SizedBox(height: AppSpacing.x2),
+            _ColorSwatchRow(
+              colorsArgb: _swatchPalette(context),
+              selected: session.drawColorArgb,
+              onSelected: controller.setDrawColor,
+              trailing: EditorColorPickerButton(
+                colorArgb: session.drawColorArgb,
+                onPicked: controller.setDrawColor,
+              ),
+            ),
+          ],
+          const SizedBox(height: AppSpacing.x2),
+          OutlinedButton.icon(
+            key: const Key('editorClearDrawButton'),
+            onPressed: hasStrokes ? () => controller.clearDrawStrokes() : null,
+            icon: const Icon(Icons.layers_clear),
+            label: const Text('Clear drawings'),
+          ),
+        ],
+      ),
     );
   }
 }

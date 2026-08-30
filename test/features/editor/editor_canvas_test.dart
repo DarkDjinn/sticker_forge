@@ -41,6 +41,7 @@ import 'package:sticker_forge/features/editor/editor_project.dart';
 import 'package:sticker_forge/features/editor/editor_state.dart';
 import 'package:sticker_forge/features/editor/mask_ops.dart';
 import 'package:sticker_forge/features/editor/segmentation_service.dart';
+import 'package:sticker_forge/features/editor/text_layer_paint.dart';
 import 'package:sticker_forge/features/editor/widgets/editor_canvas.dart';
 
 /// Scriptable stand-in for the real engine: the host platform is neither
@@ -1070,6 +1071,8 @@ void main() {
       await tester.pump();
 
       expect(harness.session.selectedTextLayerId, isNull);
+      expect(harness.session.editingTextLayerId, isNull);
+      expect(find.byKey(const Key('editorCanvasTextField')), findsNothing);
       expect(
         harness.session.project.textLayers.single.transform.offset,
         const Offset(256, 256),
@@ -1079,11 +1082,22 @@ void main() {
       await tester.tapAt(const Offset(256, 256));
       await tester.pump();
       expect(harness.session.selectedTextLayerId, id);
+      expect(harness.session.editingTextLayerId, id);
+      expect(find.byKey(const Key('editorCanvasTextField')), findsOneWidget);
+      expect(
+        tester
+            .widget<TextField>(find.byKey(const Key('editorCanvasTextField')))
+            .controller!
+            .text,
+        harness.session.project.textLayers.single.text,
+      );
 
       // Far below a single line of 64-unit text: a miss.
       await tester.tapAt(const Offset(256, 470));
       await tester.pump();
       expect(harness.session.selectedTextLayerId, isNull);
+      expect(harness.session.editingTextLayerId, isNull);
+      expect(find.byKey(const Key('editorCanvasTextField')), findsNothing);
 
       await _endTest(tester);
     },
@@ -1096,6 +1110,8 @@ void main() {
       final id = harness.controller.addTextLayer();
       harness.controller.selectTool(EditorTool.text);
       harness.controller.selectTextLayer(id);
+      // Selected, not editing: the on-canvas field must not steal the drag.
+      harness.controller.endEditingTextLayer();
       await tester.pump();
 
       // Text-layer drags go through the same commit path as subject drags, so
@@ -1147,6 +1163,113 @@ void main() {
       await _endTest(tester);
     },
   );
+
+  testWidgets(
+    'a selected-layer box handle stretch grows boxWidth, not fontSize, '
+    'and undoes in one step',
+    (tester) async {
+      final harness = await pumpCanvas(tester);
+      final id = harness.controller.addTextLayer();
+      harness.controller.selectTool(EditorTool.text);
+      harness.controller.endEditingTextLayer();
+      await tester.pump();
+
+      expect(harness.session.selectedTextLayerId, id);
+      expect(harness.session.editingTextLayerId, isNull);
+
+      // Default "Tap to edit" at 64px is wider than the 512 frame, so the
+      // right handle sits off-screen. Pin a box that keeps it in view.
+      harness.controller.updateTextLayer(
+        harness.session.project.textLayers.single.copyWith(boxWidth: () => 120),
+      );
+      await tester.pump();
+
+      expect(find.byKey(const Key('editorTextBoxHandleRight')), findsOneWidget);
+
+      final before = harness.session.project.textLayers.single;
+      final startWidth = textLayerBoxSize(before).width;
+      final startFontSize = before.fontSize;
+      expect(startWidth, 120);
+      expect(before.boxHeight, isNull);
+
+      await tester.drag(
+        find.byKey(const Key('editorTextBoxHandleRight')),
+        const Offset(48, 0),
+      );
+      await tester.pump();
+
+      final stretched = harness.session.project.textLayers.single;
+      expect(stretched.boxWidth, isNotNull);
+      expect(stretched.boxWidth!, greaterThan(startWidth));
+      expect(stretched.fontSize, startFontSize);
+      expect(stretched.boxHeight, isNull);
+
+      await tester.runAsync(harness.controller.undo);
+      await tester.pump();
+      final restored = harness.session.project.textLayers.single;
+      expect(restored.boxWidth, 120);
+      expect(restored.boxHeight, isNull);
+      expect(restored.fontSize, startFontSize);
+      expect(harness.session.canUndo, isTrue);
+
+      await _endTest(tester);
+    },
+  );
+
+  testWidgets('a draw-tool drag commits one stroke; two fingers abandon it', (
+    tester,
+  ) async {
+    final harness = await pumpCanvas(tester);
+    harness.controller.selectTool(EditorTool.draw);
+    await tester.pump();
+    expect(harness.session.drawBrushKind, DrawBrushKind.pen);
+    expect(harness.session.drawBrushWidth, defaultDrawBrushWidth);
+    expect(harness.session.drawColorArgb, 0xFFFFFFFF);
+    expect(harness.session.project.drawStrokes, isEmpty);
+
+    final strokeGesture = await tester.startGesture(const Offset(80, 80));
+    await tester.pump();
+    await strokeGesture.moveTo(const Offset(200, 80));
+    await tester.pump();
+    await strokeGesture.up();
+    await tester.pump();
+
+    expect(harness.session.project.drawStrokes, hasLength(1));
+    final stroke = harness.session.project.drawStrokes.single;
+    expect(stroke.kind, DrawBrushKind.pen);
+    expect(stroke.width, 12);
+    expect(stroke.colorArgb, 0xFFFFFFFF);
+    expect(stroke.points.length.isEven, isTrue);
+    expect(stroke.points.length, greaterThanOrEqualTo(2));
+    expect(stroke.points[0], closeTo(80, 1));
+    expect(stroke.points[1], closeTo(80, 1));
+    expect(stroke.points[stroke.points.length - 2], closeTo(200, 1));
+    expect(stroke.points.last, closeTo(80, 1));
+
+    await tester.runAsync(harness.controller.undo);
+    await tester.pump();
+    expect(harness.session.project.drawStrokes, isEmpty);
+
+    final first = await tester.startGesture(const Offset(80, 80), pointer: 41);
+    await tester.pump();
+    await first.moveTo(const Offset(140, 80));
+    await tester.pump();
+    final second = await tester.startGesture(
+      const Offset(200, 200),
+      pointer: 42,
+    );
+    await tester.pump();
+    await second.moveTo(const Offset(220, 220));
+    await tester.pump();
+    await first.up();
+    await second.up();
+    await tester.pump();
+
+    expect(harness.session.project.drawStrokes, isEmpty);
+    expect(harness.session.canUndo, isFalse);
+
+    await _endTest(tester);
+  });
 
   testWidgets(
     'the outline silhouette is dilated once and reused until what it is made '

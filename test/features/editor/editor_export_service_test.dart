@@ -210,6 +210,32 @@ bool _anyOpaqueInBox(
   return false;
 }
 
+bool _anyNearWhiteInBox(
+  Uint8List rgba, {
+  required int cx,
+  required int cy,
+  required int radius,
+  int minChannel = 200,
+}) {
+  for (var y = cy - radius; y <= cy + radius; y++) {
+    for (var x = cx - radius; x <= cx + radius; x++) {
+      if (x < 0 ||
+          y < 0 ||
+          x >= StickerSpecs.stickerSidePx ||
+          y >= StickerSpecs.stickerSidePx) {
+        continue;
+      }
+      if (_alphaAt(rgba, x, y) > 0 &&
+          _redAt(rgba, x, y) > minChannel &&
+          _greenAt(rgba, x, y) > minChannel &&
+          _blueAt(rgba, x, y) > minChannel) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   GoogleFonts.config.allowRuntimeFetching = false;
@@ -610,6 +636,186 @@ void main() {
         // light up pixels well outside that block.
         expect(_anyOpaqueInBox(rgba, cx: 256, cy: 256, radius: 20), isTrue);
         expect(_alphaAt(rgba, 80, 80), 0);
+      },
+    );
+
+    test('a horizontal red pen stroke paints opaque red on the stroke', () async {
+      await saveAsset(
+        'source.png',
+        await _solidPng(4, 4, color: const ui.Color(0x00000000)),
+      );
+
+      final rgba = await service.renderRgba(
+        packId,
+        stickerId,
+        const EditorProject(
+          sourceImageName: 'source.png',
+          drawStrokes: [
+            DrawStroke(
+              id: 'pen',
+              kind: DrawBrushKind.pen,
+              colorArgb: 0xFFFF0000,
+              width: 24,
+              points: [64, 256, 448, 256],
+            ),
+          ],
+        ),
+      );
+
+      expect(_alphaAt(rgba, 256, 256), 255);
+      expect(_redAt(rgba, 256, 256), greaterThan(200));
+      expect(_greenAt(rgba, 256, 256), lessThan(50));
+      expect(_blueAt(rgba, 256, 256), lessThan(50));
+      expect(_alphaAt(rgba, 256, 32), 0);
+    });
+
+    test('a white draw stroke paints above a red extra', () async {
+      await saveAsset(
+        'source.png',
+        await _solidPng(4, 4, color: const ui.Color(0x00000000)),
+      );
+      await saveAsset(
+        'subject_extra.png',
+        await _solidPng(8, 8, color: const ui.Color(0xFFFF0000)),
+      );
+
+      final rgba = await service.renderRgba(
+        packId,
+        stickerId,
+        const EditorProject(
+          sourceImageName: 'source.png',
+          imageSubjects: [
+            ImageSubject(id: 'extra', sourceImageName: 'subject_extra.png'),
+          ],
+          drawStrokes: [
+            DrawStroke(
+              id: 'pen',
+              kind: DrawBrushKind.pen,
+              colorArgb: 0xFFFFFFFF,
+              width: 24,
+              points: [64, 256, 448, 256],
+            ),
+          ],
+        ),
+      );
+
+      expect(_alphaAt(rgba, 256, 256), 255);
+      expect(_redAt(rgba, 256, 256), greaterThan(200));
+      expect(_greenAt(rgba, 256, 256), greaterThan(200));
+      expect(_blueAt(rgba, 256, 256), greaterThan(200));
+    });
+
+    test('a white text layer paints above a dark draw stroke', () async {
+      await saveAsset(
+        'source.png',
+        await _solidPng(4, 4, color: const ui.Color(0x00000000)),
+      );
+
+      final rgba = await service.renderRgba(
+        packId,
+        stickerId,
+        const EditorProject(
+          sourceImageName: 'source.png',
+          drawStrokes: [
+            DrawStroke(
+              id: 'pen',
+              kind: DrawBrushKind.pen,
+              colorArgb: 0xFF161616,
+              width: 32,
+              points: [0, 256, 511, 256],
+            ),
+          ],
+          textLayers: [
+            TextLayer(
+              id: 't1',
+              text: 'A',
+              fontFamily: 'Inter',
+              fontSize: 80,
+              colorArgb: 0xFFFFFFFF,
+              transform: LayerTransform(offset: ui.Offset(256, 256)),
+            ),
+          ],
+        ),
+      );
+
+      expect(_anyOpaqueInBox(rgba, cx: 256, cy: 256, radius: 40), isTrue);
+      expect(_anyNearWhiteInBox(rgba, cx: 256, cy: 256, radius: 40), isTrue);
+    });
+
+    test('an eraser punch clears the overlap and leaves the rest of the pen', () async {
+      await saveAsset(
+        'source.png',
+        await _solidPng(4, 4, color: const ui.Color(0x00000000)),
+      );
+
+      final rgba = await service.renderRgba(
+        packId,
+        stickerId,
+        const EditorProject(
+          sourceImageName: 'source.png',
+          drawStrokes: [
+            DrawStroke(
+              id: 'pen',
+              kind: DrawBrushKind.pen,
+              colorArgb: 0xFFFF0000,
+              width: 20,
+              points: [64, 256, 448, 256],
+            ),
+            DrawStroke(
+              id: 'eraser',
+              kind: DrawBrushKind.eraser,
+              colorArgb: 0xFFFFFFFF,
+              width: 32,
+              points: [256, 240, 256, 272],
+            ),
+          ],
+        ),
+      );
+
+      expect(_alphaAt(rgba, 256, 256), lessThan(40));
+      expect(_alphaAt(rgba, 120, 256), greaterThan(200));
+    });
+
+    test(
+      'a white text background fills a stretched box away from the natural glyph',
+      () async {
+        await saveAsset(
+          'source.png',
+          await _solidPng(4, 4, color: const ui.Color(0x00000000)),
+        );
+
+        final rgba = await service.renderRgba(
+          packId,
+          stickerId,
+          const EditorProject(
+            sourceImageName: 'source.png',
+            textLayers: [
+              TextLayer(
+                id: 't1',
+                text: 'A',
+                fontFamily: 'Inter',
+                fontSize: 80,
+                colorArgb: 0xFF000000,
+                backgroundKind: TextBackgroundKind.white,
+                boxWidth: 240,
+                boxHeight: 160,
+                transform: LayerTransform(offset: ui.Offset(256, 256)),
+              ),
+            ],
+          ),
+        );
+
+        // Stretch puts glyph ink at +90 on the midline (natural 'A' is
+        // far narrower). The white backdrop is the padded dest, sampled
+        // on the bottom edge so it is not covered by the letter.
+        expect(_alphaAt(rgba, 256 + 90, 256), 255);
+        expect(_redAt(rgba, 256 + 90, 256), lessThan(50));
+        expect(_greenAt(rgba, 256 + 90, 256), lessThan(50));
+        expect(_blueAt(rgba, 256 + 90, 256), lessThan(50));
+        expect(_alphaAt(rgba, 256, 256 + 80), 255);
+        expect(_redAt(rgba, 256, 256 + 80), greaterThan(200));
+        expect(_greenAt(rgba, 256, 256 + 80), greaterThan(200));
+        expect(_blueAt(rgba, 256, 256 + 80), greaterThan(200));
       },
     );
 

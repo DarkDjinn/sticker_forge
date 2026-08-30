@@ -507,7 +507,7 @@ void main() {
 
   group('crop tool', () {
     testWidgets(
-      'the rail offers five tools in the frozen order and selecting Crop '
+      'the rail offers six tools in the frozen order and selecting Crop '
       'shows the crop panel',
       (tester) async {
         final harness = await _pumpEditor(
@@ -526,6 +526,7 @@ void main() {
           EditorTool.transform,
           EditorTool.outline,
           EditorTool.text,
+          EditorTool.draw,
         ]);
 
         await tester.tap(find.text('Crop'));
@@ -595,6 +596,133 @@ void main() {
         await tester.pump();
 
         expect(harness.session().project.cropRect, isNull);
+
+        await _endTest(tester);
+      },
+    );
+  });
+
+  group('draw tool', () {
+    testWidgets(
+      'tapping Draw sets the tool and shows brush chips plus the width slider',
+      (tester) async {
+        final harness = await _pumpEditor(
+          tester,
+          tempDir: tempDir,
+          db: db,
+          sourcePng: sourcePng,
+        );
+
+        await tester.ensureVisible(find.text('Draw'));
+        await tester.tap(find.text('Draw'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 50));
+
+        expect(harness.session().tool, EditorTool.draw);
+        expect(find.byKey(const Key('editorDrawBrushPen')), findsOneWidget);
+        expect(find.byKey(const Key('editorDrawBrushMarker')), findsOneWidget);
+        expect(find.byKey(const Key('editorDrawBrushEraser')), findsOneWidget);
+        expect(find.byKey(const Key('editorDrawWidthSlider')), findsOneWidget);
+
+        await _endTest(tester);
+      },
+    );
+
+    testWidgets(
+      'tapping Marker sets drawBrushKind and does not create a history entry',
+      (tester) async {
+        final harness = await _pumpEditor(
+          tester,
+          tempDir: tempDir,
+          db: db,
+          sourcePng: sourcePng,
+        );
+
+        await tester.ensureVisible(find.text('Draw'));
+        await tester.tap(find.text('Draw'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 50));
+
+        expect(harness.session().canUndo, isFalse);
+        expect(harness.session().drawBrushKind, DrawBrushKind.pen);
+
+        await tester.tap(find.byKey(const Key('editorDrawBrushMarker')));
+        await tester.pump();
+
+        expect(harness.session().drawBrushKind, DrawBrushKind.marker);
+        expect(harness.session().canUndo, isFalse);
+
+        await _endTest(tester);
+      },
+    );
+  });
+
+  group('text panel', () {
+    testWidgets(
+      'a selected layer shows backgrounds, fill swatches, and a color picker',
+      (tester) async {
+        final harness = await _pumpEditor(
+          tester,
+          tempDir: tempDir,
+          db: db,
+          sourcePng: sourcePng,
+        );
+        final controller = harness.container.read(
+          editorControllerProvider(_args()).notifier,
+        );
+
+        controller.selectTool(EditorTool.text);
+        controller.addTextLayer();
+        await tester.pump();
+
+        expect(
+          find.byKey(const Key('editorTextBackgroundNone')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const Key('editorTextBackgroundWhite')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const Key('editorTextBackgroundDark')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const Key('editorTextBackgroundTextColor')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const Key('editorTextBackgroundCustom')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const Key('editorColorPickerButton')),
+          findsAtLeastNWidgets(1),
+        );
+
+        await tester.ensureVisible(
+          find.byKey(const Key('editorTextBackgroundWhite')),
+        );
+        await tester.tap(find.byKey(const Key('editorTextBackgroundWhite')));
+        await tester.pump();
+
+        expect(
+          harness.session().project.textLayers.single.backgroundKind,
+          TextBackgroundKind.white,
+        );
+
+        const blackArgb = 0xFF000000;
+        final blackSwatch = find.byKey(
+          Key('editorColorSwatch_${blackArgb.toRadixString(16)}'),
+        );
+        await tester.ensureVisible(blackSwatch);
+        await tester.tap(blackSwatch);
+        await tester.pump();
+
+        expect(
+          harness.session().project.textLayers.single.colorArgb,
+          blackArgb,
+        );
 
         await _endTest(tester);
       },
@@ -672,8 +800,10 @@ void main() {
           'Transform',
           'Outline',
           'Text',
+          'Draw',
           'Cutout',
         ]) {
+          await tester.ensureVisible(find.text(label));
           await tester.tap(find.text(label));
           await tester.pump();
           await tester.pump(const Duration(milliseconds: 50));

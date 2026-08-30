@@ -63,10 +63,13 @@ const String _noSubjectFoundMessage =
 /// [EditorController.setCropRect]. The rect lives in SOURCE pixel space
 /// (see [CropRect]), is clamped to the source bounds and to a minimum side
 /// of [minCropSourcePx].
-enum EditorTool { cutout, crop, transform, outline, text, image }
+enum EditorTool { cutout, crop, transform, outline, text, draw, image }
 
 /// Minimum crop side, in source image pixels.
 const double minCropSourcePx = 16.0;
+
+/// Default draw-tool stroke width in 512-space.
+const double defaultDrawBrushWidth = 12.0;
 
 /// Immutable snapshot the UI renders each frame.
 class EditorSession {
@@ -81,8 +84,12 @@ class EditorSession {
     required this.canRedo,
     required this.isSegmenting,
     required this.selectedTextLayerId,
+    this.editingTextLayerId,
     this.selectedImageSubjectId,
     this.extraSubjects = const [],
+    this.drawBrushKind = DrawBrushKind.pen,
+    this.drawBrushWidth = defaultDrawBrushWidth,
+    this.drawColorArgb = 0xFFFFFFFF,
     required this.isDirty,
   });
 
@@ -103,12 +110,20 @@ class EditorSession {
   final bool isSegmenting;
   final String? selectedTextLayerId;
 
+  /// Layer whose on-canvas [TextField] is focused. Not persisted.
+  final String? editingTextLayerId;
+
   /// Extra subject Cutout / Crop / Transform / Outline currently edit.
   /// Null = the primary subject (existing source/mask).
   final String? selectedImageSubjectId;
 
   /// Decoded extra subjects, same order as [EditorProject.imageSubjects].
   final List<ImageSubjectView> extraSubjects;
+
+  /// Draw-tool brush; not a history entry.
+  final DrawBrushKind drawBrushKind;
+  final double drawBrushWidth;
+  final int drawColorArgb;
 
   /// Unsaved changes exist (drives the save button / leave confirmation).
   final bool isDirty;
@@ -182,6 +197,10 @@ class EditorController extends AsyncNotifier<EditorSession> {
   BrushMode _brushMode = BrushMode.erase;
   double _brushRadius = _defaultBrushRadius;
   String? _selectedTextLayerId;
+  String? _editingTextLayerId;
+  DrawBrushKind _drawBrushKind = DrawBrushKind.pen;
+  double _drawBrushWidth = defaultDrawBrushWidth;
+  int _drawColorArgb = 0xFFFFFFFF;
   String? _selectedImageSubjectId;
   List<ImageSubjectView> _extraSubjectViews = const [];
   bool _isSegmenting = false;
@@ -231,6 +250,9 @@ class EditorController extends AsyncNotifier<EditorSession> {
   // --- Tool + brush selection (no history entries) ---
   void selectTool(EditorTool tool) {
     if (_tool == tool) return;
+    if (_tool == EditorTool.text && tool != EditorTool.text) {
+      _editingTextLayerId = null;
+    }
     _tool = tool;
     _publish();
   }
@@ -251,8 +273,51 @@ class EditorController extends AsyncNotifier<EditorSession> {
   }
 
   void selectTextLayer(String? id) {
-    if (_selectedTextLayerId == id) return;
+    if (id != null) _requireTextLayerIndex(id);
+    final nextEditing = id != null && id == _editingTextLayerId
+        ? _editingTextLayerId
+        : null;
+    if (_selectedTextLayerId == id && _editingTextLayerId == nextEditing) {
+      return;
+    }
     _selectedTextLayerId = id;
+    _editingTextLayerId = nextEditing;
+    _publish();
+  }
+
+  /// Selects [id] and opens the on-canvas text field (keyboard).
+  void beginEditingTextLayer(String id) {
+    _requireTextLayerIndex(id);
+    if (_selectedTextLayerId == id && _editingTextLayerId == id) return;
+    _selectedTextLayerId = id;
+    _editingTextLayerId = id;
+    _publish();
+  }
+
+  void endEditingTextLayer() {
+    if (_editingTextLayerId == null) return;
+    _editingTextLayerId = null;
+    _publish();
+  }
+
+  void setDrawBrushKind(DrawBrushKind kind) {
+    if (_drawBrushKind == kind) return;
+    _drawBrushKind = kind;
+    _publish();
+  }
+
+  void setDrawBrushWidth(double width) {
+    if (!width.isFinite || width <= 0) {
+      throw ArgumentError.value(width, 'width', 'must be finite and > 0');
+    }
+    if (_drawBrushWidth == width) return;
+    _drawBrushWidth = width;
+    _publish();
+  }
+
+  void setDrawColor(int colorArgb) {
+    if (_drawColorArgb == colorArgb) return;
+    _drawColorArgb = colorArgb;
     _publish();
   }
 
@@ -345,6 +410,7 @@ class EditorController extends AsyncNotifier<EditorSession> {
       ),
     );
     _selectedTextLayerId = id;
+    _editingTextLayerId = id;
     _mutateProject(
       (project) => project.copyWith(textLayers: [...existing, layer]),
     );
@@ -364,6 +430,9 @@ class EditorController extends AsyncNotifier<EditorSession> {
     final index = _requireTextLayerIndex(id);
     if (_selectedTextLayerId == id) {
       _selectedTextLayerId = null;
+    }
+    if (_editingTextLayerId == id) {
+      _editingTextLayerId = null;
     }
     _mutateProject((project) {
       final layers = [...project.textLayers];
@@ -390,6 +459,43 @@ class EditorController extends AsyncNotifier<EditorSession> {
     if (_selectedImageSubjectId == id) return;
     _selectedImageSubjectId = id;
     _publish();
+  }
+
+  /// Appends a finished draw stroke. One history entry. Does not touch the
+  /// cutout mask.
+  void addDrawStroke(DrawStroke stroke) {
+    if (stroke.points.length < 2 || stroke.points.length.isOdd) {
+      throw ArgumentError.value(
+        stroke.points.length,
+        'stroke.points.length',
+        'must be even and >= 2 (flat x,y pairs in 512-space)',
+      );
+    }
+    for (final coordinate in stroke.points) {
+      if (!coordinate.isFinite) {
+        throw ArgumentError.value(
+          coordinate,
+          'stroke.points',
+          'must all be finite',
+        );
+      }
+    }
+    if (!stroke.width.isFinite || stroke.width <= 0) {
+      throw ArgumentError.value(
+        stroke.width,
+        'stroke.width',
+        'must be finite and > 0',
+      );
+    }
+    _mutateProject(
+      (project) =>
+          project.copyWith(drawStrokes: [...project.drawStrokes, stroke]),
+    );
+  }
+
+  void clearDrawStrokes() {
+    if (_requireProject().drawStrokes.isEmpty) return;
+    _mutateProject((project) => project.copyWith(drawStrokes: const []));
   }
 
   void updateImageSubject(ImageSubject subject) {
@@ -1230,8 +1336,12 @@ class EditorController extends AsyncNotifier<EditorSession> {
       canRedo: _redoStack.isNotEmpty,
       isSegmenting: _isSegmenting,
       selectedTextLayerId: _selectedTextLayerId,
+      editingTextLayerId: _editingTextLayerId,
       selectedImageSubjectId: _selectedImageSubjectId,
       extraSubjects: _extraSubjectViews,
+      drawBrushKind: _drawBrushKind,
+      drawBrushWidth: _drawBrushWidth,
+      drawColorArgb: _drawColorArgb,
       isDirty: _isDirty,
     );
   }
@@ -1269,6 +1379,10 @@ class EditorController extends AsyncNotifier<EditorSession> {
     _brushMode = BrushMode.erase;
     _brushRadius = _defaultBrushRadius;
     _selectedTextLayerId = null;
+    _editingTextLayerId = null;
+    _drawBrushKind = DrawBrushKind.pen;
+    _drawBrushWidth = defaultDrawBrushWidth;
+    _drawColorArgb = 0xFFFFFFFF;
     _selectedImageSubjectId = null;
     _extraMasks.clear();
     _extraSubjectViews = const [];

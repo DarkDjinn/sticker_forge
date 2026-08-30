@@ -489,6 +489,16 @@ void main() {
     });
   });
 
+  DrawStroke _sampleDrawStroke({String id = 'stroke-1'}) {
+    return DrawStroke(
+      id: id,
+      kind: DrawBrushKind.pen,
+      colorArgb: 0xFFFFFFFF,
+      width: defaultDrawBrushWidth,
+      points: const [100.0, 100.0, 200.0, 200.0],
+    );
+  }
+
   group('text layers', () {
     test('add selects the new layer, update and remove round-trip', () async {
       final container = buildContainer(_FakeSegmentationService());
@@ -498,6 +508,7 @@ void main() {
       final id = controller.addTextLayer();
       var session = sessionOf(container, args);
       expect(session.selectedTextLayerId, id);
+      expect(session.editingTextLayerId, id);
       expect(session.project.textLayers.single.text, 'Tap to edit');
       expect(session.project.textLayers.single.transform.offset.dx, 256.0);
       expect(
@@ -515,8 +526,144 @@ void main() {
       session = sessionOf(container, args);
       expect(session.project.textLayers, isEmpty);
       expect(session.selectedTextLayerId, isNull);
+      expect(session.editingTextLayerId, isNull);
 
       expect(() => controller.removeTextLayer(id), throwsStateError);
+    });
+
+    test('editing lifecycle, selection, and tool changes', () async {
+      final container = buildContainer(_FakeSegmentationService());
+      final args = newStickerArgs();
+      final controller = await openEditor(container, args);
+
+      final id = controller.addTextLayer();
+      var session = sessionOf(container, args);
+      expect(session.selectedTextLayerId, id);
+      expect(session.editingTextLayerId, id);
+
+      controller.selectTextLayer(null);
+      session = sessionOf(container, args);
+      expect(session.selectedTextLayerId, isNull);
+      expect(session.editingTextLayerId, isNull);
+
+      final secondId = controller.addTextLayer();
+      controller.endEditingTextLayer();
+      controller.beginEditingTextLayer(secondId);
+      session = sessionOf(container, args);
+      expect(session.selectedTextLayerId, secondId);
+      expect(session.editingTextLayerId, secondId);
+
+      controller.selectTool(EditorTool.text);
+      controller.selectTool(EditorTool.cutout);
+      session = sessionOf(container, args);
+      expect(session.editingTextLayerId, isNull);
+      expect(session.selectedTextLayerId, secondId);
+
+      expect(
+        () => controller.beginEditingTextLayer('missing'),
+        throwsStateError,
+      );
+    });
+  });
+
+  group('draw strokes', () {
+    test('add, undo, redo, and clear round-trip', () async {
+      final container = buildContainer(_FakeSegmentationService());
+      final args = newStickerArgs();
+      final controller = await openEditor(container, args);
+
+      controller.addDrawStroke(_sampleDrawStroke());
+      var session = sessionOf(container, args);
+      expect(session.project.drawStrokes, hasLength(1));
+      expect(session.canUndo, isTrue);
+
+      await controller.undo();
+      session = sessionOf(container, args);
+      expect(session.project.drawStrokes, isEmpty);
+
+      await controller.redo();
+      session = sessionOf(container, args);
+      expect(session.project.drawStrokes, hasLength(1));
+
+      controller.clearDrawStrokes();
+      session = sessionOf(container, args);
+      expect(session.project.drawStrokes, isEmpty);
+      expect(session.canUndo, isTrue);
+
+      await controller.undo();
+      session = sessionOf(container, args);
+      expect(session.project.drawStrokes, hasLength(1));
+      expect(session.project.drawStrokes.single.id, 'stroke-1');
+
+      controller.clearDrawStrokes();
+      session = sessionOf(container, args);
+      expect(session.project.drawStrokes, isEmpty);
+
+      final freshContainer = buildContainer(_FakeSegmentationService());
+      final freshArgs = newStickerArgs();
+      final freshController = await openEditor(freshContainer, freshArgs);
+      var freshSession = sessionOf(freshContainer, freshArgs);
+      expect(freshSession.canUndo, isFalse);
+      expect(freshSession.project.drawStrokes, isEmpty);
+
+      freshController.clearDrawStrokes();
+      freshSession = sessionOf(freshContainer, freshArgs);
+      expect(freshSession.project.drawStrokes, isEmpty);
+      expect(freshSession.canUndo, isFalse);
+    });
+
+    test('brush setters update session without history', () async {
+      final container = buildContainer(_FakeSegmentationService());
+      final args = newStickerArgs();
+      final controller = await openEditor(container, args);
+
+      var session = sessionOf(container, args);
+      expect(session.drawBrushKind, DrawBrushKind.pen);
+      expect(session.drawBrushWidth, defaultDrawBrushWidth);
+      expect(session.drawColorArgb, 0xFFFFFFFF);
+      expect(session.canUndo, isFalse);
+
+      controller.setDrawBrushKind(DrawBrushKind.marker);
+      controller.setDrawBrushWidth(24);
+      controller.setDrawColor(0xFF00FF00);
+      session = sessionOf(container, args);
+      expect(session.drawBrushKind, DrawBrushKind.marker);
+      expect(session.drawBrushWidth, 24);
+      expect(session.drawColorArgb, 0xFF00FF00);
+      expect(session.canUndo, isFalse);
+
+      expect(() => controller.setDrawBrushWidth(0), throwsArgumentError);
+    });
+
+    test('rejects malformed strokes', () async {
+      final container = buildContainer(_FakeSegmentationService());
+      final args = newStickerArgs();
+      final controller = await openEditor(container, args);
+
+      expect(
+        () => controller.addDrawStroke(
+          DrawStroke(
+            id: 'bad-points',
+            kind: DrawBrushKind.pen,
+            colorArgb: 0xFFFFFFFF,
+            width: defaultDrawBrushWidth,
+            points: [1.0],
+          ),
+        ),
+        throwsArgumentError,
+      );
+      expect(
+        () => controller.addDrawStroke(
+          DrawStroke(
+            id: 'bad-width',
+            kind: DrawBrushKind.pen,
+            colorArgb: 0xFFFFFFFF,
+            width: 0,
+            points: const [1.0, 2.0],
+          ),
+        ),
+        throwsArgumentError,
+      );
     });
   });
 

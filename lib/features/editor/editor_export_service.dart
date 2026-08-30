@@ -5,19 +5,19 @@ library;
 import 'dart:math' as math;
 import 'dart:ui' as ui;
 
-import 'package:flutter/painting.dart' show TextPainter, TextSpan, TextStyle;
 import 'package:flutter/services.dart';
-import 'package:google_fonts/google_fonts.dart';
 
 import '../../data/file_storage_service.dart';
 import '../../data/pack_dao.dart';
 import '../../domain/models.dart';
 import '../../domain/sticker_specs.dart';
 import '../export/webp_encoder.dart';
+import 'draw_layer_paint.dart';
 import 'editor_project.dart';
 import 'mask_ops.dart';
 import 'subject_geometry.dart';
 import 'segmentation_service.dart' show maskFromDecodedRgba;
+import 'text_layer_paint.dart';
 
 /// Thrown on export failures; [message] is user-facing (copy rules apply).
 class EditorExportException implements Exception {
@@ -199,8 +199,10 @@ class EditorExportService {
           );
         }
 
+        paintDrawStrokes(canvas, project.drawStrokes);
+
         for (final layer in project.textLayers) {
-          _drawTextLayer(canvas, layer);
+          paintTextLayerOnUiCanvas(canvas, layer);
         }
       } finally {
         for (final image in extraDisposables) {
@@ -471,73 +473,6 @@ class EditorExportService {
       _drawSubjectLayer(canvas, outlineImage, geometry);
     }
     _drawSubjectLayer(canvas, subjectImage, geometry);
-  }
-
-  /// Draws [layer] about its own transform.offset as center (the offset IS)
-  /// the layer center in 512-space): rotate then scale about that center.
-  /// A stroke, when set, is painted as a second pass underneath the fill.
-  void _drawTextLayer(ui.Canvas canvas, TextLayer layer) {
-    final fontFamily = _resolveFontFamily(layer.fontFamily);
-    final transform = layer.transform;
-
-    TextPainter buildPainter({ui.Paint? foreground, ui.Color? color}) {
-      final painter = TextPainter(
-        text: TextSpan(
-          text: layer.text,
-          style: TextStyle(
-            fontFamily: fontFamily,
-            fontSize: layer.fontSize,
-            color: color,
-            foreground: foreground,
-          ),
-        ),
-        textDirection: ui.TextDirection.ltr,
-      );
-      painter.layout();
-      return painter;
-    }
-
-    canvas.save();
-    canvas.translate(transform.offset.dx, transform.offset.dy);
-    canvas.rotate(transform.rotationRad);
-    canvas.scale(
-      transform.scale * (transform.flipH ? -1.0 : 1.0),
-      transform.scale * (transform.flipV ? -1.0 : 1.0),
-    );
-
-    final strokeColor = layer.strokeColorArgb;
-    if (strokeColor != null && layer.strokeWidth > 0) {
-      final strokePainter = buildPainter(
-        foreground: ui.Paint()
-          ..style = ui.PaintingStyle.stroke
-          ..strokeWidth = layer.strokeWidth
-          ..color = ui.Color(strokeColor),
-      );
-      strokePainter.paint(
-        canvas,
-        ui.Offset(-strokePainter.width / 2, -strokePainter.height / 2),
-      );
-    }
-
-    final fillPainter = buildPainter(color: ui.Color(layer.colorArgb));
-    fillPainter.paint(
-      canvas,
-      ui.Offset(-fillPainter.width / 2, -fillPainter.height / 2),
-    );
-
-    canvas.restore();
-  }
-
-  /// Resolves [fontFamily] (one of [EditorFonts.families]) to the loaded
-  /// google_fonts family name, falling back to the platform default font
-  /// (null family) when the font can't be resolved — offline test hosts in
-  /// particular.
-  String? _resolveFontFamily(String fontFamily) {
-    try {
-      return GoogleFonts.getFont(fontFamily).fontFamily;
-    } catch (_) {
-      return null;
-    }
   }
 
   /// Builds the outline raster: [dilated] (the mask grown by the outline

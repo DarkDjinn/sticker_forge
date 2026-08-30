@@ -36,7 +36,22 @@ void _expectTextLayer(TextLayer actual, TextLayer expected) {
   expect(actual.colorArgb, expected.colorArgb);
   expect(actual.strokeColorArgb, expected.strokeColorArgb);
   expect(actual.strokeWidth, expected.strokeWidth);
+  expect(actual.backgroundKind, expected.backgroundKind);
+  expect(actual.backgroundArgb, expected.backgroundArgb);
+  expect(actual.boxWidth, expected.boxWidth);
+  expect(actual.boxHeight, expected.boxHeight);
   _expectTransform(actual.transform, expected.transform);
+}
+
+void _expectDrawStroke(DrawStroke actual, DrawStroke expected) {
+  expect(actual.id, expected.id);
+  expect(actual.kind, expected.kind);
+  expect(actual.colorArgb, expected.colorArgb);
+  expect(actual.width, expected.width);
+  expect(actual.points.length, expected.points.length);
+  for (var i = 0; i < expected.points.length; i++) {
+    expect(actual.points[i], expected.points[i]);
+  }
 }
 
 void _expectImageSubject(ImageSubject actual, ImageSubject expected) {
@@ -62,6 +77,10 @@ void _expectProject(EditorProject actual, EditorProject expected) {
   expect(actual.imageSubjects.length, expected.imageSubjects.length);
   for (var i = 0; i < expected.imageSubjects.length; i++) {
     _expectImageSubject(actual.imageSubjects[i], expected.imageSubjects[i]);
+  }
+  expect(actual.drawStrokes.length, expected.drawStrokes.length);
+  for (var i = 0; i < expected.drawStrokes.length; i++) {
+    _expectDrawStroke(actual.drawStrokes[i], expected.drawStrokes[i]);
   }
 }
 
@@ -92,6 +111,10 @@ EditorProject _maximalProject() {
         colorArgb: 0xFF00FF00,
         strokeColorArgb: 0xFF000000,
         strokeWidth: 4.0,
+        backgroundKind: TextBackgroundKind.custom,
+        backgroundArgb: 0x80FF00FF,
+        boxWidth: 180,
+        boxHeight: 90,
         transform: const LayerTransform(
           offset: Offset(100.0, 200.0),
           scale: 1.5,
@@ -131,6 +154,15 @@ EditorProject _maximalProject() {
           width: 6.0,
           colorArgb: 0xFF0000FF,
         ),
+      ),
+    ],
+    drawStrokes: [
+      const DrawStroke(
+        id: 'stroke-1',
+        kind: DrawBrushKind.pen,
+        colorArgb: 0xFF000000,
+        width: 16.0,
+        points: [10.0, 20.0, 30.0, 40.0, 50.0, 60.0],
       ),
     ],
   );
@@ -175,6 +207,89 @@ void main() {
       );
     });
 
+    test('missing draw_strokes decodes to empty list', () {
+      final decoded = EditorProject.fromJson(<String, Object?>{
+        'source_image_name': 'source.png',
+      });
+      expect(decoded.drawStrokes, isEmpty);
+    });
+
+    test('invalid draw stroke kind throws FormatException', () {
+      expect(
+        () => EditorProject.decode('''
+{
+  "source_image_name": "source.png",
+  "draw_strokes": [
+    {
+      "id": "s1",
+      "kind": "pencil",
+      "color_argb": 4278190080,
+      "width": 16.0,
+      "points": [0.0, 0.0, 10.0, 10.0]
+    }
+  ]
+}
+'''),
+        throwsA(
+          isA<FormatException>().having(
+            (e) => e.message,
+            'message',
+            contains('kind'),
+          ),
+        ),
+      );
+    });
+
+    test('invalid draw stroke points throws FormatException', () {
+      expect(
+        () => EditorProject.decode('''
+{
+  "source_image_name": "source.png",
+  "draw_strokes": [
+    {
+      "id": "s1",
+      "kind": "pen",
+      "color_argb": 4278190080,
+      "width": 16.0,
+      "points": []
+    }
+  ]
+}
+'''),
+        throwsA(
+          isA<FormatException>().having(
+            (e) => e.message,
+            'message',
+            contains('points'),
+          ),
+        ),
+      );
+
+      expect(
+        () => EditorProject.decode('''
+{
+  "source_image_name": "source.png",
+  "draw_strokes": [
+    {
+      "id": "s1",
+      "kind": "pen",
+      "color_argb": 4278190080,
+      "width": 16.0,
+      "points": [0.0, 0.0, 10.0]
+    }
+  ]
+}
+'''),
+        throwsA(
+          isA<FormatException>().having(
+            (e) => e.message,
+            'message',
+            contains('points'),
+          ),
+        ),
+      );
+    });
+
     test('invalid image_subjects throws FormatException', () {
       expect(
         () => EditorProject.decode('''
@@ -204,6 +319,57 @@ void main() {
             (e) => e.message,
             'message',
             contains('image_subjects'),
+          ),
+        ),
+      );
+    });
+
+    test('sparse text layer JSON uses background and box defaults', () {
+      final decoded = EditorProject.fromJson(<String, Object?>{
+        'source_image_name': 'source.png',
+        'text_layers': [
+          {
+            'id': 't1',
+            'text': 'plain',
+            'font_family': 'Inter',
+          },
+        ],
+      });
+      expect(decoded.textLayers.length, 1);
+      _expectTextLayer(
+        decoded.textLayers.first,
+        const TextLayer(
+          id: 't1',
+          text: 'plain',
+          fontFamily: 'Inter',
+          backgroundKind: TextBackgroundKind.none,
+          backgroundArgb: 0xFFFFFFFF,
+          boxWidth: null,
+          boxHeight: null,
+        ),
+      );
+    });
+
+    test('invalid text layer background_kind throws FormatException', () {
+      expect(
+        () => EditorProject.decode('''
+{
+  "source_image_name": "source.png",
+  "text_layers": [
+    {
+      "id": "t1",
+      "text": "x",
+      "font_family": "Inter",
+      "background_kind": "rainbow"
+    }
+  ]
+}
+'''),
+        throwsA(
+          isA<FormatException>().having(
+            (e) => e.message,
+            'message',
+            contains('background_kind'),
           ),
         ),
       );

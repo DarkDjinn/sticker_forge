@@ -136,7 +136,68 @@ class OutlineSettings {
   }
 }
 
+/// WhatsApp-style text backdrop. [custom] uses [TextLayer.backgroundArgb].
+enum TextBackgroundKind { none, white, dark, textColor, custom }
+
+/// Brush used by a [DrawStroke]. UI shows pen / marker / eraser.
+enum DrawBrushKind { pen, marker, eraser }
+
+/// One freehand stroke in 512-space. [points] is a flat `x,y` list (even
+/// length, at least one point). Eraser punches only earlier draw pixels.
+class DrawStroke {
+  const DrawStroke({
+    required this.id,
+    required this.kind,
+    required this.colorArgb,
+    required this.width,
+    required this.points,
+  });
+
+  final String id;
+  final DrawBrushKind kind;
+  final int colorArgb;
+  final double width;
+  final List<double> points;
+
+  DrawStroke copyWith({
+    DrawBrushKind? kind,
+    int? colorArgb,
+    double? width,
+    List<double>? points,
+  }) {
+    return DrawStroke(
+      id: id,
+      kind: kind ?? this.kind,
+      colorArgb: colorArgb ?? this.colorArgb,
+      width: width ?? this.width,
+      points: points ?? this.points,
+    );
+  }
+
+  Map<String, Object?> toJson() => {
+    'id': id,
+    'kind': _drawBrushKindToJson(kind),
+    'color_argb': colorArgb,
+    'width': width,
+    'points': points,
+  };
+
+  factory DrawStroke.fromJson(Map<String, Object?> json) {
+    final points = _readDrawPoints(json, 'points');
+    return DrawStroke(
+      id: _requireString(json, 'id'),
+      kind: _parseDrawBrushKind(_requireString(json, 'kind')),
+      colorArgb: _readInt(json, 'color_argb', defaultValue: 0xFFFFFFFF),
+      width: _requireDouble(json, 'width'),
+      points: points,
+    );
+  }
+}
+
 /// One text layer. [fontFamily] must be one of [EditorFonts.families].
+///
+/// [boxWidth] / [boxHeight] are the stretched destination size in 512-space
+/// before [LayerTransform.scale]. Null = natural glyph size at [fontSize].
 class TextLayer {
   const TextLayer({
     required this.id,
@@ -146,6 +207,10 @@ class TextLayer {
     this.colorArgb = 0xFFFFFFFF,
     this.strokeColorArgb,
     this.strokeWidth = 0.0,
+    this.backgroundKind = TextBackgroundKind.none,
+    this.backgroundArgb = 0xFFFFFFFF,
+    this.boxWidth,
+    this.boxHeight,
     this.transform = const LayerTransform(),
   });
 
@@ -158,6 +223,12 @@ class TextLayer {
   /// Null = no stroke.
   final int? strokeColorArgb;
   final double strokeWidth;
+  final TextBackgroundKind backgroundKind;
+
+  /// Stored custom fill; used when [backgroundKind] is [TextBackgroundKind.custom].
+  final int backgroundArgb;
+  final double? boxWidth;
+  final double? boxHeight;
   final LayerTransform transform;
 
   TextLayer copyWith({
@@ -167,6 +238,10 @@ class TextLayer {
     int? colorArgb,
     int? Function()? strokeColorArgb,
     double? strokeWidth,
+    TextBackgroundKind? backgroundKind,
+    int? backgroundArgb,
+    double? Function()? boxWidth,
+    double? Function()? boxHeight,
     LayerTransform? transform,
   }) {
     return TextLayer(
@@ -179,6 +254,10 @@ class TextLayer {
           ? strokeColorArgb()
           : this.strokeColorArgb,
       strokeWidth: strokeWidth ?? this.strokeWidth,
+      backgroundKind: backgroundKind ?? this.backgroundKind,
+      backgroundArgb: backgroundArgb ?? this.backgroundArgb,
+      boxWidth: boxWidth != null ? boxWidth() : this.boxWidth,
+      boxHeight: boxHeight != null ? boxHeight() : this.boxHeight,
       transform: transform ?? this.transform,
     );
   }
@@ -191,6 +270,10 @@ class TextLayer {
     'color_argb': colorArgb,
     'stroke_color_argb': strokeColorArgb,
     'stroke_width': strokeWidth,
+    'background_kind': _textBackgroundKindToJson(backgroundKind),
+    'background_argb': backgroundArgb,
+    'box_width': boxWidth,
+    'box_height': boxHeight,
     'transform': transform.toJson(),
   };
 
@@ -212,6 +295,14 @@ class TextLayer {
       colorArgb: _readInt(json, 'color_argb', defaultValue: 0xFFFFFFFF),
       strokeColorArgb: _readNullableInt(json, 'stroke_color_argb'),
       strokeWidth: _readDouble(json, 'stroke_width', defaultValue: 0.0),
+      backgroundKind: _parseTextBackgroundKind(
+        json.containsKey('background_kind') && json['background_kind'] != null
+            ? _requireString(json, 'background_kind')
+            : 'none',
+      ),
+      backgroundArgb: _readInt(json, 'background_argb', defaultValue: 0xFFFFFFFF),
+      boxWidth: _readNullableDouble(json, 'box_width'),
+      boxHeight: _readNullableDouble(json, 'box_height'),
       transform: transform,
     );
   }
@@ -324,6 +415,7 @@ class EditorProject {
     this.outline = const OutlineSettings(),
     this.textLayers = const [],
     this.imageSubjects = const [],
+    this.drawStrokes = const [],
   });
 
   final int schemaVersion;
@@ -340,6 +432,7 @@ class EditorProject {
   final OutlineSettings outline;
   final List<TextLayer> textLayers;
   final List<ImageSubject> imageSubjects;
+  final List<DrawStroke> drawStrokes;
 
   EditorProject copyWith({
     String? Function()? maskImageName,
@@ -348,6 +441,7 @@ class EditorProject {
     OutlineSettings? outline,
     List<TextLayer>? textLayers,
     List<ImageSubject>? imageSubjects,
+    List<DrawStroke>? drawStrokes,
   }) {
     return EditorProject(
       schemaVersion: schemaVersion,
@@ -360,6 +454,7 @@ class EditorProject {
       outline: outline ?? this.outline,
       textLayers: textLayers ?? this.textLayers,
       imageSubjects: imageSubjects ?? this.imageSubjects,
+      drawStrokes: drawStrokes ?? this.drawStrokes,
     );
   }
 
@@ -374,6 +469,7 @@ class EditorProject {
     'outline': outline.toJson(),
     'text_layers': textLayers.map((layer) => layer.toJson()).toList(),
     'image_subjects': imageSubjects.map((s) => s.toJson()).toList(),
+    'draw_strokes': drawStrokes.map((stroke) => stroke.toJson()).toList(),
   };
 
   factory EditorProject.fromJson(Map<String, Object?> json) {
@@ -440,6 +536,20 @@ class EditorProject {
       }
     }
 
+    final List<DrawStroke> drawStrokes = [];
+    if (json.containsKey('draw_strokes') && json['draw_strokes'] != null) {
+      final raw = json['draw_strokes'];
+      if (raw is! List) {
+        throw FormatException('invalid value for key: draw_strokes');
+      }
+      for (final entry in raw) {
+        if (entry is! Map) {
+          throw FormatException('invalid value for key: draw_strokes');
+        }
+        drawStrokes.add(DrawStroke.fromJson(Map<String, Object?>.from(entry)));
+      }
+    }
+
     return EditorProject(
       schemaVersion: _readInt(json, 'schema_version', defaultValue: 1),
       sourceImageName: _requireString(json, 'source_image_name'),
@@ -449,6 +559,7 @@ class EditorProject {
       outline: outline,
       textLayers: textLayers,
       imageSubjects: imageSubjects,
+      drawStrokes: drawStrokes,
     );
   }
 
@@ -520,6 +631,90 @@ int? _readNullableInt(Map<String, Object?> json, String key) {
   final value = json[key];
   if (value is num) return value.toInt();
   throw FormatException('invalid value for key: $key');
+}
+
+double? _readNullableDouble(Map<String, Object?> json, String key) {
+  if (!json.containsKey(key) || json[key] == null) return null;
+  final value = json[key];
+  if (value is num) return value.toDouble();
+  throw FormatException('invalid value for key: $key');
+}
+
+String _textBackgroundKindToJson(TextBackgroundKind kind) {
+  switch (kind) {
+    case TextBackgroundKind.none:
+      return 'none';
+    case TextBackgroundKind.white:
+      return 'white';
+    case TextBackgroundKind.dark:
+      return 'dark';
+    case TextBackgroundKind.textColor:
+      return 'text_color';
+    case TextBackgroundKind.custom:
+      return 'custom';
+  }
+}
+
+TextBackgroundKind _parseTextBackgroundKind(String raw) {
+  switch (raw) {
+    case 'none':
+      return TextBackgroundKind.none;
+    case 'white':
+      return TextBackgroundKind.white;
+    case 'dark':
+      return TextBackgroundKind.dark;
+    case 'text_color':
+      return TextBackgroundKind.textColor;
+    case 'custom':
+      return TextBackgroundKind.custom;
+    default:
+      throw FormatException('invalid value for key: background_kind');
+  }
+}
+
+String _drawBrushKindToJson(DrawBrushKind kind) {
+  switch (kind) {
+    case DrawBrushKind.pen:
+      return 'pen';
+    case DrawBrushKind.marker:
+      return 'marker';
+    case DrawBrushKind.eraser:
+      return 'eraser';
+  }
+}
+
+DrawBrushKind _parseDrawBrushKind(String raw) {
+  switch (raw) {
+    case 'pen':
+      return DrawBrushKind.pen;
+    case 'marker':
+      return DrawBrushKind.marker;
+    case 'eraser':
+      return DrawBrushKind.eraser;
+    default:
+      throw FormatException('invalid value for key: kind');
+  }
+}
+
+List<double> _readDrawPoints(Map<String, Object?> json, String key) {
+  final value = json[key];
+  if (value == null) {
+    throw FormatException('missing required key: $key');
+  }
+  if (value is! List) {
+    throw FormatException('invalid value for key: $key');
+  }
+  if (value.isEmpty || value.length.isOdd) {
+    throw FormatException('invalid value for key: $key');
+  }
+  final points = <double>[];
+  for (final entry in value) {
+    if (entry is! num) {
+      throw FormatException('invalid value for key: $key');
+    }
+    points.add(entry.toDouble());
+  }
+  return points;
 }
 
 String? _readNullableString(Map<String, Object?> json, String key) {
