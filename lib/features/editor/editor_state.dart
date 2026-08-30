@@ -598,6 +598,11 @@ class EditorController extends AsyncNotifier<EditorSession> {
       _lastError = _genericSegmentationFailure;
     } finally {
       _isSegmenting = false;
+      // Same as addImageSubject: a drag should move the photo, not erase
+      // it. Leave the tool alone if the user already left Cutout.
+      if (!_disposed && _tool == EditorTool.cutout) {
+        _tool = EditorTool.transform;
+      }
       _publish();
     }
   }
@@ -661,6 +666,9 @@ class EditorController extends AsyncNotifier<EditorSession> {
       imageSubjects: [..._requireProject().imageSubjects, subject],
     );
     _selectedImageSubjectId = id;
+    // A drag should move the new extra, not erase it. Cutout stays one
+    // tap away on the rail.
+    _tool = EditorTool.transform;
     _extraMasks[id] = null;
     _extraSubjectViews = [
       ..._extraSubjectViews,

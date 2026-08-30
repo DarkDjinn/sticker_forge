@@ -191,7 +191,7 @@ void main() {
       expect(session.sourceImage.width, _sourceSide);
       expect(session.maskImage, isNotNull);
       expect(await _maskBytesOf(session.maskImage!), expectedMask);
-      expect(session.tool, EditorTool.cutout);
+      expect(session.tool, EditorTool.transform);
       expect(session.brushMode, BrushMode.erase);
       expect(session.brushRadius, 24.0);
       expect(session.isDirty, isTrue);
@@ -547,6 +547,7 @@ void main() {
 
       var session = sessionOf(container, args);
       expect(session.selectedImageSubjectId, id);
+      expect(session.tool, EditorTool.transform);
       expect(session.extraSubjects, hasLength(1));
       expect(session.project.imageSubjects.single.id, id);
       expect(

@@ -619,6 +619,8 @@ void main() {
       await tester.tap(find.byKey(const Key('editorAddImageButton')));
       await _settle(tester, () => harness.session().extraSubjects.length == 1);
       expect(harness.session().extraSubjects, hasLength(1));
+      expect(harness.session().tool, EditorTool.transform);
+      expect(find.text('Flip horizontal'), findsOneWidget);
       expect(find.byKey(const Key('editorRemoveImageButton')), findsOneWidget);
 
       await tester.tap(find.byKey(const Key('editorRemoveImageButton')));
