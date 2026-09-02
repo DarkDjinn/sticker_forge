@@ -136,6 +136,55 @@ class OutlineSettings {
   }
 }
 
+/// Per-subject color grade, applied at paint and export. Identity is
+/// brightness 0, contrast 1, saturation 1. Values are unitless; painters
+/// pass them to [applyAdjustInPlace] in mask_ops.dart.
+class SubjectAdjust {
+  const SubjectAdjust({
+    this.brightness = 0,
+    this.contrast = 1,
+    this.saturation = 1,
+  });
+
+  /// -1 = black, 0 = unchanged, 1 = white.
+  final double brightness;
+
+  /// 0 = flat grey, 1 = unchanged, 2 = double.
+  final double contrast;
+
+  /// 0 = grey, 1 = unchanged, 2 = double.
+  final double saturation;
+
+  bool get isIdentity =>
+      brightness == 0 && contrast == 1 && saturation == 1;
+
+  SubjectAdjust copyWith({
+    double? brightness,
+    double? contrast,
+    double? saturation,
+  }) {
+    return SubjectAdjust(
+      brightness: brightness ?? this.brightness,
+      contrast: contrast ?? this.contrast,
+      saturation: saturation ?? this.saturation,
+    );
+  }
+
+  Map<String, Object?> toJson() => {
+    'brightness': brightness,
+    'contrast': contrast,
+    'saturation': saturation,
+  };
+
+  factory SubjectAdjust.fromJson(Map<String, Object?> json) {
+    return SubjectAdjust(
+      brightness: _readDouble(json, 'brightness', defaultValue: 0),
+      contrast: _readDouble(json, 'contrast', defaultValue: 1),
+      saturation: _readDouble(json, 'saturation', defaultValue: 1),
+    );
+  }
+}
+
 /// WhatsApp-style text backdrop. [custom] uses [TextLayer.backgroundArgb].
 enum TextBackgroundKind { none, white, dark, textColor, custom }
 
@@ -320,6 +369,7 @@ class ImageSubject {
     this.cropRect,
     this.transform = const LayerTransform(),
     this.outline = const OutlineSettings(enabled: false),
+    this.adjust = const SubjectAdjust(),
   });
 
   final String id;
@@ -331,11 +381,15 @@ class ImageSubject {
   /// Per-subject outline. New extras default off (same as a new primary).
   final OutlineSettings outline;
 
+  /// Color grade for this extra. Identity by default.
+  final SubjectAdjust adjust;
+
   ImageSubject copyWith({
     String? Function()? maskImageName,
     CropRect? Function()? cropRect,
     LayerTransform? transform,
     OutlineSettings? outline,
+    SubjectAdjust? adjust,
   }) {
     return ImageSubject(
       id: id,
@@ -346,6 +400,7 @@ class ImageSubject {
       cropRect: cropRect != null ? cropRect() : this.cropRect,
       transform: transform ?? this.transform,
       outline: outline ?? this.outline,
+      adjust: adjust ?? this.adjust,
     );
   }
 
@@ -356,6 +411,7 @@ class ImageSubject {
     'crop_rect': cropRect?.toJson(),
     'transform': transform.toJson(),
     'outline': outline.toJson(),
+    'adjust': adjust.toJson(),
   };
 
   /// [fallbackOutline] is used when the JSON has no `outline` key — old
@@ -393,6 +449,15 @@ class ImageSubject {
       outline = fallbackOutline ?? const OutlineSettings(enabled: false);
     }
 
+    SubjectAdjust adjust = const SubjectAdjust();
+    if (json.containsKey('adjust') && json['adjust'] != null) {
+      final raw = json['adjust'];
+      if (raw is! Map) {
+        throw FormatException('invalid value for key: adjust');
+      }
+      adjust = SubjectAdjust.fromJson(Map<String, Object?>.from(raw));
+    }
+
     return ImageSubject(
       id: _requireString(json, 'id'),
       sourceImageName: _requireString(json, 'source_image_name'),
@@ -400,6 +465,7 @@ class ImageSubject {
       cropRect: cropRect,
       transform: transform,
       outline: outline,
+      adjust: adjust,
     );
   }
 }
@@ -416,6 +482,8 @@ class EditorProject {
     this.textLayers = const [],
     this.imageSubjects = const [],
     this.drawStrokes = const [],
+    this.adjust = const SubjectAdjust(),
+    this.layerOrder,
   });
 
   final int schemaVersion;
@@ -434,6 +502,14 @@ class EditorProject {
   final List<ImageSubject> imageSubjects;
   final List<DrawStroke> drawStrokes;
 
+  /// Color grade for the primary photo. Identity by default.
+  final SubjectAdjust adjust;
+
+  /// Bottom-to-top layer ids: `primary`, extra ids, `drawings`, text ids.
+  /// Null or empty means the default paint order (primary → extras → draw →
+  /// text). Unknown ids are ignored; new layers append in default order.
+  final List<String>? layerOrder;
+
   EditorProject copyWith({
     String? Function()? maskImageName,
     CropRect? Function()? cropRect,
@@ -442,6 +518,8 @@ class EditorProject {
     List<TextLayer>? textLayers,
     List<ImageSubject>? imageSubjects,
     List<DrawStroke>? drawStrokes,
+    SubjectAdjust? adjust,
+    List<String>? Function()? layerOrder,
   }) {
     return EditorProject(
       schemaVersion: schemaVersion,
@@ -455,6 +533,8 @@ class EditorProject {
       textLayers: textLayers ?? this.textLayers,
       imageSubjects: imageSubjects ?? this.imageSubjects,
       drawStrokes: drawStrokes ?? this.drawStrokes,
+      adjust: adjust ?? this.adjust,
+      layerOrder: layerOrder != null ? layerOrder() : this.layerOrder,
     );
   }
 
@@ -470,6 +550,8 @@ class EditorProject {
     'text_layers': textLayers.map((layer) => layer.toJson()).toList(),
     'image_subjects': imageSubjects.map((s) => s.toJson()).toList(),
     'draw_strokes': drawStrokes.map((stroke) => stroke.toJson()).toList(),
+    'adjust': adjust.toJson(),
+    'layer_order': layerOrder,
   };
 
   factory EditorProject.fromJson(Map<String, Object?> json) {
@@ -550,6 +632,30 @@ class EditorProject {
       }
     }
 
+    SubjectAdjust adjust = const SubjectAdjust();
+    if (json.containsKey('adjust') && json['adjust'] != null) {
+      final raw = json['adjust'];
+      if (raw is! Map) {
+        throw FormatException('invalid value for key: adjust');
+      }
+      adjust = SubjectAdjust.fromJson(Map<String, Object?>.from(raw));
+    }
+
+    List<String>? layerOrder;
+    if (json.containsKey('layer_order') && json['layer_order'] != null) {
+      final raw = json['layer_order'];
+      if (raw is! List) {
+        throw FormatException('invalid value for key: layer_order');
+      }
+      layerOrder = [
+        for (final entry in raw)
+          if (entry is String)
+            entry
+          else
+            throw FormatException('invalid value for key: layer_order'),
+      ];
+    }
+
     return EditorProject(
       schemaVersion: _readInt(json, 'schema_version', defaultValue: 1),
       sourceImageName: _requireString(json, 'source_image_name'),
@@ -560,6 +666,8 @@ class EditorProject {
       textLayers: textLayers,
       imageSubjects: imageSubjects,
       drawStrokes: drawStrokes,
+      adjust: adjust,
+      layerOrder: layerOrder,
     );
   }
 
@@ -724,7 +832,7 @@ String? _readNullableString(Map<String, Object?> json, String key) {
   throw FormatException('invalid value for key: $key');
 }
 
-/// The five bundled OFL font families (loaded via google_fonts).
+/// Bundled OFL font families (loaded via google_fonts).
 abstract final class EditorFonts {
   static const families = [
     'Bricolage Grotesque',
@@ -732,5 +840,8 @@ abstract final class EditorFonts {
     'Caveat',
     'Bangers',
     'Lobster',
+    'Anton',
+    'Permanent Marker',
+    'Pacifico',
   ];
 }

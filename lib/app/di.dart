@@ -1,10 +1,13 @@
 /// App-wide dependency wiring. All Riverpod providers for singletons live here.
 library;
 
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:path_provider/path_provider.dart';
 
+import 'theme_store.dart';
 import '../common/image_pick.dart';
 import '../data/database.dart';
 import '../data/file_storage_service.dart';
@@ -15,9 +18,11 @@ import '../features/editor/editor_export_service.dart';
 import '../features/editor/segmentation_service.dart';
 import '../features/export/animated_frame_extractor.dart';
 import '../features/export/animated_sticker_import_service.dart';
+import '../features/export/animated_sticker_trim_service.dart';
 import '../features/export/animated_webp_encoder.dart';
 import '../features/export/pack_publisher.dart';
 import '../features/export/pack_report_service.dart';
+import '../features/export/pack_share_service.dart';
 import '../features/export/sticker_import_service.dart';
 import '../features/export/webp_encoder.dart';
 import '../features/whatsapp/whatsapp_service.dart';
@@ -29,7 +34,10 @@ final appDatabaseProvider = Provider<AppDatabase>((ref) {
 });
 
 final packDaoProvider = Provider<PackDao>(
-  (ref) => PackDao(ref.watch(appDatabaseProvider)),
+  (ref) => PackDao(
+    ref.watch(appDatabaseProvider),
+    storage: ref.watch(fileStorageServiceProvider),
+  ),
 );
 
 final fileStorageServiceProvider = Provider<FileStorageService>(
@@ -73,6 +81,15 @@ final animatedStickerImportServiceProvider =
   ),
 );
 
+final animatedStickerTrimServiceProvider = Provider<AnimatedStickerTrimService>(
+  (ref) => AnimatedStickerTrimService(
+    extractor: ref.watch(animatedFrameExtractorProvider),
+    encoder: ref.watch(animatedWebPEncoderProvider),
+    storage: ref.watch(fileStorageServiceProvider),
+    dao: ref.watch(packDaoProvider),
+  ),
+);
+
 final packReportServiceProvider = Provider<PackReportService>(
   (ref) => PackReportService(
     storage: ref.watch(fileStorageServiceProvider),
@@ -113,13 +130,37 @@ final packPublisherProvider = Provider<PackPublisher>(
   ),
 );
 
-/// Follows the system setting by default; the dev gallery exposes a toggle so
-/// both themes can be audited without leaving the app.
+final packShareServiceProvider = Provider<PackShareService>(
+  (ref) => PackShareService(
+    dao: ref.watch(packDaoProvider),
+    storage: ref.watch(fileStorageServiceProvider),
+  ),
+);
+
+final themeStoreProvider = Provider<ThemeStore>(
+  (ref) => ThemeStore(rootProvider: getApplicationDocumentsDirectory),
+);
+
+/// Starts as system, then hydrates from [themeStoreProvider]. [set] writes
+/// through so the next launch can restore the last choice.
 class ThemeModeNotifier extends Notifier<ThemeMode> {
   @override
-  ThemeMode build() => ThemeMode.system;
+  ThemeMode build() {
+    final store = ref.watch(themeStoreProvider);
+    unawaited(
+      store.read().then((mode) {
+        if (ref.mounted) {
+          state = mode;
+        }
+      }),
+    );
+    return ThemeMode.system;
+  }
 
-  void set(ThemeMode mode) => state = mode;
+  void set(ThemeMode mode) {
+    state = mode;
+    unawaited(ref.read(themeStoreProvider).write(mode));
+  }
 }
 
 final themeModeProvider = NotifierProvider<ThemeModeNotifier, ThemeMode>(

@@ -54,6 +54,12 @@ void _expectDrawStroke(DrawStroke actual, DrawStroke expected) {
   }
 }
 
+void _expectAdjust(SubjectAdjust actual, SubjectAdjust expected) {
+  expect(actual.brightness, expected.brightness);
+  expect(actual.contrast, expected.contrast);
+  expect(actual.saturation, expected.saturation);
+}
+
 void _expectImageSubject(ImageSubject actual, ImageSubject expected) {
   expect(actual.id, expected.id);
   expect(actual.sourceImageName, expected.sourceImageName);
@@ -61,6 +67,7 @@ void _expectImageSubject(ImageSubject actual, ImageSubject expected) {
   _expectCropRect(actual.cropRect, expected.cropRect);
   _expectTransform(actual.transform, expected.transform);
   _expectOutline(actual.outline, expected.outline);
+  _expectAdjust(actual.adjust, expected.adjust);
 }
 
 void _expectProject(EditorProject actual, EditorProject expected) {
@@ -82,6 +89,8 @@ void _expectProject(EditorProject actual, EditorProject expected) {
   for (var i = 0; i < expected.drawStrokes.length; i++) {
     _expectDrawStroke(actual.drawStrokes[i], expected.drawStrokes[i]);
   }
+  _expectAdjust(actual.adjust, expected.adjust);
+  expect(actual.layerOrder, expected.layerOrder);
 }
 
 EditorProject _maximalProject() {
@@ -476,6 +485,36 @@ void main() {
       expect(decoded.imageSubjects.length, 1);
       _expectOutline(decoded.imageSubjects.first.outline, projectOutline);
       _expectOutline(decoded.outline, projectOutline);
+      _expectAdjust(decoded.imageSubjects.first.adjust, const SubjectAdjust());
+    });
+
+    test('adjust and layer_order round-trip; missing keys are identity/null', () {
+      const original = EditorProject(
+        sourceImageName: 'source.png',
+        adjust: SubjectAdjust(brightness: 0.2, contrast: 1.1, saturation: 0.8),
+        layerOrder: ['primary', 'drawings'],
+        imageSubjects: [
+          ImageSubject(
+            id: 'e1',
+            sourceImageName: 'subject_e1.png',
+            adjust: SubjectAdjust(brightness: -0.1),
+          ),
+        ],
+      );
+      _expectProject(EditorProject.decode(original.encode()), original);
+
+      final sparse = EditorProject.fromJson(<String, Object?>{
+        'source_image_name': 'source.png',
+      });
+      expect(sparse.adjust.isIdentity, isTrue);
+      expect(sparse.layerOrder, isNull);
+    });
+
+    test('EditorFonts includes the three extra OFL families', () {
+      expect(
+        EditorFonts.families,
+        containsAll(['Anton', 'Permanent Marker', 'Pacifico']),
+      );
     });
   });
 }

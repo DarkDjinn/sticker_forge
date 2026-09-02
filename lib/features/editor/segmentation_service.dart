@@ -4,7 +4,7 @@
 /// pubspec; the ML model downloads via Play Services on first use).
 /// iOS: MethodChannel 'com.stickerforge/segmentation', method
 /// 'segmentSubject' {pngBytes: Uint8List} -> Uint8List? maskPng (Vision,
-/// iOS 17+; null below 17). Swift side lands in a later round.
+/// iOS 17+; null below 17). Native side: ios/Runner/SegmentationChannel.swift.
 /// Everything else (web, desktop, tests): unavailable.
 library;
 

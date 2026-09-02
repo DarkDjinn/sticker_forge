@@ -10,14 +10,20 @@ library;
 import 'dart:convert';
 
 import 'package:drift/drift.dart';
+import 'package:uuid/uuid.dart';
 
 import 'database.dart';
+import 'file_storage_service.dart';
 import '../domain/models.dart';
+import '../domain/sticker_specs.dart';
 
 class PackDao {
-  PackDao(this._db);
+  PackDao(this._db, {FileStorageService? storage})
+    // ignore: prefer_initializing_formals
+    : _storage = storage;
 
   final AppDatabase _db;
+  final FileStorageService? _storage;
 
   /// Emits whenever any pack-level or sticker-level mutation happens.
   ///
@@ -61,6 +67,11 @@ class PackDao {
               privacyPolicyWebsite: Value(
                 _emptyToNull(pack.privacyPolicyWebsite),
               ),
+              licenseAgreementWebsite: Value(
+                _emptyToNull(pack.licenseAgreementWebsite),
+              ),
+              playStoreLink: Value(_emptyToNull(pack.playStoreLink)),
+              iosAppStoreLink: Value(_emptyToNull(pack.iosAppStoreLink)),
             ),
           );
 
@@ -83,6 +94,9 @@ class PackDao {
     String? publisherEmail,
     String? publisherWebsite,
     String? privacyPolicyWebsite,
+    String? licenseAgreementWebsite,
+    String? playStoreLink,
+    String? iosAppStoreLink,
   }) async {
     await _db.transaction(() async {
       final current = await _getPackRow(identifier);
@@ -108,6 +122,15 @@ class PackDao {
               : const Value.absent(),
           privacyPolicyWebsite: privacyPolicyWebsite != null
               ? Value(_emptyToNull(privacyPolicyWebsite))
+              : const Value.absent(),
+          licenseAgreementWebsite: licenseAgreementWebsite != null
+              ? Value(_emptyToNull(licenseAgreementWebsite))
+              : const Value.absent(),
+          playStoreLink: playStoreLink != null
+              ? Value(_emptyToNull(playStoreLink))
+              : const Value.absent(),
+          iosAppStoreLink: iosAppStoreLink != null
+              ? Value(_emptyToNull(iosAppStoreLink))
               : const Value.absent(),
           imageDataVersion: bumpsVersion
               ? Value(current.imageDataVersion + 1)
@@ -174,6 +197,148 @@ class PackDao {
     });
   }
 
+  /// Copies [identifier] to a new pack. New identifier is Uuid().v4().
+  /// Name is `$name (copy)` trimmed to StickerSpecs.maxNameLength.
+  /// Stickers get new UUIDs; files and editor dirs are copied.
+  /// Source pack is untouched. Returns the new identifier.
+  /// Throws StateError if the source pack is missing.
+  Future<String> duplicatePack(String identifier) async {
+    final source = await getPack(identifier);
+    if (source == null) {
+      throw StateError('No StickerPack with identifier "$identifier"');
+    }
+    final storage = _requireStorage();
+    const uuid = Uuid();
+    final newId = uuid.v4();
+    final now = DateTime.now().toUtc();
+
+    final trayPath = source.trayImagePath.isEmpty
+        ? source.trayImagePath
+        : await storage.copyTrayFile(
+            fromPath: source.trayImagePath,
+            toPackIdentifier: newId,
+          );
+
+    final newStickers = <Sticker>[];
+    for (final sticker in source.stickers) {
+      final newStickerId = uuid.v4();
+      final newPath = await storage.copyStickerFile(
+        fromPath: sticker.filePath,
+        toPackIdentifier: newId,
+        toStickerId: newStickerId,
+      );
+      await storage.copyEditorAssets(
+        fromPackIdentifier: source.identifier,
+        fromStickerId: sticker.id,
+        toPackIdentifier: newId,
+        toStickerId: newStickerId,
+      );
+      newStickers.add(
+        Sticker(
+          id: newStickerId,
+          filePath: newPath,
+          emojis: sticker.emojis,
+          accessibilityText: sticker.accessibilityText,
+          sortOrder: sticker.sortOrder,
+          projectJson: sticker.projectJson,
+        ),
+      );
+    }
+
+    await createPack(
+      StickerPack(
+        identifier: newId,
+        name: _duplicatedPackName(source.name),
+        publisher: source.publisher,
+        trayImagePath: trayPath,
+        isAnimated: source.isAnimated,
+        imageDataVersion: 1,
+        createdAt: now,
+        updatedAt: now,
+        stickers: newStickers,
+        publisherEmail: source.publisherEmail,
+        publisherWebsite: source.publisherWebsite,
+        privacyPolicyWebsite: source.privacyPolicyWebsite,
+        licenseAgreementWebsite: source.licenseAgreementWebsite,
+        playStoreLink: source.playStoreLink,
+        iosAppStoreLink: source.iosAppStoreLink,
+      ),
+    );
+    return newId;
+  }
+
+  /// Copies one sticker into [toPackId]. New sticker id is Uuid().v4().
+  /// Copies webp + editor asset directory. Appends at end sortOrder.
+  /// Bumps dest imageDataVersion by 1.
+  /// Throws StateError if source pack, dest pack, or sticker is missing.
+  /// Throws StateError if dest.isAnimated != source.isAnimated.
+  /// Throws StateError if dest already has StickerSpecs.maxStickersPerPack.
+  Future<String> copyStickerToPack({
+    required String fromPackId,
+    required String stickerId,
+    required String toPackId,
+  }) async {
+    final sourcePack = await getPack(fromPackId);
+    if (sourcePack == null) {
+      throw StateError('No StickerPack with identifier "$fromPackId"');
+    }
+    final destPack = await getPack(toPackId);
+    if (destPack == null) {
+      throw StateError('No StickerPack with identifier "$toPackId"');
+    }
+    Sticker? sticker;
+    for (final candidate in sourcePack.stickers) {
+      if (candidate.id == stickerId) {
+        sticker = candidate;
+        break;
+      }
+    }
+    if (sticker == null) {
+      throw StateError(
+        'No sticker "$stickerId" in pack "$fromPackId"',
+      );
+    }
+    if (destPack.isAnimated != sourcePack.isAnimated) {
+      throw StateError(
+        'Cannot copy sticker: dest.isAnimated (${destPack.isAnimated}) '
+        '!= source.isAnimated (${sourcePack.isAnimated})',
+      );
+    }
+    if (destPack.stickers.length >= StickerSpecs.maxStickersPerPack) {
+      throw StateError(
+        'Pack "$toPackId" already has ${StickerSpecs.maxStickersPerPack} stickers',
+      );
+    }
+
+    final storage = _requireStorage();
+    const uuid = Uuid();
+    final newStickerId = uuid.v4();
+    final newPath = await storage.copyStickerFile(
+      fromPath: sticker.filePath,
+      toPackIdentifier: toPackId,
+      toStickerId: newStickerId,
+    );
+    await storage.copyEditorAssets(
+      fromPackIdentifier: fromPackId,
+      fromStickerId: stickerId,
+      toPackIdentifier: toPackId,
+      toStickerId: newStickerId,
+    );
+
+    await upsertSticker(
+      toPackId,
+      Sticker(
+        id: newStickerId,
+        filePath: newPath,
+        emojis: sticker.emojis,
+        accessibilityText: sticker.accessibilityText,
+        sortOrder: destPack.stickers.length,
+        projectJson: sticker.projectJson,
+      ),
+    );
+    return newStickerId;
+  }
+
   Future<StickerPackRow?> _getPackRow(String identifier) {
     return (_db.select(
       _db.stickerPacks,
@@ -224,7 +389,26 @@ class PackDao {
       publisherEmail: row.publisherEmail,
       publisherWebsite: row.publisherWebsite,
       privacyPolicyWebsite: row.privacyPolicyWebsite,
+      licenseAgreementWebsite: row.licenseAgreementWebsite,
+      playStoreLink: row.playStoreLink,
+      iosAppStoreLink: row.iosAppStoreLink,
     );
+  }
+
+  FileStorageService _requireStorage() {
+    final storage = _storage;
+    if (storage == null) {
+      throw StateError(
+        'PackDao requires FileStorageService for pack/sticker copy',
+      );
+    }
+    return storage;
+  }
+
+  static String _duplicatedPackName(String name) {
+    final candidate = '$name (copy)';
+    if (candidate.length <= StickerSpecs.maxNameLength) return candidate;
+    return candidate.substring(0, StickerSpecs.maxNameLength);
   }
 
   static String? _emptyToNull(String? value) {

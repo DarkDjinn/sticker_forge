@@ -30,10 +30,12 @@ import 'package:uuid/uuid.dart';
 import '../../../app/theme/app_theme.dart';
 import '../../../app/theme/tokens.dart';
 import '../draw_layer_paint.dart';
+import '../editor_layer_summary.dart';
 import '../editor_project.dart';
 import '../editor_state.dart';
 import '../mask_ops.dart';
 import '../segmentation_service.dart' show maskFromDecodedRgba;
+import '../subject_adjust_filter.dart';
 import '../subject_geometry.dart';
 import '../text_layer_paint.dart';
 
@@ -2421,10 +2423,7 @@ class _EditorCanvasPainter extends CustomPainter {
     applyContent();
     _paintCheckerboard(canvas);
     if (tool != EditorTool.crop) {
-      _paintArtwork(canvas);
-      _paintExtraSubjects(canvas, viewScale);
-      paintDrawStrokes(canvas, project.drawStrokes, live: liveDrawStroke);
-      _paintTextLayers(canvas, viewScale);
+      _paintLayersInOrder(canvas, viewScale);
       _paintBrushCursor(canvas, viewScale);
       if (tool == EditorTool.transform && selectedImageSubjectId == null) {
         final geometry = SubjectGeometry(
@@ -2495,6 +2494,50 @@ class _EditorCanvasPainter extends CustomPainter {
         );
       }
     }
+  }
+
+  /// Bottom-to-top walk of [resolvedLayerPaintOrder]. Unknown ids are
+  /// skipped. A live draw stroke with no committed drawings still paints
+  /// after the walk so the first stroke is visible.
+  void _paintLayersInOrder(Canvas canvas, double viewScale) {
+    var paintedDrawings = false;
+    for (final id in resolvedLayerPaintOrder(project)) {
+      if (id == editorLayerPrimaryId) {
+        _paintArtwork(canvas);
+        continue;
+      }
+      if (id == editorLayerDrawingsId) {
+        paintDrawStrokes(canvas, project.drawStrokes, live: liveDrawStroke);
+        paintedDrawings = true;
+        continue;
+      }
+      final extra = _extraViewById(id);
+      if (extra != null) {
+        _paintExtraLayer(canvas, extra, viewScale);
+        continue;
+      }
+      final layer = _textLayerById(id);
+      if (layer != null) {
+        _paintOneTextLayer(canvas, layer, viewScale);
+      }
+    }
+    if (!paintedDrawings && liveDrawStroke != null) {
+      paintDrawStrokes(canvas, project.drawStrokes, live: liveDrawStroke);
+    }
+  }
+
+  ImageSubjectView? _extraViewById(String id) {
+    for (final extra in extraSubjects) {
+      if (extra.subject.id == id) return extra;
+    }
+    return null;
+  }
+
+  TextLayer? _textLayerById(String id) {
+    for (final layer in project.textLayers) {
+      if (layer.id == id) return layer;
+    }
+    return null;
   }
 
   /// The crop tool's own view of the artwork: the RAW source, untransformed,
@@ -2606,14 +2649,20 @@ class _EditorCanvasPainter extends CustomPainter {
     if (preview != null &&
         preview.mode == BrushMode.restore &&
         maskImage != null) {
-      _paintRestorePreview(canvas, geometry, preview);
+      _paintRestorePreview(
+        canvas,
+        geometry,
+        preview,
+        colorFilter: colorFilterForAdjust(project.adjust),
+      );
     }
   }
 
   void _paintSubject(Canvas canvas, SubjectGeometry geometry) {
+    final filter = colorFilterForAdjust(project.adjust);
     final mask = maskImage;
     if (mask == null) {
-      _drawThroughGeometry(canvas, sourceImage, geometry);
+      _drawThroughGeometry(canvas, sourceImage, geometry, colorFilter: filter);
       return;
     }
     canvas.save();
@@ -2631,7 +2680,7 @@ class _EditorCanvasPainter extends CustomPainter {
       sourceImage,
       geometry.sourceRect,
       geometry.destRect,
-      _imagePaint()..blendMode = BlendMode.srcIn,
+      _imagePaint(colorFilter: filter)..blendMode = BlendMode.srcIn,
     );
     canvas.restore();
     canvas.restore();
@@ -2642,9 +2691,10 @@ class _EditorCanvasPainter extends CustomPainter {
   void _paintRestorePreview(
     Canvas canvas,
     SubjectGeometry geometry,
-    _StrokePreview preview, [
+    _StrokePreview preview, {
     ui.Image? restoreSource,
-  ]) {
+    ColorFilter? colorFilter,
+  }) {
     canvas.saveLayer(_canvasFrame, Paint());
     canvas.drawPath(
       preview.toPath(),
@@ -2656,7 +2706,7 @@ class _EditorCanvasPainter extends CustomPainter {
       restoreSource ?? sourceImage,
       geometry.sourceRect,
       geometry.destRect,
-      _imagePaint()..blendMode = BlendMode.srcIn,
+      _imagePaint(colorFilter: colorFilter)..blendMode = BlendMode.srcIn,
     );
     canvas.restore();
     canvas.restore();
@@ -2665,22 +2715,25 @@ class _EditorCanvasPainter extends CustomPainter {
   void _drawThroughGeometry(
     Canvas canvas,
     ui.Image image,
-    SubjectGeometry geometry,
-  ) {
+    SubjectGeometry geometry, {
+    ColorFilter? colorFilter,
+  }) {
     canvas.save();
     geometry.applyCanvasTransform(canvas);
     canvas.drawImageRect(
       image,
       geometry.sourceRect,
       geometry.destRect,
-      _imagePaint(),
+      _imagePaint(colorFilter: colorFilter),
     );
     canvas.restore();
   }
 
   /// Medium filtering: this is the interactive preview, redrawn on every
   /// pointer event. The export renderer stays on [FilterQuality.high].
-  Paint _imagePaint() => Paint()..filterQuality = FilterQuality.medium;
+  Paint _imagePaint({ColorFilter? colorFilter}) => Paint()
+    ..filterQuality = FilterQuality.medium
+    ..colorFilter = colorFilter;
 
   Paint _strokePaint() => Paint()
     ..style = PaintingStyle.stroke
@@ -2688,23 +2741,21 @@ class _EditorCanvasPainter extends CustomPainter {
     ..strokeCap = StrokeCap.round
     ..strokeJoin = StrokeJoin.round;
 
-  void _paintTextLayers(Canvas canvas, double viewScale) {
-    for (final layer in project.textLayers) {
-      final transform = layer.id == textOverrideId
-          ? (textOverrideTransform ?? layer.transform)
-          : layer.transform;
-      final painted = _layerWithPendingBox(layer);
-      // Skip glyphs while the on-canvas field is up (text tool only), so
-      // they do not double.
-      if (layer.id != editingTextLayerId || tool != EditorTool.text) {
-        paintTextLayer(canvas, painted, transform: transform);
-      }
-      if (layer.id == selectedTextLayerId) {
-        final box = _textLayerBox(painted, transform);
-        _paintSelectionBox(canvas, box, viewScale);
-        if (tool == EditorTool.text) {
-          _paintTextBoxHandles(canvas, box, viewScale);
-        }
+  void _paintOneTextLayer(Canvas canvas, TextLayer layer, double viewScale) {
+    final transform = layer.id == textOverrideId
+        ? (textOverrideTransform ?? layer.transform)
+        : layer.transform;
+    final painted = _layerWithPendingBox(layer);
+    // Skip glyphs while the on-canvas field is up (text tool only), so
+    // they do not double.
+    if (layer.id != editingTextLayerId || tool != EditorTool.text) {
+      paintTextLayer(canvas, painted, transform: transform);
+    }
+    if (layer.id == selectedTextLayerId) {
+      final box = _textLayerBox(painted, transform);
+      _paintSelectionBox(canvas, box, viewScale);
+      if (tool == EditorTool.text) {
+        _paintTextBoxHandles(canvas, box, viewScale);
       }
     }
   }
@@ -2719,22 +2770,24 @@ class _EditorCanvasPainter extends CustomPainter {
     );
   }
 
-  void _paintExtraSubjects(Canvas canvas, double viewScale) {
-    for (final extra in extraSubjects) {
-      final transform = extra.subject.id == extraOverrideId
-          ? extraOverrideTransform ?? extra.subject.transform
-          : extra.subject.transform;
-      final geometry = SubjectGeometry(
-        sourceWidth: extra.sourceImage.width,
-        sourceHeight: extra.sourceImage.height,
-        cropRect: extra.subject.cropRect,
-        transform: transform,
-      );
-      if (!geometry.isValid) continue;
-      _paintExtraSubject(canvas, extra, geometry);
-      if (extra.subject.id == selectedImageSubjectId) {
-        _paintExtraSelection(canvas, geometry, viewScale);
-      }
+  void _paintExtraLayer(
+    Canvas canvas,
+    ImageSubjectView extra,
+    double viewScale,
+  ) {
+    final transform = extra.subject.id == extraOverrideId
+        ? extraOverrideTransform ?? extra.subject.transform
+        : extra.subject.transform;
+    final geometry = SubjectGeometry(
+      sourceWidth: extra.sourceImage.width,
+      sourceHeight: extra.sourceImage.height,
+      cropRect: extra.subject.cropRect,
+      transform: transform,
+    );
+    if (!geometry.isValid) return;
+    _paintExtraSubject(canvas, extra, geometry);
+    if (extra.subject.id == selectedImageSubjectId) {
+      _paintExtraSelection(canvas, geometry, viewScale);
     }
   }
 
@@ -2747,13 +2800,19 @@ class _EditorCanvasPainter extends CustomPainter {
     final erasing = preview != null && preview.mode == BrushMode.erase;
     if (erasing) canvas.saveLayer(_canvasFrame, Paint());
 
+    final filter = colorFilterForAdjust(extra.subject.adjust);
     final mask = extra.maskImage;
     final outline = extraOutlineImages[extra.subject.id];
     if (outline != null && mask != null) {
       _drawThroughGeometry(canvas, outline, geometry);
     }
     if (mask == null) {
-      _drawThroughGeometry(canvas, extra.sourceImage, geometry);
+      _drawThroughGeometry(
+        canvas,
+        extra.sourceImage,
+        geometry,
+        colorFilter: filter,
+      );
     } else {
       canvas.save();
       geometry.applyCanvasTransform(canvas);
@@ -2768,7 +2827,7 @@ class _EditorCanvasPainter extends CustomPainter {
         extra.sourceImage,
         geometry.sourceRect,
         geometry.destRect,
-        _imagePaint()..blendMode = BlendMode.srcIn,
+        _imagePaint(colorFilter: filter)..blendMode = BlendMode.srcIn,
       );
       canvas.restore();
       canvas.restore();
@@ -2787,7 +2846,13 @@ class _EditorCanvasPainter extends CustomPainter {
     if (preview != null &&
         preview.mode == BrushMode.restore &&
         mask != null) {
-      _paintRestorePreview(canvas, geometry, preview, extra.sourceImage);
+      _paintRestorePreview(
+        canvas,
+        geometry,
+        preview,
+        restoreSource: extra.sourceImage,
+        colorFilter: filter,
+      );
     }
   }
 
@@ -2910,6 +2975,9 @@ class _EditorCanvasPainter extends CustomPainter {
   @override
   bool shouldRepaint(covariant _EditorCanvasPainter oldDelegate) {
     return !identical(project, oldDelegate.project) ||
+        !identical(project.adjust, oldDelegate.project.adjust) ||
+        !listEquals(project.layerOrder, oldDelegate.project.layerOrder) ||
+        _extraAdjustsChanged(oldDelegate) ||
         !identical(sourceImage, oldDelegate.sourceImage) ||
         !identical(cropSourceImage, oldDelegate.cropSourceImage) ||
         editingCropRect != oldDelegate.editingCropRect ||
@@ -2950,6 +3018,19 @@ class _EditorCanvasPainter extends CustomPainter {
     final theirs = oldDelegate.extraOverrideTransform;
     if (mine == null || theirs == null) return mine != theirs;
     return !_sameTransform(mine, theirs);
+  }
+
+  bool _extraAdjustsChanged(_EditorCanvasPainter oldDelegate) {
+    if (extraSubjects.length != oldDelegate.extraSubjects.length) return true;
+    for (var i = 0; i < extraSubjects.length; i++) {
+      if (!identical(
+        extraSubjects[i].subject.adjust,
+        oldDelegate.extraSubjects[i].subject.adjust,
+      )) {
+        return true;
+      }
+    }
+    return false;
   }
 
   bool _extraOutlinesChanged(_EditorCanvasPainter oldDelegate) {

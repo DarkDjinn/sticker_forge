@@ -240,9 +240,9 @@ class PackPublisher {
       PublishKeys.publisherEmail: pack.publisherEmail ?? '',
       PublishKeys.publisherWebsite: pack.publisherWebsite ?? '',
       PublishKeys.privacyPolicyWebsite: pack.privacyPolicyWebsite ?? '',
-      PublishKeys.licenseAgreementWebsite: '',
-      PublishKeys.androidPlayStoreLink: '',
-      PublishKeys.iosAppDownloadLink: '',
+      PublishKeys.licenseAgreementWebsite: pack.licenseAgreementWebsite ?? '',
+      PublishKeys.androidPlayStoreLink: pack.playStoreLink ?? '',
+      PublishKeys.iosAppDownloadLink: pack.iosAppStoreLink ?? '',
       PublishKeys.stickers: [
         for (final sticker in pack.stickers)
           {

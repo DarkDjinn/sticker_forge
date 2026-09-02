@@ -20,6 +20,7 @@ import 'package:google_fonts/google_fonts.dart';
 
 import 'package:sticker_forge/app/di.dart';
 import 'package:sticker_forge/app/theme/app_theme.dart';
+import 'package:sticker_forge/app/theme_store.dart';
 import 'package:sticker_forge/data/file_storage_service.dart';
 import 'package:sticker_forge/domain/models.dart';
 import 'package:sticker_forge/domain/pack_validator.dart';
@@ -30,6 +31,12 @@ import 'package:sticker_forge/features/packs/widgets/pack_card.dart';
 import 'package:sticker_forge/main.dart';
 
 import 'fakes.dart';
+
+_tempThemeStoreOverride() {
+  return themeStoreProvider.overrideWithValue(
+    ThemeStore(rootProvider: Directory.systemTemp.createTemp),
+  );
+}
 
 Future<void> _endTest(WidgetTester tester) async {
   await tester.pumpWidget(const SizedBox.shrink());
@@ -59,6 +66,7 @@ void main() {
       await tester.pumpWidget(
         ProviderScope(
           overrides: [
+            _tempThemeStoreOverride(),
             packListProvider.overrideWith(
               (ref) => Stream.value(const <StickerPack>[]),
             ),
@@ -98,6 +106,7 @@ void main() {
       await tester.pumpWidget(
         ProviderScope(
           overrides: [
+            _tempThemeStoreOverride(),
             packListProvider.overrideWith((ref) => Stream.value(packs)),
           ],
           child: MaterialApp(
@@ -135,6 +144,7 @@ void main() {
           // in a "loading, retrying" limbo.
           retry: (retryCount, error) => null,
           overrides: [
+            _tempThemeStoreOverride(),
             packListProvider.overrideWith(
               (ref) => Stream<List<StickerPack>>.error('boom'),
             ),
@@ -173,6 +183,7 @@ void main() {
       await tester.pumpWidget(
         ProviderScope(
           overrides: [
+            _tempThemeStoreOverride(),
             packListProvider.overrideWith((ref) => Stream.value(packs)),
           ],
           child: MediaQuery(
@@ -215,6 +226,7 @@ void main() {
       await tester.pumpWidget(
         ProviderScope(
           overrides: [
+            _tempThemeStoreOverride(),
             packListProvider.overrideWith((ref) => controller.stream),
           ],
           child: MaterialApp(
@@ -239,6 +251,7 @@ void main() {
     (tester) async {
       final container = ProviderContainer(
         overrides: [
+          _tempThemeStoreOverride(),
           packListProvider.overrideWith(
             (ref) => Stream.value(const <StickerPack>[]),
           ),
@@ -288,6 +301,7 @@ void main() {
       await tester.pumpWidget(
         ProviderScope(
           overrides: [
+            _tempThemeStoreOverride(),
             packListProvider.overrideWith((ref) => Stream.value(packs)),
           ],
           child: MaterialApp(
@@ -323,6 +337,7 @@ void main() {
     await tester.pumpWidget(
       ProviderScope(
         overrides: [
+          _tempThemeStoreOverride(),
           packDaoProvider.overrideWithValue(fakeDao),
           packListProvider.overrideWith((ref) => Stream.value([pack])),
           packDetailProvider.overrideWith((ref, id) => Stream.value(pack)),
@@ -454,6 +469,7 @@ Future<void> _pumpList(
   await tester.pumpWidget(
     ProviderScope(
       overrides: [
+        _tempThemeStoreOverride(),
         packDaoProvider.overrideWithValue(dao),
         packListProvider.overrideWith((ref) => Stream.value([pack])),
         if (storage != null)

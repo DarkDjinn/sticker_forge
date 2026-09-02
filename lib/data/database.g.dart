@@ -132,6 +132,39 @@ class $StickerPacksTable extends StickerPacks
         type: DriftSqlType.string,
         requiredDuringInsert: false,
       );
+  static const VerificationMeta _licenseAgreementWebsiteMeta =
+      const VerificationMeta('licenseAgreementWebsite');
+  @override
+  late final GeneratedColumn<String> licenseAgreementWebsite =
+      GeneratedColumn<String>(
+        'license_agreement_website',
+        aliasedName,
+        true,
+        type: DriftSqlType.string,
+        requiredDuringInsert: false,
+      );
+  static const VerificationMeta _playStoreLinkMeta = const VerificationMeta(
+    'playStoreLink',
+  );
+  @override
+  late final GeneratedColumn<String> playStoreLink = GeneratedColumn<String>(
+    'play_store_link',
+    aliasedName,
+    true,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _iosAppStoreLinkMeta = const VerificationMeta(
+    'iosAppStoreLink',
+  );
+  @override
+  late final GeneratedColumn<String> iosAppStoreLink = GeneratedColumn<String>(
+    'ios_app_store_link',
+    aliasedName,
+    true,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+  );
   @override
   List<GeneratedColumn> get $columns => [
     identifier,
@@ -145,6 +178,9 @@ class $StickerPacksTable extends StickerPacks
     publisherEmail,
     publisherWebsite,
     privacyPolicyWebsite,
+    licenseAgreementWebsite,
+    playStoreLink,
+    iosAppStoreLink,
   ];
   @override
   String get aliasedName => _alias ?? actualTableName;
@@ -253,6 +289,33 @@ class $StickerPacksTable extends StickerPacks
         ),
       );
     }
+    if (data.containsKey('license_agreement_website')) {
+      context.handle(
+        _licenseAgreementWebsiteMeta,
+        licenseAgreementWebsite.isAcceptableOrUnknown(
+          data['license_agreement_website']!,
+          _licenseAgreementWebsiteMeta,
+        ),
+      );
+    }
+    if (data.containsKey('play_store_link')) {
+      context.handle(
+        _playStoreLinkMeta,
+        playStoreLink.isAcceptableOrUnknown(
+          data['play_store_link']!,
+          _playStoreLinkMeta,
+        ),
+      );
+    }
+    if (data.containsKey('ios_app_store_link')) {
+      context.handle(
+        _iosAppStoreLinkMeta,
+        iosAppStoreLink.isAcceptableOrUnknown(
+          data['ios_app_store_link']!,
+          _iosAppStoreLinkMeta,
+        ),
+      );
+    }
     return context;
   }
 
@@ -306,6 +369,18 @@ class $StickerPacksTable extends StickerPacks
         DriftSqlType.string,
         data['${effectivePrefix}privacy_policy_website'],
       ),
+      licenseAgreementWebsite: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}license_agreement_website'],
+      ),
+      playStoreLink: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}play_store_link'],
+      ),
+      iosAppStoreLink: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}ios_app_store_link'],
+      ),
     );
   }
 
@@ -332,6 +407,9 @@ class StickerPackRow extends DataClass implements Insertable<StickerPackRow> {
   final String? publisherEmail;
   final String? publisherWebsite;
   final String? privacyPolicyWebsite;
+  final String? licenseAgreementWebsite;
+  final String? playStoreLink;
+  final String? iosAppStoreLink;
   const StickerPackRow({
     required this.identifier,
     required this.name,
@@ -344,6 +422,9 @@ class StickerPackRow extends DataClass implements Insertable<StickerPackRow> {
     this.publisherEmail,
     this.publisherWebsite,
     this.privacyPolicyWebsite,
+    this.licenseAgreementWebsite,
+    this.playStoreLink,
+    this.iosAppStoreLink,
   });
   @override
   Map<String, Expression> toColumns(bool nullToAbsent) {
@@ -364,6 +445,17 @@ class StickerPackRow extends DataClass implements Insertable<StickerPackRow> {
     }
     if (!nullToAbsent || privacyPolicyWebsite != null) {
       map['privacy_policy_website'] = Variable<String>(privacyPolicyWebsite);
+    }
+    if (!nullToAbsent || licenseAgreementWebsite != null) {
+      map['license_agreement_website'] = Variable<String>(
+        licenseAgreementWebsite,
+      );
+    }
+    if (!nullToAbsent || playStoreLink != null) {
+      map['play_store_link'] = Variable<String>(playStoreLink);
+    }
+    if (!nullToAbsent || iosAppStoreLink != null) {
+      map['ios_app_store_link'] = Variable<String>(iosAppStoreLink);
     }
     return map;
   }
@@ -387,6 +479,15 @@ class StickerPackRow extends DataClass implements Insertable<StickerPackRow> {
       privacyPolicyWebsite: privacyPolicyWebsite == null && nullToAbsent
           ? const Value.absent()
           : Value(privacyPolicyWebsite),
+      licenseAgreementWebsite: licenseAgreementWebsite == null && nullToAbsent
+          ? const Value.absent()
+          : Value(licenseAgreementWebsite),
+      playStoreLink: playStoreLink == null && nullToAbsent
+          ? const Value.absent()
+          : Value(playStoreLink),
+      iosAppStoreLink: iosAppStoreLink == null && nullToAbsent
+          ? const Value.absent()
+          : Value(iosAppStoreLink),
     );
   }
 
@@ -409,6 +510,11 @@ class StickerPackRow extends DataClass implements Insertable<StickerPackRow> {
       privacyPolicyWebsite: serializer.fromJson<String?>(
         json['privacyPolicyWebsite'],
       ),
+      licenseAgreementWebsite: serializer.fromJson<String?>(
+        json['licenseAgreementWebsite'],
+      ),
+      playStoreLink: serializer.fromJson<String?>(json['playStoreLink']),
+      iosAppStoreLink: serializer.fromJson<String?>(json['iosAppStoreLink']),
     );
   }
   @override
@@ -426,6 +532,11 @@ class StickerPackRow extends DataClass implements Insertable<StickerPackRow> {
       'publisherEmail': serializer.toJson<String?>(publisherEmail),
       'publisherWebsite': serializer.toJson<String?>(publisherWebsite),
       'privacyPolicyWebsite': serializer.toJson<String?>(privacyPolicyWebsite),
+      'licenseAgreementWebsite': serializer.toJson<String?>(
+        licenseAgreementWebsite,
+      ),
+      'playStoreLink': serializer.toJson<String?>(playStoreLink),
+      'iosAppStoreLink': serializer.toJson<String?>(iosAppStoreLink),
     };
   }
 
@@ -441,6 +552,9 @@ class StickerPackRow extends DataClass implements Insertable<StickerPackRow> {
     Value<String?> publisherEmail = const Value.absent(),
     Value<String?> publisherWebsite = const Value.absent(),
     Value<String?> privacyPolicyWebsite = const Value.absent(),
+    Value<String?> licenseAgreementWebsite = const Value.absent(),
+    Value<String?> playStoreLink = const Value.absent(),
+    Value<String?> iosAppStoreLink = const Value.absent(),
   }) => StickerPackRow(
     identifier: identifier ?? this.identifier,
     name: name ?? this.name,
@@ -459,6 +573,15 @@ class StickerPackRow extends DataClass implements Insertable<StickerPackRow> {
     privacyPolicyWebsite: privacyPolicyWebsite.present
         ? privacyPolicyWebsite.value
         : this.privacyPolicyWebsite,
+    licenseAgreementWebsite: licenseAgreementWebsite.present
+        ? licenseAgreementWebsite.value
+        : this.licenseAgreementWebsite,
+    playStoreLink: playStoreLink.present
+        ? playStoreLink.value
+        : this.playStoreLink,
+    iosAppStoreLink: iosAppStoreLink.present
+        ? iosAppStoreLink.value
+        : this.iosAppStoreLink,
   );
   StickerPackRow copyWithCompanion(StickerPacksCompanion data) {
     return StickerPackRow(
@@ -487,6 +610,15 @@ class StickerPackRow extends DataClass implements Insertable<StickerPackRow> {
       privacyPolicyWebsite: data.privacyPolicyWebsite.present
           ? data.privacyPolicyWebsite.value
           : this.privacyPolicyWebsite,
+      licenseAgreementWebsite: data.licenseAgreementWebsite.present
+          ? data.licenseAgreementWebsite.value
+          : this.licenseAgreementWebsite,
+      playStoreLink: data.playStoreLink.present
+          ? data.playStoreLink.value
+          : this.playStoreLink,
+      iosAppStoreLink: data.iosAppStoreLink.present
+          ? data.iosAppStoreLink.value
+          : this.iosAppStoreLink,
     );
   }
 
@@ -503,7 +635,10 @@ class StickerPackRow extends DataClass implements Insertable<StickerPackRow> {
           ..write('updatedAt: $updatedAt, ')
           ..write('publisherEmail: $publisherEmail, ')
           ..write('publisherWebsite: $publisherWebsite, ')
-          ..write('privacyPolicyWebsite: $privacyPolicyWebsite')
+          ..write('privacyPolicyWebsite: $privacyPolicyWebsite, ')
+          ..write('licenseAgreementWebsite: $licenseAgreementWebsite, ')
+          ..write('playStoreLink: $playStoreLink, ')
+          ..write('iosAppStoreLink: $iosAppStoreLink')
           ..write(')'))
         .toString();
   }
@@ -521,6 +656,9 @@ class StickerPackRow extends DataClass implements Insertable<StickerPackRow> {
     publisherEmail,
     publisherWebsite,
     privacyPolicyWebsite,
+    licenseAgreementWebsite,
+    playStoreLink,
+    iosAppStoreLink,
   );
   @override
   bool operator ==(Object other) =>
@@ -536,7 +674,10 @@ class StickerPackRow extends DataClass implements Insertable<StickerPackRow> {
           other.updatedAt == this.updatedAt &&
           other.publisherEmail == this.publisherEmail &&
           other.publisherWebsite == this.publisherWebsite &&
-          other.privacyPolicyWebsite == this.privacyPolicyWebsite);
+          other.privacyPolicyWebsite == this.privacyPolicyWebsite &&
+          other.licenseAgreementWebsite == this.licenseAgreementWebsite &&
+          other.playStoreLink == this.playStoreLink &&
+          other.iosAppStoreLink == this.iosAppStoreLink);
 }
 
 class StickerPacksCompanion extends UpdateCompanion<StickerPackRow> {
@@ -551,6 +692,9 @@ class StickerPacksCompanion extends UpdateCompanion<StickerPackRow> {
   final Value<String?> publisherEmail;
   final Value<String?> publisherWebsite;
   final Value<String?> privacyPolicyWebsite;
+  final Value<String?> licenseAgreementWebsite;
+  final Value<String?> playStoreLink;
+  final Value<String?> iosAppStoreLink;
   final Value<int> rowid;
   const StickerPacksCompanion({
     this.identifier = const Value.absent(),
@@ -564,6 +708,9 @@ class StickerPacksCompanion extends UpdateCompanion<StickerPackRow> {
     this.publisherEmail = const Value.absent(),
     this.publisherWebsite = const Value.absent(),
     this.privacyPolicyWebsite = const Value.absent(),
+    this.licenseAgreementWebsite = const Value.absent(),
+    this.playStoreLink = const Value.absent(),
+    this.iosAppStoreLink = const Value.absent(),
     this.rowid = const Value.absent(),
   });
   StickerPacksCompanion.insert({
@@ -578,6 +725,9 @@ class StickerPacksCompanion extends UpdateCompanion<StickerPackRow> {
     this.publisherEmail = const Value.absent(),
     this.publisherWebsite = const Value.absent(),
     this.privacyPolicyWebsite = const Value.absent(),
+    this.licenseAgreementWebsite = const Value.absent(),
+    this.playStoreLink = const Value.absent(),
+    this.iosAppStoreLink = const Value.absent(),
     this.rowid = const Value.absent(),
   }) : identifier = Value(identifier),
        name = Value(name),
@@ -598,6 +748,9 @@ class StickerPacksCompanion extends UpdateCompanion<StickerPackRow> {
     Expression<String>? publisherEmail,
     Expression<String>? publisherWebsite,
     Expression<String>? privacyPolicyWebsite,
+    Expression<String>? licenseAgreementWebsite,
+    Expression<String>? playStoreLink,
+    Expression<String>? iosAppStoreLink,
     Expression<int>? rowid,
   }) {
     return RawValuesInsertable({
@@ -613,6 +766,10 @@ class StickerPacksCompanion extends UpdateCompanion<StickerPackRow> {
       if (publisherWebsite != null) 'publisher_website': publisherWebsite,
       if (privacyPolicyWebsite != null)
         'privacy_policy_website': privacyPolicyWebsite,
+      if (licenseAgreementWebsite != null)
+        'license_agreement_website': licenseAgreementWebsite,
+      if (playStoreLink != null) 'play_store_link': playStoreLink,
+      if (iosAppStoreLink != null) 'ios_app_store_link': iosAppStoreLink,
       if (rowid != null) 'rowid': rowid,
     });
   }
@@ -629,6 +786,9 @@ class StickerPacksCompanion extends UpdateCompanion<StickerPackRow> {
     Value<String?>? publisherEmail,
     Value<String?>? publisherWebsite,
     Value<String?>? privacyPolicyWebsite,
+    Value<String?>? licenseAgreementWebsite,
+    Value<String?>? playStoreLink,
+    Value<String?>? iosAppStoreLink,
     Value<int>? rowid,
   }) {
     return StickerPacksCompanion(
@@ -643,6 +803,10 @@ class StickerPacksCompanion extends UpdateCompanion<StickerPackRow> {
       publisherEmail: publisherEmail ?? this.publisherEmail,
       publisherWebsite: publisherWebsite ?? this.publisherWebsite,
       privacyPolicyWebsite: privacyPolicyWebsite ?? this.privacyPolicyWebsite,
+      licenseAgreementWebsite:
+          licenseAgreementWebsite ?? this.licenseAgreementWebsite,
+      playStoreLink: playStoreLink ?? this.playStoreLink,
+      iosAppStoreLink: iosAppStoreLink ?? this.iosAppStoreLink,
       rowid: rowid ?? this.rowid,
     );
   }
@@ -685,6 +849,17 @@ class StickerPacksCompanion extends UpdateCompanion<StickerPackRow> {
         privacyPolicyWebsite.value,
       );
     }
+    if (licenseAgreementWebsite.present) {
+      map['license_agreement_website'] = Variable<String>(
+        licenseAgreementWebsite.value,
+      );
+    }
+    if (playStoreLink.present) {
+      map['play_store_link'] = Variable<String>(playStoreLink.value);
+    }
+    if (iosAppStoreLink.present) {
+      map['ios_app_store_link'] = Variable<String>(iosAppStoreLink.value);
+    }
     if (rowid.present) {
       map['rowid'] = Variable<int>(rowid.value);
     }
@@ -705,6 +880,9 @@ class StickerPacksCompanion extends UpdateCompanion<StickerPackRow> {
           ..write('publisherEmail: $publisherEmail, ')
           ..write('publisherWebsite: $publisherWebsite, ')
           ..write('privacyPolicyWebsite: $privacyPolicyWebsite, ')
+          ..write('licenseAgreementWebsite: $licenseAgreementWebsite, ')
+          ..write('playStoreLink: $playStoreLink, ')
+          ..write('iosAppStoreLink: $iosAppStoreLink, ')
           ..write('rowid: $rowid')
           ..write(')'))
         .toString();
@@ -1235,6 +1413,9 @@ typedef $$StickerPacksTableCreateCompanionBuilder =
       Value<String?> publisherEmail,
       Value<String?> publisherWebsite,
       Value<String?> privacyPolicyWebsite,
+      Value<String?> licenseAgreementWebsite,
+      Value<String?> playStoreLink,
+      Value<String?> iosAppStoreLink,
       Value<int> rowid,
     });
 typedef $$StickerPacksTableUpdateCompanionBuilder =
@@ -1250,6 +1431,9 @@ typedef $$StickerPacksTableUpdateCompanionBuilder =
       Value<String?> publisherEmail,
       Value<String?> publisherWebsite,
       Value<String?> privacyPolicyWebsite,
+      Value<String?> licenseAgreementWebsite,
+      Value<String?> playStoreLink,
+      Value<String?> iosAppStoreLink,
       Value<int> rowid,
     });
 
@@ -1338,6 +1522,21 @@ class $$StickerPacksTableFilterComposer
 
   ColumnFilters<String> get privacyPolicyWebsite => $composableBuilder(
     column: $table.privacyPolicyWebsite,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get licenseAgreementWebsite => $composableBuilder(
+    column: $table.licenseAgreementWebsite,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get playStoreLink => $composableBuilder(
+    column: $table.playStoreLink,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get iosAppStoreLink => $composableBuilder(
+    column: $table.iosAppStoreLink,
     builder: (column) => ColumnFilters(column),
   );
 
@@ -1430,6 +1629,21 @@ class $$StickerPacksTableOrderingComposer
     column: $table.privacyPolicyWebsite,
     builder: (column) => ColumnOrderings(column),
   );
+
+  ColumnOrderings<String> get licenseAgreementWebsite => $composableBuilder(
+    column: $table.licenseAgreementWebsite,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get playStoreLink => $composableBuilder(
+    column: $table.playStoreLink,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get iosAppStoreLink => $composableBuilder(
+    column: $table.iosAppStoreLink,
+    builder: (column) => ColumnOrderings(column),
+  );
 }
 
 class $$StickerPacksTableAnnotationComposer
@@ -1485,6 +1699,21 @@ class $$StickerPacksTableAnnotationComposer
 
   GeneratedColumn<String> get privacyPolicyWebsite => $composableBuilder(
     column: $table.privacyPolicyWebsite,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get licenseAgreementWebsite => $composableBuilder(
+    column: $table.licenseAgreementWebsite,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get playStoreLink => $composableBuilder(
+    column: $table.playStoreLink,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get iosAppStoreLink => $composableBuilder(
+    column: $table.iosAppStoreLink,
     builder: (column) => column,
   );
 
@@ -1553,6 +1782,9 @@ class $$StickerPacksTableTableManager
                 Value<String?> publisherEmail = const Value.absent(),
                 Value<String?> publisherWebsite = const Value.absent(),
                 Value<String?> privacyPolicyWebsite = const Value.absent(),
+                Value<String?> licenseAgreementWebsite = const Value.absent(),
+                Value<String?> playStoreLink = const Value.absent(),
+                Value<String?> iosAppStoreLink = const Value.absent(),
                 Value<int> rowid = const Value.absent(),
               }) => StickerPacksCompanion(
                 identifier: identifier,
@@ -1566,6 +1798,9 @@ class $$StickerPacksTableTableManager
                 publisherEmail: publisherEmail,
                 publisherWebsite: publisherWebsite,
                 privacyPolicyWebsite: privacyPolicyWebsite,
+                licenseAgreementWebsite: licenseAgreementWebsite,
+                playStoreLink: playStoreLink,
+                iosAppStoreLink: iosAppStoreLink,
                 rowid: rowid,
               ),
           createCompanionCallback:
@@ -1581,6 +1816,9 @@ class $$StickerPacksTableTableManager
                 Value<String?> publisherEmail = const Value.absent(),
                 Value<String?> publisherWebsite = const Value.absent(),
                 Value<String?> privacyPolicyWebsite = const Value.absent(),
+                Value<String?> licenseAgreementWebsite = const Value.absent(),
+                Value<String?> playStoreLink = const Value.absent(),
+                Value<String?> iosAppStoreLink = const Value.absent(),
                 Value<int> rowid = const Value.absent(),
               }) => StickerPacksCompanion.insert(
                 identifier: identifier,
@@ -1594,6 +1832,9 @@ class $$StickerPacksTableTableManager
                 publisherEmail: publisherEmail,
                 publisherWebsite: publisherWebsite,
                 privacyPolicyWebsite: privacyPolicyWebsite,
+                licenseAgreementWebsite: licenseAgreementWebsite,
+                playStoreLink: playStoreLink,
+                iosAppStoreLink: iosAppStoreLink,
                 rowid: rowid,
               ),
           withReferenceMapper: (p0) => p0

@@ -21,6 +21,7 @@ import 'package:sticker_forge/data/pack_dao.dart';
 import 'package:sticker_forge/domain/models.dart';
 import 'package:sticker_forge/features/export/animated_frame_extractor.dart';
 import 'package:sticker_forge/features/export/animated_sticker_import_service.dart';
+import 'package:sticker_forge/features/export/animated_sticker_trim_service.dart';
 import 'package:sticker_forge/features/export/animated_webp_encoder.dart';
 import 'package:sticker_forge/features/export/pack_publisher.dart';
 import 'package:sticker_forge/features/export/sticker_import_service.dart';
@@ -39,6 +40,14 @@ typedef UpdatePackMetadataCall = ({
   String? publisherEmail,
   String? publisherWebsite,
   String? privacyPolicyWebsite,
+  String? licenseAgreementWebsite,
+  String? playStoreLink,
+  String? iosAppStoreLink,
+});
+typedef CopyStickerToPackCall = ({
+  String fromPackId,
+  String stickerId,
+  String toPackId,
 });
 
 /// Records every mutation instead of touching a database. [watchAllPacks]
@@ -67,6 +76,8 @@ class FakePackDao extends PackDao {
   final List<ReorderStickersCall> reorderStickersCalls = [];
   final List<UpdatePackMetadataCall> updatePackMetadataCalls = [];
   final List<String> deletePackCalls = [];
+  final List<String> duplicatePackCalls = [];
+  final List<CopyStickerToPackCall> copyStickerToPackCalls = [];
 
   @override
   Stream<List<StickerPack>> watchAllPacks() => _packsStream;
@@ -106,6 +117,9 @@ class FakePackDao extends PackDao {
     String? publisherEmail,
     String? publisherWebsite,
     String? privacyPolicyWebsite,
+    String? licenseAgreementWebsite,
+    String? playStoreLink,
+    String? iosAppStoreLink,
   }) async {
     updatePackMetadataCalls.add((
       packId: identifier,
@@ -115,12 +129,35 @@ class FakePackDao extends PackDao {
       publisherEmail: publisherEmail,
       publisherWebsite: publisherWebsite,
       privacyPolicyWebsite: privacyPolicyWebsite,
+      licenseAgreementWebsite: licenseAgreementWebsite,
+      playStoreLink: playStoreLink,
+      iosAppStoreLink: iosAppStoreLink,
     ));
   }
 
   @override
   Future<void> deletePack(String identifier) async {
     deletePackCalls.add(identifier);
+  }
+
+  @override
+  Future<String> duplicatePack(String identifier) async {
+    duplicatePackCalls.add(identifier);
+    return 'copy-of-$identifier';
+  }
+
+  @override
+  Future<String> copyStickerToPack({
+    required String fromPackId,
+    required String stickerId,
+    required String toPackId,
+  }) async {
+    copyStickerToPackCalls.add((
+      fromPackId: fromPackId,
+      stickerId: stickerId,
+      toPackId: toPackId,
+    ));
+    return 'copied-$stickerId';
   }
 }
 
@@ -249,6 +286,55 @@ class FakeAnimatedStickerImportService extends AnimatedStickerImportService {
     if (sticker == null) {
       throw StateError(
         'FakeAnimatedStickerImportService.importResult was not set',
+      );
+    }
+    return sticker;
+  }
+}
+
+/// Records every [retrimAnimatedSticker] call. Used by pack-detail tests
+/// so a Trim tap never hits the real extract/encode path.
+class FakeAnimatedStickerTrimService extends AnimatedStickerTrimService {
+  FakeAnimatedStickerTrimService({
+    this.retrimResult,
+    this.retrimError,
+    this.retrimDelay = Duration.zero,
+  }) : super(
+         extractor: const AnimatedFrameExtractor(),
+         encoder: AnimatedWebPEncoder(),
+         storage: FileStorageService(
+           rootProvider: () async => Directory.systemTemp,
+         ),
+         dao: PackDao(AppDatabase(NativeDatabase.memory())),
+       );
+
+  Sticker? retrimResult;
+  AnimatedStickerTrimException? retrimError;
+  Duration retrimDelay;
+
+  final List<({String packIdentifier, String stickerId, int startMs, int? endMs})>
+      retrimCalls = [];
+
+  @override
+  Future<Sticker> retrimAnimatedSticker({
+    required String packIdentifier,
+    required String stickerId,
+    int startMs = 0,
+    int? endMs,
+  }) async {
+    retrimCalls.add((
+      packIdentifier: packIdentifier,
+      stickerId: stickerId,
+      startMs: startMs,
+      endMs: endMs,
+    ));
+    if (retrimDelay > Duration.zero) await Future<void>.delayed(retrimDelay);
+    final error = retrimError;
+    if (error != null) throw error;
+    final sticker = retrimResult;
+    if (sticker == null) {
+      throw StateError(
+        'FakeAnimatedStickerTrimService.retrimResult was not set',
       );
     }
     return sticker;

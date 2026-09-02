@@ -19,6 +19,7 @@ import 'package:sticker_forge/data/database.dart';
 import 'package:sticker_forge/data/file_storage_service.dart';
 import 'package:sticker_forge/data/pack_dao.dart';
 import 'package:sticker_forge/domain/models.dart';
+import 'package:sticker_forge/features/editor/editor_layer_summary.dart';
 import 'package:sticker_forge/features/editor/editor_project.dart';
 import 'package:sticker_forge/features/editor/editor_state.dart';
 import 'package:sticker_forge/features/editor/mask_ops.dart';
@@ -1270,9 +1271,8 @@ void main() {
 
     test('fails loudly when the sticker has no project to re-edit', () async {
       final importedPath = '${tempDir.path}/$_stickerId.webp';
-      await File(importedPath).writeAsBytes(
-        await _buildPngBytes(_sourceSide, _sourceSide),
-      );
+      await File(importedPath)
+          .writeAsBytes(await _buildPngBytes(_sourceSide, _sourceSide));
 
       final dao = PackDao(db);
       await dao.createPack(
@@ -1370,5 +1370,151 @@ void main() {
         throwsA(isA<StateError>()),
       );
     });
+  });
+
+  group('adjust, z-order, duplicate, align, cutout refine', () {
+    test('setSubjectAdjust on primary persists and undo restores', () async {
+      final container = buildContainer(_FakeSegmentationService());
+      final args = newStickerArgs();
+      final controller = await openEditor(container, args);
+
+      const graded = SubjectAdjust(brightness: 0.25, contrast: 1.2);
+      controller.setSubjectAdjust(graded);
+
+      var session = sessionOf(container, args);
+      expect(session.project.adjust.brightness, 0.25);
+      expect(session.project.adjust.contrast, 1.2);
+      expect(session.canUndo, isTrue);
+
+      await controller.undo();
+      session = sessionOf(container, args);
+      expect(session.project.adjust.isIdentity, isTrue);
+    });
+
+    test(
+      'setSubjectAdjust on a selected extra persists extra.adjust',
+      () async {
+        final container = buildContainer(_FakeSegmentationService());
+        final args = newStickerArgs();
+        final controller = await openEditor(container, args);
+        await controller.addImageSubject(
+          await _buildPngBytes(_sourceSide, _sourceSide),
+        );
+
+        const graded = SubjectAdjust(saturation: 1.5);
+        controller.setSubjectAdjust(graded);
+
+        final session = sessionOf(container, args);
+        expect(session.project.adjust.isIdentity, isTrue);
+        expect(session.project.imageSubjects.single.adjust.saturation, 1.5);
+      },
+    );
+
+    test(
+      'setLayerOrder persists and resolvedLayerPaintOrder starts with t1',
+      () async {
+        final container = buildContainer(_FakeSegmentationService());
+        final args = newStickerArgs();
+        final controller = await openEditor(container, args);
+
+        final t1 = controller.addTextLayer();
+        controller.setLayerOrder([t1, 'primary']);
+
+        final session = sessionOf(container, args);
+        expect(session.project.layerOrder, [t1, 'primary']);
+        expect(resolvedLayerPaintOrder(session.project).first, t1);
+      },
+    );
+
+    test(
+      'duplicateSelectedLayer on a text layer yields a new id and +1 count',
+      () async {
+        final container = buildContainer(_FakeSegmentationService());
+        final args = newStickerArgs();
+        final controller = await openEditor(container, args);
+
+        final originalId = controller.addTextLayer();
+        expect(sessionOf(container, args).project.textLayers, hasLength(1));
+
+        final copyId = await controller.duplicateSelectedLayer();
+        final session = sessionOf(container, args);
+        expect(copyId, isNot(originalId));
+        expect(session.project.textLayers, hasLength(2));
+        expect(session.selectedTextLayerId, copyId);
+        expect(session.project.textLayers.last.id, copyId);
+        expect(session.project.textLayers.last.transform.offset.dx, 256.0 + 16);
+        expect(session.project.textLayers.last.transform.offset.dy, 256.0 + 16);
+      },
+    );
+
+    test('alignSelectedSubject(center) zeros the offset', () async {
+      final container = buildContainer(_FakeSegmentationService());
+      final args = newStickerArgs();
+      final controller = await openEditor(container, args);
+
+      controller.setSubjectTransform(
+        const LayerTransform(offset: ui.Offset(40, -18)),
+      );
+      expect(sessionOf(container, args).project.subjectTransform.offset.dx, 40);
+
+      controller.alignSelectedSubject(SubjectAlign.center);
+      final offset = sessionOf(container, args).project.subjectTransform.offset;
+      expect(offset.dx, closeTo(0, 0.001));
+      expect(offset.dy, closeTo(0, 0.001));
+    });
+
+    test('invertSelectedMask flips a live mask', () async {
+      final baseMask = _patternMask(_sourceSide * _sourceSide);
+      final segmentation = _FakeSegmentationService(
+        available: true,
+        onSegment: (rgba, width, height) async =>
+            SegmentationResult(mask: baseMask, width: width, height: height),
+      );
+      final container = buildContainer(segmentation);
+      final args = newStickerArgs();
+      final controller = await openEditor(container, args);
+      await settle(container, args);
+
+      final before = await _maskBytesOf(sessionOf(container, args).maskImage!);
+      await controller.invertSelectedMask();
+      final after = await _maskBytesOf(sessionOf(container, args).maskImage!);
+      expect(after[0], 255 - before[0]);
+      expect(after[4 * _sourceSide + 4], 255 - before[4 * _sourceSide + 4]);
+    });
+
+    test(
+      'invert of a full mask is empty; feather/keep no-op without a mask',
+      () async {
+        final container = buildContainer(_FakeSegmentationService());
+        final args = newStickerArgs();
+        final controller = await openEditor(container, args);
+
+        await controller.featherSelectedMask();
+        await controller.keepSelectedMaskComponent(0, 0);
+        expect(sessionOf(container, args).canUndo, isFalse);
+        expect(sessionOf(container, args).maskImage, isNull);
+
+        await controller.invertSelectedMask();
+        final inverted = await _maskBytesOf(
+          sessionOf(container, args).maskImage!,
+        );
+        expect(maskIsEmpty(inverted), isTrue);
+        expect(sessionOf(container, args).canUndo, isTrue);
+      },
+    );
+
+    test(
+      'duplicateSelectedLayer throws when only the primary is selected',
+      () async {
+        final container = buildContainer(_FakeSegmentationService());
+        final args = newStickerArgs();
+        final controller = await openEditor(container, args);
+
+        await expectLater(
+          controller.duplicateSelectedLayer(),
+          throwsA(isA<StateError>()),
+        );
+      },
+    );
   });
 }

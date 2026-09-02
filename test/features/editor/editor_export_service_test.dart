@@ -819,6 +819,58 @@ void main() {
       },
     );
 
+    test(
+      'brightness 1 adjust exports near-white subject interior',
+      () async {
+        await saveAsset(
+          'source.png',
+          await _solidPng(8, 8, color: const ui.Color(0xFF204080)),
+        );
+
+        final rgba = await service.renderRgba(
+          packId,
+          stickerId,
+          const EditorProject(
+            sourceImageName: 'source.png',
+            adjust: SubjectAdjust(brightness: 1),
+          ),
+        );
+
+        expect(_alphaAt(rgba, 256, 256), 255);
+        expect(_redAt(rgba, 256, 256), greaterThanOrEqualTo(240));
+        expect(_greenAt(rgba, 256, 256), greaterThanOrEqualTo(240));
+        expect(_blueAt(rgba, 256, 256), greaterThanOrEqualTo(240));
+      },
+    );
+
+    test('layerOrder paints primary above an extra', () async {
+      await saveAsset(
+        'source.png',
+        await _solidPng(8, 8, color: const ui.Color(0xFF0000FF)),
+      );
+      await saveAsset(
+        'subject_extra.png',
+        await _solidPng(8, 8, color: const ui.Color(0xFFFF0000)),
+      );
+
+      final rgba = await service.renderRgba(
+        packId,
+        stickerId,
+        const EditorProject(
+          sourceImageName: 'source.png',
+          imageSubjects: [
+            ImageSubject(id: 'extra', sourceImageName: 'subject_extra.png'),
+          ],
+          layerOrder: ['extra', 'primary'],
+        ),
+      );
+
+      // Default order paints the extra (red) last; stored order puts
+      // primary (blue) on top.
+      expect(_blueAt(rgba, 256, 256), greaterThan(200));
+      expect(_redAt(rgba, 256, 256), lessThan(50));
+    });
+
     test('empty mask and no text throws empty_sticker', () async {
       const side = 8;
       await saveAsset('source.png', await _solidPng(side, side));

@@ -960,6 +960,64 @@ void main() {
   );
 
   testWidgets(
+    'setLayerOrder below primary paints the extra under the photo',
+    (tester) async {
+      final harness = await pumpCanvas(tester);
+      late String extraId;
+      await tester.runAsync(() async {
+        extraId = await harness.controller.addImageSubject(extraPng);
+      });
+      harness.controller.setLayerOrder([extraId, 'primary']);
+      await tester.pump();
+
+      // Extra is magenta and covers the frame by default; under the primary
+      // the probe reads the patterned source, not _extraFill.
+      const i = 3 * _sourceSide + 2;
+      _expectPaintedColor(
+        await _capturePainted(tester),
+        _sourcePixelCentre(2, 3),
+        Color.fromARGB(255, (i * 7) % 256, (i * 13) % 256, (i * 29) % 256),
+      );
+
+      await _endTest(tester);
+    },
+  );
+
+  testWidgets(
+    'subject adjust brightness paints the primary near-white; identity '
+    'keeps source colours',
+    (tester) async {
+      final harness = await pumpCanvas(tester);
+
+      const i = 3 * _sourceSide + 2;
+      final identityColor = Color.fromARGB(
+        255,
+        (i * 7) % 256,
+        (i * 13) % 256,
+        (i * 29) % 256,
+      );
+      final probe = _sourcePixelCentre(2, 3);
+
+      _expectPaintedColor(await _capturePainted(tester), probe, identityColor);
+
+      harness.controller.setSubjectAdjust(const SubjectAdjust(brightness: 1));
+      await tester.pump();
+
+      final bright = await _capturePainted(tester);
+      final base = (probe.dy.floor() * 512 + probe.dx.floor()) * 4;
+      expect(bright[base], greaterThanOrEqualTo(240), reason: 'red');
+      expect(bright[base + 1], greaterThanOrEqualTo(240), reason: 'green');
+      expect(bright[base + 2], greaterThanOrEqualTo(240), reason: 'blue');
+
+      harness.controller.setSubjectAdjust(const SubjectAdjust());
+      await tester.pump();
+      _expectPaintedColor(await _capturePainted(tester), probe, identityColor);
+
+      await _endTest(tester);
+    },
+  );
+
+  testWidgets(
     'an image-tool drag commits one extra transform, undoable in one step',
     (tester) async {
       final harness = await pumpCanvas(tester);

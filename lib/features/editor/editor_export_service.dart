@@ -13,6 +13,7 @@ import '../../domain/models.dart';
 import '../../domain/sticker_specs.dart';
 import '../export/webp_encoder.dart';
 import 'draw_layer_paint.dart';
+import 'editor_layer_summary.dart';
 import 'editor_project.dart';
 import 'mask_ops.dart';
 import 'subject_geometry.dart';
@@ -48,9 +49,10 @@ class EditorExportService {
   /// keep emojis/sortOrder/accessibilityText, replace filePath bytes and
   /// projectJson; new row: sortOrder = max+1, emojis empty).
   ///
-  /// Render order (all in 512-space): transparent canvas → primary outline
-  /// + primary subject → extra [EditorProject.imageSubjects] (each with the
-  /// global outline when enabled and that extra has a mask) → text layers.
+  /// Render order (all in 512-space): transparent canvas, then layers in
+  /// [resolvedLayerPaintOrder] (default primary outline+subject → extras →
+  /// drawings → text). Each photo's RGBA is graded with [SubjectAdjust]
+  /// before masking.
   /// Throws [EditorExportException] 'empty_sticker' ("This sticker is empty
   /// — restore some of the image first") when the final RGBA is fully
   /// transparent.
@@ -138,17 +140,12 @@ class EditorExportService {
       );
 
       final sourceRgba = await _toStraightRgba(sourceImage);
-      if (mask != null) {
-        final maskedRgba = Uint8List.fromList(sourceRgba);
-        applyMaskInPlace(maskedRgba, mask);
-        subjectImage = await _imageFromRgba(
-          maskedRgba,
-          sourceImage.width,
-          sourceImage.height,
-        );
-      } else {
-        subjectImage = sourceImage;
-      }
+      subjectImage = await _subjectImageFromSource(
+        sourceImage: sourceImage,
+        sourceRgba: sourceRgba,
+        mask: mask,
+        adjust: project.adjust,
+      );
 
       final geometry = SubjectGeometry.of(project, sourceImage);
       if (!geometry.isValid) {
@@ -181,28 +178,42 @@ class EditorExportService {
       final recorder = ui.PictureRecorder();
       final canvas = ui.Canvas(recorder);
 
-      if (outlineImage != null) {
-        _drawSubjectLayer(canvas, outlineImage, geometry);
-      }
-      _drawSubjectLayer(canvas, subjectImage, geometry);
-
       final extraDisposables = <ui.Image>[];
       try {
-        for (final extra in project.imageSubjects) {
-          await _drawImageSubject(
-            canvas,
-            packIdentifier,
-            stickerId,
-            project,
-            extra,
-            extraDisposables,
-          );
-        }
-
-        paintDrawStrokes(canvas, project.drawStrokes);
-
-        for (final layer in project.textLayers) {
-          paintTextLayerOnUiCanvas(canvas, layer);
+        final extraById = <String, ImageSubject>{
+          for (final extra in project.imageSubjects) extra.id: extra,
+        };
+        final textById = <String, TextLayer>{
+          for (final layer in project.textLayers) layer.id: layer,
+        };
+        for (final id in resolvedLayerPaintOrder(project)) {
+          if (id == editorLayerPrimaryId) {
+            if (outlineImage != null) {
+              _drawSubjectLayer(canvas, outlineImage, geometry);
+            }
+            _drawSubjectLayer(canvas, subjectImage, geometry);
+            continue;
+          }
+          if (id == editorLayerDrawingsId) {
+            paintDrawStrokes(canvas, project.drawStrokes);
+            continue;
+          }
+          final extra = extraById[id];
+          if (extra != null) {
+            await _drawImageSubject(
+              canvas,
+              packIdentifier,
+              stickerId,
+              project,
+              extra,
+              extraDisposables,
+            );
+            continue;
+          }
+          final textLayer = textById[id];
+          if (textLayer != null) {
+            paintTextLayerOnUiCanvas(canvas, textLayer);
+          }
         }
       } finally {
         for (final image in extraDisposables) {
@@ -382,6 +393,56 @@ class EditorExportService {
 
   // --- Drawing ------------------------------------------------------------
 
+  /// Grades [sourceRgba] with [adjust] (copy + [applyAdjustInPlace] when not
+  /// identity), then applies [mask] if present, and returns a drawable
+  /// [ui.Image]. Identity + no mask reuses [sourceImage]. When [disposables]
+  /// is set (extras), newly created images are appended so the caller can
+  /// dispose them; the primary path leaves disposal to [renderRgba].
+  Future<ui.Image> _subjectImageFromSource({
+    required ui.Image sourceImage,
+    required Uint8List sourceRgba,
+    required Uint8List? mask,
+    required SubjectAdjust adjust,
+    List<ui.Image>? disposables,
+  }) async {
+    final gradedRgba = _adjustedRgba(sourceRgba, adjust);
+    if (mask != null) {
+      final maskedRgba = Uint8List.fromList(gradedRgba);
+      applyMaskInPlace(maskedRgba, mask);
+      final image = await _imageFromRgba(
+        maskedRgba,
+        sourceImage.width,
+        sourceImage.height,
+      );
+      disposables?.add(image);
+      return image;
+    }
+    if (!identical(gradedRgba, sourceRgba)) {
+      final image = await _imageFromRgba(
+        gradedRgba,
+        sourceImage.width,
+        sourceImage.height,
+      );
+      disposables?.add(image);
+      return image;
+    }
+    return sourceImage;
+  }
+
+  /// Copy + [applyAdjustInPlace] when [adjust] is not identity; otherwise
+  /// returns [sourceRgba] unchanged so identity stays a no-op.
+  Uint8List _adjustedRgba(Uint8List sourceRgba, SubjectAdjust adjust) {
+    if (adjust.isIdentity) return sourceRgba;
+    final copy = Uint8List.fromList(sourceRgba);
+    applyAdjustInPlace(
+      copy,
+      brightness: adjust.brightness,
+      contrast: adjust.contrast,
+      saturation: adjust.saturation,
+    );
+    return copy;
+  }
+
   /// Draws [image] (the masked subject or the outline raster, both living in
   /// source space) through the shared frozen render chain: crop subrect,
   /// contain-fit, subject transform about the 512-space canvas centre.
@@ -424,19 +485,13 @@ class EditorExportService {
     );
 
     final sourceRgba = await _toStraightRgba(sourceImage);
-    final ui.Image subjectImage;
-    if (mask != null) {
-      final maskedRgba = Uint8List.fromList(sourceRgba);
-      applyMaskInPlace(maskedRgba, mask);
-      subjectImage = await _imageFromRgba(
-        maskedRgba,
-        sourceImage.width,
-        sourceImage.height,
-      );
-      disposables.add(subjectImage);
-    } else {
-      subjectImage = sourceImage;
-    }
+    final subjectImage = await _subjectImageFromSource(
+      sourceImage: sourceImage,
+      sourceRgba: sourceRgba,
+      mask: mask,
+      adjust: extra.adjust,
+      disposables: disposables,
+    );
 
     final geometry = SubjectGeometry(
       sourceWidth: sourceImage.width,

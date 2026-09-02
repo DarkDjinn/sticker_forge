@@ -34,6 +34,8 @@ import 'package:google_fonts/google_fonts.dart';
 import 'package:sticker_forge/app/di.dart';
 import 'package:sticker_forge/app/router.dart';
 import 'package:sticker_forge/app/theme/app_theme.dart';
+import 'package:sticker_forge/app/theme_store.dart';
+import 'package:sticker_forge/common/widgets/pack_strip_preview.dart';
 import 'package:sticker_forge/data/database.dart';
 import 'package:sticker_forge/data/file_storage_service.dart';
 import 'package:sticker_forge/data/pack_dao.dart';
@@ -44,6 +46,7 @@ import 'package:sticker_forge/features/editor/editor_screen.dart';
 import 'package:sticker_forge/features/packs/pack_detail_screen.dart';
 import 'package:sticker_forge/features/packs/pack_list_screen.dart';
 import 'package:sticker_forge/features/packs/providers.dart';
+import 'package:sticker_forge/features/packs/widgets/animated_trim_sheet.dart';
 import 'package:sticker_forge/features/export/animated_sticker_import_service.dart';
 import 'package:sticker_forge/features/export/sticker_import_service.dart';
 import 'package:sticker_forge/features/whatsapp/providers.dart';
@@ -93,11 +96,13 @@ Future<FakePackDao> _pumpDetail(
   FakeImagePickService? imagePick,
   FakeStickerImportService? importService,
   FakeAnimatedStickerImportService? animatedImportService,
+  FakeAnimatedStickerTrimService? trimService,
   FakeWhatsAppService? whatsAppService,
   FakePackPublisher? packPublisher,
   PackDao? packDao,
   FileStorageService? storage,
   TextScaler? textScaler,
+  List<StickerPack>? allPacks,
 }) async {
   final fakeDao = FakePackDao(packsStream: Stream.value([pack]));
   addTearDown(fakeDao.database.close);
@@ -119,6 +124,9 @@ Future<FakePackDao> _pumpDetail(
         packDaoProvider.overrideWithValue(packDao ?? fakeDao),
         if (storage != null)
           fileStorageServiceProvider.overrideWithValue(storage),
+        packListProvider.overrideWith(
+          (ref) => Stream.value(allPacks ?? [pack]),
+        ),
         packDetailProvider.overrideWith((ref, id) => Stream.value(pack)),
         packValidationProvider.overrideWith(
           (ref, id) => Future.value(
@@ -138,6 +146,8 @@ Future<FakePackDao> _pumpDetail(
           animatedStickerImportServiceProvider.overrideWithValue(
             animatedImportService,
           ),
+        if (trimService != null)
+          animatedStickerTrimServiceProvider.overrideWithValue(trimService),
         if (whatsAppService != null)
           whatsAppServiceProvider.overrideWithValue(whatsAppService),
         if (packPublisher != null)
@@ -172,6 +182,7 @@ Future<FakePackDao> _pumpDetailWithRouter(
   ValidationReport? report,
   FakeImagePickService? imagePick,
   FakeStickerImportService? importService,
+  FakeAnimatedStickerTrimService? trimService,
   PackDao? packDao,
   FileStorageService? storage,
 }) async {
@@ -182,6 +193,9 @@ Future<FakePackDao> _pumpDetailWithRouter(
     ProviderScope(
       key: UniqueKey(),
       overrides: [
+        themeStoreProvider.overrideWithValue(
+          ThemeStore(rootProvider: Directory.systemTemp.createTemp),
+        ),
         packDaoProvider.overrideWithValue(packDao ?? fakeDao),
         if (storage != null)
           fileStorageServiceProvider.overrideWithValue(storage),
@@ -198,6 +212,8 @@ Future<FakePackDao> _pumpDetailWithRouter(
           imagePickServiceProvider.overrideWithValue(imagePick),
         if (importService != null)
           stickerImportServiceProvider.overrideWithValue(importService),
+        if (trimService != null)
+          animatedStickerTrimServiceProvider.overrideWithValue(trimService),
       ],
       child: const StickerForgeApp(),
     ),
@@ -277,6 +293,7 @@ void main() {
         findsOneWidget,
       );
       expect(find.textContaining('Sticker 1 of'), findsNothing);
+      expect(find.byKey(packStripPreview), findsNothing);
 
       await _endTest(tester);
     },
@@ -367,6 +384,15 @@ void main() {
 
       await _endTest(tester);
     });
+  });
+
+  testWidgets('a pack with stickers shows the pack strip', (tester) async {
+    final pack = buildPack(identifier: 'p1', name: 'Cats', stickerCount: 2);
+    await _pumpDetail(tester, pack: pack);
+
+    expect(find.byKey(packStripPreview), findsOneWidget);
+
+    await _endTest(tester);
   });
 
   group('handed from T3', () {
@@ -811,6 +837,168 @@ void main() {
 
         expect(find.text('This sticker'), findsOneWidget);
         expect(find.widgetWithText(TextButton, 'Edit sticker'), findsNothing);
+
+        await _endTest(tester);
+      },
+    );
+  });
+
+  group('trim an animated sticker', () {
+    testWidgets(
+      'an animated pack sticker sheet offers Trim and still hides Edit',
+      (tester) async {
+        final sticker = buildSticker(id: 'a', sortOrder: 0);
+        final pack = buildPack(
+          identifier: 'p1',
+          name: 'Gifs',
+          isAnimated: true,
+          stickers: [sticker],
+        );
+        await _pumpDetail(tester, pack: pack);
+
+        await tester.tap(find.byKey(const ValueKey('a')));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 400));
+
+        expect(find.byKey(stickerSheetTrimButton), findsOneWidget);
+        expect(find.widgetWithText(TextButton, 'Edit sticker'), findsNothing);
+
+        await _endTest(tester);
+      },
+    );
+
+    testWidgets(
+      'a static pack sticker sheet offers Edit and never shows Trim',
+      (tester) async {
+        final sticker = buildSticker(id: 'a', sortOrder: 0);
+        final pack = buildPack(
+          identifier: 'p1',
+          name: 'Cats',
+          stickers: [sticker],
+        );
+        await _pumpDetail(tester, pack: pack);
+
+        await tester.tap(find.byKey(const ValueKey('a')));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 400));
+
+        expect(find.byKey(stickerSheetTrimButton), findsNothing);
+        expect(find.widgetWithText(TextButton, 'Edit sticker'), findsOneWidget);
+
+        await _endTest(tester);
+      },
+    );
+
+    testWidgets('tapping Trim opens the trim sheet', (tester) async {
+      final sticker = buildSticker(id: 'a', sortOrder: 0);
+      final pack = buildPack(
+        identifier: 'p1',
+        name: 'Gifs',
+        isAnimated: true,
+        stickers: [sticker],
+      );
+      final storage = _SpyFileStorage(
+        readBytesError: const FileSystemException('missing'),
+      );
+      await _pumpDetail(tester, pack: pack, storage: storage);
+
+      await tester.tap(find.byKey(const ValueKey('a')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+
+      await tester.ensureVisible(find.byKey(stickerSheetTrimButton));
+      await tester.tap(find.byKey(stickerSheetTrimButton));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+
+      expect(find.byKey(animatedTrimSheet), findsOneWidget);
+
+      await _endTest(tester);
+    });
+
+    testWidgets(
+      'confirming a trim retrims the sticker and closes the sticker sheet',
+      (tester) async {
+        final sticker = buildSticker(id: 'a', sortOrder: 0);
+        final pack = buildPack(
+          identifier: 'p1',
+          name: 'Gifs',
+          isAnimated: true,
+          stickers: [sticker],
+        );
+        final trimService = FakeAnimatedStickerTrimService(
+          retrimResult: sticker,
+        );
+        final storage = _SpyFileStorage(
+          readBytesError: const FileSystemException('missing'),
+        );
+        await _pumpDetail(
+          tester,
+          pack: pack,
+          trimService: trimService,
+          storage: storage,
+        );
+
+        await tester.tap(find.byKey(const ValueKey('a')));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 400));
+
+        await tester.ensureVisible(find.byKey(stickerSheetTrimButton));
+        await tester.tap(find.byKey(stickerSheetTrimButton));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 400));
+
+        await tester.tap(find.byKey(animatedTrimConfirm));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 400));
+
+        expect(trimService.retrimCalls, hasLength(1));
+        expect(trimService.retrimCalls.single.packIdentifier, 'p1');
+        expect(trimService.retrimCalls.single.stickerId, 'a');
+        expect(find.text('This sticker'), findsNothing);
+
+        await _endTest(tester);
+      },
+    );
+
+    testWidgets(
+      'cancelling the trim sheet leaves the sticker sheet and does not retrim',
+      (tester) async {
+        final sticker = buildSticker(id: 'a', sortOrder: 0);
+        final pack = buildPack(
+          identifier: 'p1',
+          name: 'Gifs',
+          isAnimated: true,
+          stickers: [sticker],
+        );
+        final trimService = FakeAnimatedStickerTrimService(
+          retrimResult: sticker,
+        );
+        final storage = _SpyFileStorage(
+          readBytesError: const FileSystemException('missing'),
+        );
+        await _pumpDetail(
+          tester,
+          pack: pack,
+          trimService: trimService,
+          storage: storage,
+        );
+
+        await tester.tap(find.byKey(const ValueKey('a')));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 400));
+
+        await tester.ensureVisible(find.byKey(stickerSheetTrimButton));
+        await tester.tap(find.byKey(stickerSheetTrimButton));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 400));
+
+        await tester.tap(find.byKey(animatedTrimCancel));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 400));
+
+        expect(trimService.retrimCalls, isEmpty);
+        expect(find.text('This sticker'), findsOneWidget);
 
         await _endTest(tester);
       },
@@ -1334,6 +1522,116 @@ void main() {
     );
   });
 
+  group('duplicate pack', () {
+    testWidgets('Duplicate pack records duplicatePack on the DAO', (
+      tester,
+    ) async {
+      final pack = buildPack(identifier: 'p1', name: 'Cats', stickerCount: 1);
+      final fakeDao = await _pumpDetailWithRouter(tester, pack: pack);
+
+      await tester.tap(find.byTooltip('More pack actions'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+
+      await tester.tap(find.byKey(packDetailDuplicatePack));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+
+      expect(fakeDao.duplicatePackCalls, ['p1']);
+
+      await _resetGlobalRouterToRoot(tester);
+      await _endTest(tester);
+    });
+  });
+
+  group('copy sticker to pack', () {
+    testWidgets(
+      'Copy to pack is offered when another same-kind pack exists, and '
+      'picking it records copyStickerToPack',
+      (tester) async {
+        final sticker = buildSticker(id: 'a', sortOrder: 0);
+        final source = buildPack(
+          identifier: 'p1',
+          name: 'Cats',
+          stickers: [sticker],
+        );
+        final dest = buildPack(
+          identifier: 'p2',
+          name: 'Dogs',
+          stickerCount: 1,
+        );
+        final fakeDao = FakePackDao(packsStream: Stream.value([source, dest]));
+        addTearDown(fakeDao.database.close);
+
+        await _pumpDetail(
+          tester,
+          pack: source,
+          packDao: fakeDao,
+          allPacks: [source, dest],
+        );
+
+        await tester.tap(find.byKey(const ValueKey('a')));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 400));
+
+        expect(find.byKey(stickerSheetCopyToPack), findsOneWidget);
+        await tester.ensureVisible(find.byKey(stickerSheetCopyToPack));
+        await tester.tap(find.byKey(stickerSheetCopyToPack));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 400));
+
+        expect(find.text('Dogs'), findsOneWidget);
+        await tester.tap(find.text('Dogs'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 400));
+
+        expect(fakeDao.copyStickerToPackCalls, hasLength(1));
+        expect(fakeDao.copyStickerToPackCalls.single.fromPackId, 'p1');
+        expect(fakeDao.copyStickerToPackCalls.single.stickerId, 'a');
+        expect(fakeDao.copyStickerToPackCalls.single.toPackId, 'p2');
+
+        await _endTest(tester);
+      },
+    );
+
+    testWidgets(
+      'Copy to pack is hidden when no other same-kind pack exists',
+      (tester) async {
+        final sticker = buildSticker(id: 'a', sortOrder: 0);
+        final source = buildPack(
+          identifier: 'p1',
+          name: 'Cats',
+          stickers: [sticker],
+        );
+        final animated = buildPack(
+          identifier: 'p2',
+          name: 'Gifs',
+          isAnimated: true,
+          stickerCount: 1,
+        );
+        final fakeDao = FakePackDao(
+          packsStream: Stream.value([source, animated]),
+        );
+        addTearDown(fakeDao.database.close);
+
+        await _pumpDetail(
+          tester,
+          pack: source,
+          packDao: fakeDao,
+          allPacks: [source, animated],
+        );
+
+        await tester.tap(find.byKey(const ValueKey('a')));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 400));
+
+        expect(find.byKey(stickerSheetCopyToPack), findsNothing);
+
+        await _endTest(tester);
+      },
+    );
+  });
+
   group('delete pack', () {
     testWidgets(
       'the pack menu asks first, then drops the row and the pack directory '
@@ -1595,14 +1893,22 @@ class _SpyPackDao extends PackDao {
 /// Records the delete calls the screen makes and never touches disk;
 /// [deleteFileError] lets a test prove a failing file delete is swallowed.
 class _SpyFileStorage extends FileStorageService {
-  _SpyFileStorage({this.deleteFileError})
+  _SpyFileStorage({this.deleteFileError, this.readBytesError})
     : super(rootProvider: () async => Directory.systemTemp);
 
   final Object? deleteFileError;
+  final Object? readBytesError;
 
   final List<String> deleteFileCalls = [];
   final List<String> deletePackDirectoryCalls = [];
   final List<DeleteStickerCall> deleteEditorAssetsCalls = [];
+
+  @override
+  Future<Uint8List> readBytes(String filePath) async {
+    final error = readBytesError;
+    if (error != null) throw error;
+    return super.readBytes(filePath);
+  }
 
   @override
   Future<void> deleteFile(String filePath) async {

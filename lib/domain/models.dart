@@ -41,6 +41,15 @@ class StickerPack {
   /// Optional http(s) privacy policy. Null when unset.
   final String? privacyPolicyWebsite;
 
+  /// Optional http(s) license agreement. Null when unset.
+  final String? licenseAgreementWebsite;
+
+  /// Optional http(s) Play Store listing. Null when unset.
+  final String? playStoreLink;
+
+  /// Optional http(s) App Store listing. Null when unset.
+  final String? iosAppStoreLink;
+
   const StickerPack({
     required this.identifier,
     required this.name,
@@ -54,6 +63,9 @@ class StickerPack {
     this.publisherEmail,
     this.publisherWebsite,
     this.privacyPolicyWebsite,
+    this.licenseAgreementWebsite,
+    this.playStoreLink,
+    this.iosAppStoreLink,
   });
 
   StickerPack copyWith({
@@ -67,6 +79,9 @@ class StickerPack {
     String? publisherEmail,
     String? publisherWebsite,
     String? privacyPolicyWebsite,
+    String? licenseAgreementWebsite,
+    String? playStoreLink,
+    String? iosAppStoreLink,
   }) {
     return StickerPack(
       identifier: identifier,
@@ -81,6 +96,10 @@ class StickerPack {
       publisherEmail: publisherEmail ?? this.publisherEmail,
       publisherWebsite: publisherWebsite ?? this.publisherWebsite,
       privacyPolicyWebsite: privacyPolicyWebsite ?? this.privacyPolicyWebsite,
+      licenseAgreementWebsite:
+          licenseAgreementWebsite ?? this.licenseAgreementWebsite,
+      playStoreLink: playStoreLink ?? this.playStoreLink,
+      iosAppStoreLink: iosAppStoreLink ?? this.iosAppStoreLink,
     );
   }
 }

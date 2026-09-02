@@ -57,6 +57,7 @@ import 'package:google_fonts/google_fonts.dart';
 
 import 'package:sticker_forge/app/di.dart';
 import 'package:sticker_forge/app/theme/app_theme.dart';
+import 'package:sticker_forge/common/widgets/chat_sticker_preview.dart';
 import 'package:sticker_forge/data/database.dart';
 import 'package:sticker_forge/data/file_storage_service.dart';
 import 'package:sticker_forge/data/pack_dao.dart';
@@ -67,6 +68,7 @@ import 'package:sticker_forge/features/editor/editor_screen.dart';
 import 'package:sticker_forge/features/editor/editor_state.dart';
 import 'package:sticker_forge/features/editor/segmentation_service.dart';
 import 'package:sticker_forge/features/editor/widgets/editor_canvas.dart';
+import 'package:sticker_forge/features/editor/widgets/editor_color_picker.dart';
 import 'package:sticker_forge/features/export/webp_encoder.dart';
 
 import '../packs/fakes.dart';
@@ -752,6 +754,7 @@ void main() {
 
         expect(find.byKey(editorLayersSheet), findsOneWidget);
         expect(find.text('Layers'), findsOneWidget);
+        expect(find.byType(ReorderableListView), findsOneWidget);
         expect(find.byKey(const Key('editorLayerRow_primary')), findsOneWidget);
 
         final tiles = tester.widgetList<ListTile>(find.byType(ListTile));
@@ -803,6 +806,116 @@ void main() {
         await _endTest(tester);
       },
     );
+  });
+
+  group('editor chrome', () {
+    testWidgets(
+      'tapping Chat preview wraps the canvas in ChatStickerPreview',
+      (tester) async {
+        await _pumpEditor(
+          tester,
+          tempDir: tempDir,
+          db: db,
+          sourcePng: sourcePng,
+        );
+
+        expect(find.byKey(editorChatPreviewButton), findsOneWidget);
+        expect(find.byKey(chatStickerPreview), findsNothing);
+        expect(find.byKey(editorLayersButton), findsOneWidget);
+        expect(find.byKey(const Key('editorUndoButton')), findsOneWidget);
+        expect(find.byKey(const Key('editorSaveButton')), findsOneWidget);
+
+        await tester.tap(find.byKey(editorChatPreviewButton));
+        await tester.pump();
+
+        expect(find.byKey(chatStickerPreview), findsOneWidget);
+        expect(find.byType(EditorCanvas), findsOneWidget);
+
+        await _endTest(tester);
+      },
+    );
+
+    testWidgets(
+      'the Transform panel exposes align-center and the three adjust sliders',
+      (tester) async {
+        await _pumpEditor(
+          tester,
+          tempDir: tempDir,
+          db: db,
+          sourcePng: sourcePng,
+        );
+
+        await tester.tap(find.text('Transform'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 50));
+
+        expect(find.byKey(editorAlignCenterButton), findsOneWidget);
+        expect(find.byKey(editorAdjustBrightnessSlider), findsOneWidget);
+        expect(find.byKey(editorAdjustContrastSlider), findsOneWidget);
+        expect(find.byKey(editorAdjustSaturationSlider), findsOneWidget);
+        expect(find.text('Flip horizontal'), findsOneWidget);
+        expect(find.byKey(const Key('editorResetTransformButton')), findsOneWidget);
+
+        await _endTest(tester);
+      },
+    );
+
+    testWidgets(
+      'Duplicate is disabled with only the primary selected and enabled '
+      'after addTextLayer',
+      (tester) async {
+        final harness = await _pumpEditor(
+          tester,
+          tempDir: tempDir,
+          db: db,
+          sourcePng: sourcePng,
+        );
+        final controller = harness.container.read(
+          editorControllerProvider(_args()).notifier,
+        );
+
+        await tester.tap(find.text('Transform'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 50));
+
+        final duplicate = find.byKey(editorDuplicateLayerButton);
+        expect(duplicate, findsOneWidget);
+        expect(tester.widget<OutlinedButton>(duplicate).onPressed, isNull);
+
+        controller.addTextLayer();
+        await tester.pump();
+
+        expect(tester.widget<OutlinedButton>(duplicate).onPressed, isNotNull);
+
+        await _endTest(tester);
+      },
+    );
+
+    testWidgets('the Outline panel includes EditorColorPickerButton', (
+      tester,
+    ) async {
+      await _pumpEditor(tester, tempDir: tempDir, db: db, sourcePng: sourcePng);
+
+      await tester.tap(find.text('Outline'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 50));
+
+      expect(find.byType(EditorColorPickerButton), findsOneWidget);
+      expect(find.byKey(const Key('editorOutlineEnabledSwitch')), findsOneWidget);
+
+      await _endTest(tester);
+    });
+
+    testWidgets('the Cutout panel has Invert and Feather buttons', (
+      tester,
+    ) async {
+      await _pumpEditor(tester, tempDir: tempDir, db: db, sourcePng: sourcePng);
+
+      expect(find.byKey(editorInvertMaskButton), findsOneWidget);
+      expect(find.byKey(editorFeatherMaskButton), findsOneWidget);
+
+      await _endTest(tester);
+    });
   });
 
   group('image chrome', () {

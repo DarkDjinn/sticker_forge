@@ -854,4 +854,57 @@ void main() {
       expect(maskIsEmpty(mask), isTrue);
     });
   });
+
+  group('invert / feather / keep / adjust', () {
+    test('invertMask flips 0 and 255 in place', () {
+      final mask = Uint8List.fromList([0, 128, 255]);
+      invertMask(mask);
+      expect(mask, [255, 127, 0]);
+    });
+
+    test('featherMask radius 0 is a no-op', () {
+      final mask = filledMask(3, 3, 255);
+      featherMask(mask, 3, 3, radius: 0);
+      expect(mask, filledMask(3, 3, 255));
+    });
+
+    test('featherMask blurs a hard edge', () {
+      final mask = filledMask(3, 3, 0);
+      mask[4] = 255; // centre
+      featherMask(mask, 3, 3, radius: 1);
+      expect(mask[4], lessThan(255));
+      expect(mask[1], greaterThan(0));
+      expect(mask[3], greaterThan(0));
+    });
+
+    test('keepConnectedComponent drops a disconnected blob', () {
+      final mask = filledMask(5, 1, 0);
+      mask[0] = 255;
+      mask[4] = 255;
+      keepConnectedComponent(mask, 5, 1, 0, 0);
+      expect(mask[0], 255);
+      expect(mask[4], 0);
+    });
+
+    test('keepConnectedComponent on a miss clears the mask', () {
+      final mask = filledMask(2, 2, 255);
+      keepConnectedComponent(mask, 2, 2, 9, 9);
+      expect(maskIsEmpty(mask), isTrue);
+    });
+
+    test('applyAdjustInPlace identity is a no-op', () {
+      final rgba = Uint8List.fromList([10, 20, 30, 40]);
+      applyAdjustInPlace(rgba);
+      expect(rgba, [10, 20, 30, 40]);
+    });
+
+    test('applyAdjustInPlace brightness 1 pushes RGB to white', () {
+      final rgba = Uint8List.fromList([10, 20, 30, 40]);
+      applyAdjustInPlace(rgba, brightness: 1);
+      expect(rgba[0], 255);
+      expect(rgba[1], 255);
+      expect(rgba[2], 255);
+      expect(rgba[3], 40);
+    });
+  });
 }

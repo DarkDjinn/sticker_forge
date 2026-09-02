@@ -124,6 +124,71 @@ class FileStorageService {
     }
   }
 
+  /// Reads [fromPath] and writes the bytes via [saveStickerBytes].
+  Future<String> copyStickerFile({
+    required String fromPath,
+    required String toPackIdentifier,
+    required String toStickerId,
+  }) async {
+    final bytes = await readBytes(fromPath);
+    return saveStickerBytes(toPackIdentifier, toStickerId, bytes);
+  }
+
+  /// Copies `packs/<from>/editor/<fromStickerId>/` onto the dest sticker.
+  /// No-op if the source directory does not exist.
+  Future<void> copyEditorAssets({
+    required String fromPackIdentifier,
+    required String fromStickerId,
+    required String toPackIdentifier,
+    required String toStickerId,
+  }) async {
+    _requireSafePathSegment(fromPackIdentifier, 'fromPackIdentifier');
+    _requireSafePathSegment(fromStickerId, 'fromStickerId');
+    _requireSafePathSegment(toPackIdentifier, 'toPackIdentifier');
+    _requireSafePathSegment(toStickerId, 'toStickerId');
+    final root = await _rootProvider();
+    final fromDir = Directory(
+      p.join(root.path, 'packs', fromPackIdentifier, 'editor', fromStickerId),
+    );
+    if (!await fromDir.exists()) return;
+    final toDir = Directory(
+      p.join(root.path, 'packs', toPackIdentifier, 'editor', toStickerId),
+    );
+    await _copyDirectoryContents(fromDir, toDir);
+  }
+
+  /// Reads [fromPath] and writes `tray.<ext>` on the dest pack. Extension
+  /// is taken from [fromPath] (`png` / `webp`); missing extension → `webp`.
+  Future<String> copyTrayFile({
+    required String fromPath,
+    required String toPackIdentifier,
+  }) async {
+    final bytes = await readBytes(fromPath);
+    return saveTrayBytes(
+      toPackIdentifier,
+      bytes,
+      extension: _trayExtensionFromPath(fromPath),
+    );
+  }
+
+  Future<void> _copyDirectoryContents(Directory from, Directory to) async {
+    await to.create(recursive: true);
+    await for (final entity in from.list(followLinks: false)) {
+      final name = p.basename(entity.path);
+      if (entity is File) {
+        await entity.copy(p.join(to.path, name));
+      } else if (entity is Directory) {
+        await _copyDirectoryContents(entity, Directory(p.join(to.path, name)));
+      }
+    }
+  }
+
+  static String _trayExtensionFromPath(String fromPath) {
+    final ext = p.extension(fromPath);
+    if (ext.isEmpty || ext == '.') return 'webp';
+    return ext.startsWith('.') ? ext.substring(1) : ext;
+  }
+
   Future<Directory> _packDirectory(String packIdentifier) async {
     final root = await _rootProvider();
     final dir = Directory(p.join(root.path, 'packs', packIdentifier));

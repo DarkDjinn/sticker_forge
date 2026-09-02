@@ -162,13 +162,14 @@ class PackLinks {
     this.iosAppStoreLink,
   });
 
-  /// Maps the three fields stored on [StickerPack]. Other link slots stay
-  /// unset until they have a home on the pack row.
   factory PackLinks.fromPack(StickerPack pack) {
     return PackLinks(
       publisherEmail: pack.publisherEmail,
       publisherWebsite: pack.publisherWebsite,
       privacyPolicyWebsite: pack.privacyPolicyWebsite,
+      licenseAgreementWebsite: pack.licenseAgreementWebsite,
+      playStoreLink: pack.playStoreLink,
+      iosAppStoreLink: pack.iosAppStoreLink,
     );
   }
 }

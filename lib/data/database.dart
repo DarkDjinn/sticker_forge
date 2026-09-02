@@ -32,6 +32,9 @@ class StickerPacks extends Table {
   TextColumn get publisherEmail => text().nullable()();
   TextColumn get publisherWebsite => text().nullable()();
   TextColumn get privacyPolicyWebsite => text().nullable()();
+  TextColumn get licenseAgreementWebsite => text().nullable()();
+  TextColumn get playStoreLink => text().nullable()();
+  TextColumn get iosAppStoreLink => text().nullable()();
 
   @override
   Set<Column> get primaryKey => {identifier};
@@ -74,7 +77,7 @@ class AppDatabase extends _$AppDatabase {
   }
 
   @override
-  int get schemaVersion => 2;
+  int get schemaVersion => 3;
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
@@ -86,6 +89,14 @@ class AppDatabase extends _$AppDatabase {
           stickerPacks,
           stickerPacks.privacyPolicyWebsite,
         );
+      }
+      if (from < 3) {
+        await migrator.addColumn(
+          stickerPacks,
+          stickerPacks.licenseAgreementWebsite,
+        );
+        await migrator.addColumn(stickerPacks, stickerPacks.playStoreLink);
+        await migrator.addColumn(stickerPacks, stickerPacks.iosAppStoreLink);
       }
     },
     beforeOpen: (details) async {

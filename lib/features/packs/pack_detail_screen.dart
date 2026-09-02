@@ -7,7 +7,6 @@ import 'dart:io';
 import 'dart:math' show min;
 import 'dart:typed_data';
 
-import 'package:characters/characters.dart';
 import 'package:flutter/foundation.dart' show debugPrint, kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -19,15 +18,23 @@ import '../../app/di.dart';
 import '../../app/theme/tokens.dart';
 import '../../common/image_pick.dart' show kStaticPickMaxDimension;
 import '../../common/widgets/checkerboard.dart';
+import '../../common/widgets/pack_strip_preview.dart';
 import '../../domain/models.dart';
 import '../../domain/pack_validator.dart';
 import '../../domain/sticker_specs.dart';
 import '../export/animated_sticker_import_service.dart';
+import '../export/animated_sticker_trim_service.dart';
+import '../export/pack_share_service.dart';
 import '../export/sticker_import_service.dart';
 import '../whatsapp/providers.dart';
 import '../whatsapp/whatsapp_service.dart';
 import 'providers.dart';
+import 'widgets/animated_trim_sheet.dart';
 import 'widgets/sticker_grid.dart';
+
+const packDetailDuplicatePack = Key('packDetailDuplicatePack');
+const packDetailSharePack = Key('packDetailSharePack');
+const stickerSheetCopyToPack = Key('stickerSheetCopyToPack');
 
 class PackDetailScreen extends ConsumerWidget {
   const PackDetailScreen({super.key, required this.packIdentifier});
@@ -76,6 +83,16 @@ class _PackDetailView extends ConsumerWidget {
             tooltip: 'More pack actions',
             onSelected: (action) => _handleMenuAction(context, ref, action),
             itemBuilder: (menuContext) => [
+              const PopupMenuItem(
+                key: packDetailDuplicatePack,
+                value: _PackMenuAction.duplicate,
+                child: Text('Duplicate pack'),
+              ),
+              const PopupMenuItem(
+                key: packDetailSharePack,
+                value: _PackMenuAction.share,
+                child: Text('Share pack'),
+              ),
               PopupMenuItem(
                 value: _PackMenuAction.delete,
                 child: Text(
@@ -89,6 +106,16 @@ class _PackDetailView extends ConsumerWidget {
       ),
       body: Column(
         children: [
+          if (pack.trayImagePath.isNotEmpty || pack.stickers.isNotEmpty)
+            PackStripPreview(
+              tray: pack.trayImagePath.isEmpty
+                  ? null
+                  : _packStripTile(pack.trayImagePath, pack.identifier),
+              tiles: [
+                for (final sticker in pack.stickers)
+                  _packStripTile(sticker.filePath, sticker.id),
+              ],
+            ),
           if (report != null && report.issues.isNotEmpty)
             Padding(
               padding: const EdgeInsets.fromLTRB(
@@ -140,8 +167,32 @@ class _PackDetailView extends ConsumerWidget {
     _PackMenuAction action,
   ) {
     switch (action) {
+      case _PackMenuAction.duplicate:
+        return _duplicatePack(context, ref);
+      case _PackMenuAction.share:
+        return _sharePack(context, ref);
       case _PackMenuAction.delete:
         return _deletePack(context, ref);
+    }
+  }
+
+  Future<void> _duplicatePack(BuildContext context, WidgetRef ref) async {
+    final newId = await ref.read(packDaoProvider).duplicatePack(pack.identifier);
+    if (!context.mounted) return;
+    context.pushNamed('packDetail', pathParameters: {'id': newId});
+  }
+
+  Future<void> _sharePack(BuildContext context, WidgetRef ref) async {
+    try {
+      await PackShareService(
+        dao: ref.read(packDaoProvider),
+        storage: ref.read(fileStorageServiceProvider),
+      ).sharePack(pack.identifier);
+    } on UnimplementedError {
+      if (!context.mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Share is coming in a moment')),
+      );
     }
   }
 
@@ -461,7 +512,24 @@ class _PackDetailView extends ConsumerWidget {
   }
 }
 
-enum _PackMenuAction { delete }
+enum _PackMenuAction { duplicate, share, delete }
+
+Widget _packStripTile(String path, String seed) {
+  return Padding(
+    padding: const EdgeInsets.only(right: AppSpacing.x2),
+    child: SizedBox(
+      width: AppSpacing.x12,
+      height: AppSpacing.x12,
+      child: Image.file(
+        File(path),
+        fit: BoxFit.cover,
+        errorBuilder: (context, error, stackTrace) => ColoredBox(
+          color: Color(0xFF000000 | (seed.hashCode & 0x00FFFFFF)),
+        ),
+      ),
+    ),
+  );
+}
 
 /// Runs a file-system cleanup whose failure must not reach the user: the
 /// database row is the source of truth, so an undeletable file is a leak to
@@ -662,6 +730,7 @@ enum _StickerSheetAction { edit, remove }
 const stickerSheetEmojisField = Key('stickerSheetEmojisField');
 const stickerSheetAccessibilityField = Key('stickerSheetAccessibilityField');
 const stickerSheetSaveMetadata = Key('stickerSheetSaveMetadata');
+const stickerSheetTrimButton = Key('stickerSheetTrimButton');
 
 class _StickerSheet extends ConsumerStatefulWidget {
   const _StickerSheet({
@@ -719,6 +788,7 @@ class _StickerSheetState extends ConsumerState<_StickerSheet> {
     final accessibilityMaxLength = widget.isAnimated
         ? StickerSpecs.maxAccessibilityTextAnimated
         : StickerSpecs.maxAccessibilityTextStatic;
+    final copyDestinations = _copyDestinations();
 
     return _SheetShell(
       title: 'This sticker',
@@ -779,6 +849,18 @@ class _StickerSheetState extends ConsumerState<_StickerSheet> {
             child: const Text('Save details'),
           ),
         ),
+        if (copyDestinations.isNotEmpty) ...[
+          const SizedBox(height: AppSpacing.x2),
+          Semantics(
+            button: true,
+            label: 'Copy to pack',
+            child: TextButton(
+              key: stickerSheetCopyToPack,
+              onPressed: () => _copyToPack(copyDestinations),
+              child: const Text('Copy to pack'),
+            ),
+          ),
+        ],
         const SizedBox(height: AppSpacing.x2),
         if (canEdit) ...[
           Semantics(
@@ -789,6 +871,19 @@ class _StickerSheetState extends ConsumerState<_StickerSheet> {
                   Navigator.of(context).pop(_StickerSheetAction.edit),
               icon: const Icon(Icons.edit_outlined),
               label: const Text('Edit sticker'),
+            ),
+          ),
+          const SizedBox(height: AppSpacing.x2),
+        ],
+        if (widget.isAnimated) ...[
+          Semantics(
+            button: true,
+            label: 'Trim animation',
+            child: TextButton.icon(
+              key: stickerSheetTrimButton,
+              onPressed: _trimAnimation,
+              icon: const Icon(Icons.content_cut),
+              label: const Text('Trim animation'),
             ),
           ),
           const SizedBox(height: AppSpacing.x2),
@@ -805,6 +900,86 @@ class _StickerSheetState extends ConsumerState<_StickerSheet> {
           ),
         ),
       ],
+    );
+  }
+
+  Future<void> _trimAnimation() async {
+    final total = await _resolveTotalDurationMs();
+    if (!mounted) return;
+
+    final range = await showAnimatedTrimSheet(
+      context: context,
+      totalDurationMs: total,
+    );
+    if (range == null || !mounted) return;
+
+    final navigator = Navigator.of(context, rootNavigator: true);
+    unawaited(
+      showDialog<void>(
+        context: context,
+        barrierDismissible: false,
+        builder: (context) => const _ImportProgressDialog(),
+      ),
+    );
+
+    AnimatedStickerTrimException? failure;
+    try {
+      await ref.read(animatedStickerTrimServiceProvider).retrimAnimatedSticker(
+        packIdentifier: widget.packIdentifier,
+        stickerId: widget.sticker.id,
+        startMs: range.startMs,
+        endMs: range.endMs,
+      );
+    } on AnimatedStickerTrimException catch (error) {
+      failure = error;
+    } finally {
+      if (navigator.mounted) navigator.pop();
+    }
+
+    if (!mounted) return;
+    if (failure == null) {
+      Navigator.of(context).pop();
+      return;
+    }
+    await _showTrimFailure(failure);
+  }
+
+  Future<int> _resolveTotalDurationMs() async {
+    try {
+      final bytes = await ref
+          .read(fileStorageServiceProvider)
+          .readBytes(widget.sticker.filePath);
+      final duration = ref
+          .read(assetInspectorProvider)
+          .inspect(bytes)
+          .animation
+          ?.totalDurationMs;
+      if (duration != null) return duration;
+    } catch (_) {
+      // Missing or unreadable files (and tests without a real WebP) fall
+      // through to the spec maximum so the trim dialog still opens.
+    }
+    return StickerSpecs.maxAnimationTotalMs;
+  }
+
+  Future<void> _showTrimFailure(AnimatedStickerTrimException failure) {
+    return showModalBottomSheet<void>(
+      context: context,
+      useSafeArea: true,
+      builder: (sheetContext) => _SheetShell(
+        title: 'This animation could not be trimmed',
+        children: [
+          Text(
+            failure.message,
+            style: Theme.of(sheetContext).textTheme.bodyMedium,
+          ),
+          const SizedBox(height: AppSpacing.x5),
+          FilledButton(
+            onPressed: () => Navigator.of(sheetContext).pop(),
+            child: const Text('Close'),
+          ),
+        ],
+      ),
     );
   }
 
@@ -825,6 +1000,41 @@ class _StickerSheetState extends ConsumerState<_StickerSheet> {
         .upsertSticker(widget.packIdentifier, updated);
     if (!mounted) return;
     Navigator.of(context).pop();
+  }
+
+  List<StickerPack> _copyDestinations() {
+    final packs = ref.watch(packListProvider).value;
+    if (packs == null) return const [];
+    return [
+      for (final pack in packs)
+        if (pack.identifier != widget.packIdentifier &&
+            pack.isAnimated == widget.isAnimated)
+          pack,
+    ];
+  }
+
+  Future<void> _copyToPack(List<StickerPack> destinations) async {
+    final chosen = await showDialog<String>(
+      context: context,
+      builder: (dialogContext) {
+        return SimpleDialog(
+          title: const Text('Copy to pack'),
+          children: [
+            for (final dest in destinations)
+              SimpleDialogOption(
+                onPressed: () => Navigator.of(dialogContext).pop(dest.identifier),
+                child: Text(dest.name),
+              ),
+          ],
+        );
+      },
+    );
+    if (chosen == null || !mounted) return;
+    await ref.read(packDaoProvider).copyStickerToPack(
+      fromPackId: widget.packIdentifier,
+      stickerId: widget.sticker.id,
+      toPackId: chosen,
+    );
   }
 
   List<String> _emojisFromField() {

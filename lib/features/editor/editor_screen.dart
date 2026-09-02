@@ -21,6 +21,7 @@ import 'package:go_router/go_router.dart';
 
 import '../../app/di.dart';
 import '../../app/theme/tokens.dart';
+import '../../common/widgets/chat_sticker_preview.dart';
 import '../../domain/models.dart';
 import 'editor_export_service.dart';
 import 'editor_layer_summary.dart';
@@ -32,6 +33,14 @@ import 'widgets/editor_color_picker.dart';
 
 const editorLayersButton = Key('editorLayersButton');
 const editorLayersSheet = Key('editorLayersSheet');
+const editorChatPreviewButton = Key('editorChatPreviewButton');
+const editorDuplicateLayerButton = Key('editorDuplicateLayerButton');
+const editorAlignCenterButton = Key('editorAlignCenterButton');
+const editorAdjustBrightnessSlider = Key('editorAdjustBrightnessSlider');
+const editorAdjustContrastSlider = Key('editorAdjustContrastSlider');
+const editorAdjustSaturationSlider = Key('editorAdjustSaturationSlider');
+const editorInvertMaskButton = Key('editorInvertMaskButton');
+const editorFeatherMaskButton = Key('editorFeatherMaskButton');
 
 /// Tool panel height as a fraction of the body's available height, clamped
 /// between [_minToolPanelHeight] and [_maxToolPanelHeight]. Tall viewports
@@ -134,18 +143,37 @@ class _ErrorScaffold extends StatelessWidget {
   }
 }
 
-/// The loaded editor: app bar (close/layers/undo/redo/save), the embedded
-/// canvas, the tool rail, and the active tool's panel (height adapts to the
-/// viewport; see [_toolPanelHeightFraction]).
-class _EditorScaffold extends ConsumerWidget {
+/// The loaded editor: app bar (close/layers/chat-preview/undo/redo/save), the
+/// embedded canvas, the tool rail, and the active tool's panel (height
+/// adapts to the viewport; see [_toolPanelHeightFraction]).
+class _EditorScaffold extends ConsumerStatefulWidget {
   const _EditorScaffold({required this.args, required this.session});
 
   final EditorArgs args;
   final EditorSession session;
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<_EditorScaffold> createState() => _EditorScaffoldState();
+}
+
+class _EditorScaffoldState extends ConsumerState<_EditorScaffold> {
+  bool _chatPreview = false;
+  bool _chatPreviewDark = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final args = widget.args;
+    final session = widget.session;
     final controller = ref.read(editorControllerProvider(args).notifier);
+
+    Widget canvas = EditorCanvas(args: args);
+    if (_chatPreview) {
+      canvas = ChatStickerPreview(
+        dark: _chatPreviewDark,
+        onDarkChanged: (value) => setState(() => _chatPreviewDark = value),
+        child: canvas,
+      );
+    }
 
     return Scaffold(
       appBar: AppBar(
@@ -153,7 +181,7 @@ class _EditorScaffold extends ConsumerWidget {
           key: const Key('editorCloseButton'),
           icon: const Icon(Icons.close),
           tooltip: 'Close editor',
-          onPressed: () => _handleClose(context, controller, session),
+          onPressed: () => _handleClose(context, session),
         ),
         title: const Text('Edit sticker'),
         actions: [
@@ -162,6 +190,14 @@ class _EditorScaffold extends ConsumerWidget {
             icon: const Icon(Icons.layers_outlined),
             tooltip: 'Layers',
             onPressed: () => _showLayersSheet(context, controller),
+          ),
+          IconButton(
+            key: editorChatPreviewButton,
+            icon: Icon(
+              _chatPreview ? Icons.chat_bubble : Icons.chat_bubble_outline,
+            ),
+            tooltip: 'Chat preview',
+            onPressed: () => setState(() => _chatPreview = !_chatPreview),
           ),
           IconButton(
             key: const Key('editorUndoButton'),
@@ -190,7 +226,7 @@ class _EditorScaffold extends ConsumerWidget {
               Expanded(
                 child: Stack(
                   children: [
-                    EditorCanvas(args: args),
+                    canvas,
                     if (session.isSegmenting) const _SegmentingOverlay(),
                   ],
                 ),
@@ -231,7 +267,7 @@ class _EditorScaffold extends ConsumerWidget {
       useSafeArea: true,
       builder: (sheetContext) => _LayersSheet(
         key: editorLayersSheet,
-        session: session,
+        args: widget.args,
         controller: controller,
       ),
     );
@@ -239,7 +275,6 @@ class _EditorScaffold extends ConsumerWidget {
 
   Future<void> _handleClose(
     BuildContext context,
-    EditorController controller,
     EditorSession session,
   ) async {
     if (!session.isDirty) {
@@ -498,6 +533,28 @@ class _CutoutPanelState extends ConsumerState<_CutoutPanel> {
               ),
             ],
           ),
+          const SizedBox(height: AppSpacing.x3),
+          Row(
+            children: [
+              Expanded(
+                child: OutlinedButton.icon(
+                  key: editorInvertMaskButton,
+                  onPressed: () => controller.invertSelectedMask(),
+                  icon: const Icon(Icons.invert_colors),
+                  label: const Text('Invert'),
+                ),
+              ),
+              const SizedBox(width: AppSpacing.x3),
+              Expanded(
+                child: OutlinedButton.icon(
+                  key: editorFeatherMaskButton,
+                  onPressed: () => controller.featherSelectedMask(),
+                  icon: const Icon(Icons.blur_on),
+                  label: const Text('Feather'),
+                ),
+              ),
+            ],
+          ),
         ],
       ),
     );
@@ -589,6 +646,10 @@ class _TransformPanel extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final controller = ref.read(editorControllerProvider(args).notifier);
     final transform = session.editingTransform;
+    final adjust = session.editingAdjust;
+    final canDuplicate =
+        session.selectedImageSubjectId != null ||
+        session.selectedTextLayerId != null;
 
     return SingleChildScrollView(
       padding: const EdgeInsets.all(AppSpacing.x4),
@@ -632,6 +693,83 @@ class _TransformPanel extends ConsumerWidget {
                 controller.setSubjectTransform(const LayerTransform()),
             icon: const Icon(Icons.restart_alt),
             label: const Text('Reset'),
+          ),
+          const SizedBox(height: AppSpacing.x3),
+          Text('Align', style: Theme.of(context).textTheme.labelMedium),
+          const SizedBox(height: AppSpacing.x2),
+          OutlinedButton.icon(
+            key: editorAlignCenterButton,
+            onPressed: () =>
+                controller.alignSelectedSubject(SubjectAlign.center),
+            icon: const Icon(Icons.center_focus_strong),
+            label: const Text('Align center'),
+          ),
+          Wrap(
+            children: [
+              IconButton(
+                tooltip: 'Align left',
+                icon: const Icon(Icons.align_horizontal_left),
+                onPressed: () =>
+                    controller.alignSelectedSubject(SubjectAlign.left),
+              ),
+              IconButton(
+                tooltip: 'Align right',
+                icon: const Icon(Icons.align_horizontal_right),
+                onPressed: () =>
+                    controller.alignSelectedSubject(SubjectAlign.right),
+              ),
+              IconButton(
+                tooltip: 'Align top',
+                icon: const Icon(Icons.vertical_align_top),
+                onPressed: () =>
+                    controller.alignSelectedSubject(SubjectAlign.top),
+              ),
+              IconButton(
+                tooltip: 'Align bottom',
+                icon: const Icon(Icons.vertical_align_bottom),
+                onPressed: () =>
+                    controller.alignSelectedSubject(SubjectAlign.bottom),
+              ),
+            ],
+          ),
+          const SizedBox(height: AppSpacing.x2),
+          Text('Brightness', style: Theme.of(context).textTheme.labelMedium),
+          Slider(
+            key: editorAdjustBrightnessSlider,
+            min: -1,
+            max: 1,
+            value: adjust.brightness.clamp(-1, 1),
+            onChanged: (value) => controller.setSubjectAdjust(
+              adjust.copyWith(brightness: value),
+            ),
+          ),
+          Text('Contrast', style: Theme.of(context).textTheme.labelMedium),
+          Slider(
+            key: editorAdjustContrastSlider,
+            min: 0,
+            max: 2,
+            value: adjust.contrast.clamp(0, 2),
+            onChanged: (value) =>
+                controller.setSubjectAdjust(adjust.copyWith(contrast: value)),
+          ),
+          Text('Saturation', style: Theme.of(context).textTheme.labelMedium),
+          Slider(
+            key: editorAdjustSaturationSlider,
+            min: 0,
+            max: 2,
+            value: adjust.saturation.clamp(0, 2),
+            onChanged: (value) => controller.setSubjectAdjust(
+              adjust.copyWith(saturation: value),
+            ),
+          ),
+          const SizedBox(height: AppSpacing.x2),
+          OutlinedButton.icon(
+            key: editorDuplicateLayerButton,
+            onPressed: canDuplicate
+                ? () => controller.duplicateSelectedLayer()
+                : null,
+            icon: const Icon(Icons.copy_outlined),
+            label: const Text('Duplicate'),
           ),
         ],
       ),
@@ -694,6 +832,11 @@ class _OutlinePanel extends ConsumerWidget {
                 ? (argb) =>
                       controller.setOutline(outline.copyWith(colorArgb: argb))
                 : null,
+            trailing: EditorColorPickerButton(
+              colorArgb: outline.colorArgb,
+              onPicked: (argb) =>
+                  controller.setOutline(outline.copyWith(colorArgb: argb)),
+            ),
           ),
         ],
       ),
@@ -1489,35 +1632,48 @@ class _PeelToSaveOverlayState extends State<_PeelToSaveOverlay>
   }
 }
 
-class _LayersSheet extends StatelessWidget {
+class _LayersSheet extends ConsumerWidget {
   const _LayersSheet({
     super.key,
-    required this.session,
+    required this.args,
     required this.controller,
   });
 
-  final EditorSession session;
+  final EditorArgs args;
   final EditorController controller;
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
+    final session = ref.watch(editorControllerProvider(args)).requireValue;
     final rows = editorLayerSummaries(session);
     return _SheetShell(
       title: 'Layers',
       children: [
-        for (final row in rows)
-          ListTile(
-            key: Key('editorLayerRow_${row.id}'),
-            title: Text(row.label),
-            selected: row.selected,
-            enabled: row.selectable,
-            onTap: row.selectable
-                ? () {
-                    selectEditorLayer(controller, row);
-                    Navigator.of(context).pop();
-                  }
-                : null,
-          ),
+        ReorderableListView(
+          shrinkWrap: true,
+          physics: const NeverScrollableScrollPhysics(),
+          onReorderItem: (oldIndex, newIndex) {
+            final displayIds = [for (final row in rows) row.id];
+            final moved = displayIds.removeAt(oldIndex);
+            displayIds.insert(newIndex, moved);
+            controller.setLayerOrder(displayIds.reversed.toList());
+          },
+          children: [
+            for (final row in rows)
+              ListTile(
+                key: Key('editorLayerRow_${row.id}'),
+                title: Text(row.label),
+                selected: row.selected,
+                enabled: row.selectable,
+                onTap: row.selectable
+                    ? () {
+                        selectEditorLayer(controller, row);
+                        Navigator.of(context).pop();
+                      }
+                    : null,
+              ),
+          ],
+        ),
       ],
     );
   }

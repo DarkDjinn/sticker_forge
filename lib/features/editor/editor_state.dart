@@ -65,6 +65,11 @@ const String _noSubjectFoundMessage =
 /// of [minCropSourcePx].
 enum EditorTool { cutout, crop, transform, outline, text, draw, image }
 
+/// Aligns the selected subject's destRect to an edge (or the centre) of the
+/// 512 frame. [center] zeros [LayerTransform.offset]; edges set one axis so
+/// the unrotated destRect touches that side.
+enum SubjectAlign { center, left, right, top, bottom }
+
 /// Minimum crop side, in source image pixels.
 const double minCropSourcePx = 16.0;
 
@@ -152,6 +157,12 @@ class EditorSession {
   OutlineSettings get editingOutline {
     final extra = selectedExtra;
     return extra == null ? project.outline : extra.subject.outline;
+  }
+
+  /// Color grade for the selected extra, or the primary when none is selected.
+  SubjectAdjust get editingAdjust {
+    final extra = selectedExtra;
+    return extra == null ? project.adjust : extra.subject.adjust;
   }
 }
 
@@ -536,6 +547,97 @@ class EditorController extends AsyncNotifier<EditorSession> {
     // Assets stay on disk so undo can reload the extra. Orphans are
     // harmless next to source.png / mask.png.
   }
+
+  /// Writes adjust on the selected extra, or the primary when
+  /// [selectedImageSubjectId] is null. One history entry.
+  void setSubjectAdjust(SubjectAdjust adjust) {
+    final extra = _selectedExtraSubject();
+    if (extra == null) {
+      _mutateProject((project) => project.copyWith(adjust: adjust));
+      return;
+    }
+    updateImageSubject(extra.copyWith(adjust: adjust));
+  }
+
+  /// Replaces [EditorProject.layerOrder] with [bottomToTop] (ids). One
+  /// history entry. Does not validate beyond storing the list; painters
+  /// use [resolvedLayerPaintOrder].
+  void setLayerOrder(List<String> bottomToTop) {
+    _mutateProject(
+      (project) =>
+          project.copyWith(layerOrder: () => List<String>.of(bottomToTop)),
+    );
+  }
+
+  /// Duplicates the selected extra (new files + new id, offset +16,+16) or
+  /// the selected text layer (new id, offset +16,+16). Selects the copy.
+  /// Returns the new id. Throws [StateError] if neither an extra nor a text
+  /// layer is selected (primary cannot duplicate as primary).
+  Future<String> duplicateSelectedLayer() =>
+      _serialize(_duplicateSelectedLayer);
+
+  /// Nudges the selected subject's [LayerTransform.offset] so its destRect
+  /// aligns to the 512 frame ([SubjectGeometry]). One history entry.
+  /// No-op (no history) when the offset is already the aligned value.
+  void alignSelectedSubject(SubjectAlign align) {
+    final extraId = _selectedImageSubjectId;
+    if (extraId != null) {
+      final extra = _selectedExtraView();
+      if (extra == null) {
+        throw StateError('No decoded extra "$extraId" to align');
+      }
+      final geometry = SubjectGeometry(
+        sourceWidth: extra.sourceImage.width,
+        sourceHeight: extra.sourceImage.height,
+        cropRect: extra.subject.cropRect,
+        transform: extra.subject.transform,
+      );
+      final next = extra.subject.transform.copyWith(
+        offset: _alignedOffset(extra.subject.transform, geometry, align),
+      );
+      if (_sameOffset(next.offset, extra.subject.transform.offset)) return;
+      updateImageSubject(extra.subject.copyWith(transform: next));
+      return;
+    }
+
+    final project = _requireProject();
+    final geometry = SubjectGeometry.of(project, _requireSourceImage());
+    final next = project.subjectTransform.copyWith(
+      offset: _alignedOffset(project.subjectTransform, geometry, align),
+    );
+    if (_sameOffset(next.offset, project.subjectTransform.offset)) return;
+    _mutateProject((current) => current.copyWith(subjectTransform: next));
+  }
+
+  /// [invertMask] on the selected subject's mask. If the selected extra has
+  /// no mask yet, start from a full-255 mask the size of its source.
+  /// Primary with no mask: start from full-255 the size of [sourceImage].
+  Future<void> invertSelectedMask() => _serialize(
+    () => _mutateSelectedMask(
+      createIfMissing: true,
+      mutate: (mask, _, _) => invertMask(mask),
+    ),
+  );
+
+  /// [featherMask] radius 2 on the selected mask. No-op (no history) if
+  /// there is no mask.
+  Future<void> featherSelectedMask() => _serialize(
+    () => _mutateSelectedMask(
+      createIfMissing: false,
+      mutate: (mask, width, height) =>
+          featherMask(mask, width, height, radius: 2),
+    ),
+  );
+
+  /// [keepConnectedComponent] at source pixel ([seedX], [seedY]). No-op if
+  /// no mask.
+  Future<void> keepSelectedMaskComponent(int seedX, int seedY) => _serialize(
+    () => _mutateSelectedMask(
+      createIfMissing: false,
+      mutate: (mask, width, height) =>
+          keepConnectedComponent(mask, width, height, seedX, seedY),
+    ),
+  );
 
   // --- History (bounded at 20 entries; oldest dropped) ---
   Future<void> undo() => _serialize(_undo);
@@ -1201,6 +1303,181 @@ class EditorController extends AsyncNotifier<EditorSession> {
       if (view.subject.id == id) return view;
     }
     return null;
+  }
+
+  Future<String> _duplicateSelectedLayer() async {
+    final extra = _selectedExtraSubject();
+    if (extra != null) {
+      return _duplicateExtra(extra);
+    }
+    final textId = _selectedTextLayerId;
+    if (textId != null) {
+      return _duplicateTextLayer(textId);
+    }
+    throw StateError('Neither an extra nor a text layer is selected');
+  }
+
+  Future<String> _duplicateExtra(ImageSubject original) async {
+    final id = const Uuid().v4();
+    final sourceName = 'subject_$id.png';
+    final sourceBytes = await _readEditorAsset(original.sourceImageName);
+    await _storage.saveEditorAssetBytes(
+      arg.packIdentifier,
+      arg.stickerId,
+      sourceName,
+      sourceBytes,
+    );
+    final image = await _decodeImage(sourceBytes);
+
+    final liveMask = _extraMasks.containsKey(original.id)
+        ? _extraMasks[original.id]
+        : original.maskImageName == null
+        ? null
+        : await _readMaskAsset(original.maskImageName!, image);
+    final mask = liveMask == null ? null : Uint8List.fromList(liveMask);
+
+    String? maskName;
+    if (mask != null) {
+      maskName = 'subject_${id}_mask.png';
+      await _storage.saveEditorAssetBytes(
+        arg.packIdentifier,
+        arg.stickerId,
+        maskName,
+        await encodeRgbaToPng(_maskToRgba(mask), image.width, image.height),
+      );
+    }
+
+    final subject = ImageSubject(
+      id: id,
+      sourceImageName: sourceName,
+      maskImageName: maskName,
+      cropRect: original.cropRect,
+      transform: original.transform.copyWith(
+        offset: original.transform.offset + const ui.Offset(16, 16),
+      ),
+      outline: original.outline,
+      adjust: original.adjust,
+    );
+
+    _pushHistory();
+    _project = _requireProject().copyWith(
+      imageSubjects: [..._requireProject().imageSubjects, subject],
+    );
+    _selectedImageSubjectId = id;
+    _extraMasks[id] = mask;
+    final maskImage = mask == null
+        ? null
+        : await _maskToImage(mask, image.width, image.height);
+    if (_disposed) {
+      image.dispose();
+      maskImage?.dispose();
+      return id;
+    }
+    _extraSubjectViews = [
+      ..._extraSubjectViews,
+      ImageSubjectView(
+        subject: subject,
+        sourceImage: image,
+        maskImage: maskImage,
+      ),
+    ];
+    _isDirty = true;
+    _publish();
+    return id;
+  }
+
+  String _duplicateTextLayer(String sourceId) {
+    final index = _requireTextLayerIndex(sourceId);
+    final source = _requireProject().textLayers[index];
+    final id = const Uuid().v4();
+    final layer = TextLayer(
+      id: id,
+      text: source.text,
+      fontFamily: source.fontFamily,
+      fontSize: source.fontSize,
+      colorArgb: source.colorArgb,
+      strokeColorArgb: source.strokeColorArgb,
+      strokeWidth: source.strokeWidth,
+      backgroundKind: source.backgroundKind,
+      backgroundArgb: source.backgroundArgb,
+      boxWidth: source.boxWidth,
+      boxHeight: source.boxHeight,
+      transform: source.transform.copyWith(
+        offset: source.transform.offset + const ui.Offset(16, 16),
+      ),
+    );
+    _selectedTextLayerId = id;
+    _editingTextLayerId = null;
+    _mutateProject(
+      (project) => project.copyWith(textLayers: [...project.textLayers, layer]),
+    );
+    return id;
+  }
+
+  /// Unrotated destRect approximation: [center] zeros the offset; edges
+  /// set the axis so destRect + offset touches that side of the 512 frame.
+  ui.Offset _alignedOffset(
+    LayerTransform current,
+    SubjectGeometry geometry,
+    SubjectAlign align,
+  ) {
+    if (align == SubjectAlign.center) return ui.Offset.zero;
+    final dest = geometry.destRect;
+    var dx = current.offset.dx;
+    var dy = current.offset.dy;
+    switch (align) {
+      case SubjectAlign.center:
+        return ui.Offset.zero;
+      case SubjectAlign.left:
+        dx = 0 - dest.left;
+      case SubjectAlign.right:
+        dx = SubjectGeometry.canvasSide - dest.right;
+      case SubjectAlign.top:
+        dy = 0 - dest.top;
+      case SubjectAlign.bottom:
+        dy = SubjectGeometry.canvasSide - dest.bottom;
+    }
+    return ui.Offset(dx, dy);
+  }
+
+  bool _sameOffset(ui.Offset a, ui.Offset b) => a.dx == b.dx && a.dy == b.dy;
+
+  /// Copy-on-write mask refine. [createIfMissing] starts from a full-255
+  /// buffer (invert); otherwise a missing mask is a no-op.
+  Future<void> _mutateSelectedMask({
+    required bool createIfMissing,
+    required void Function(Uint8List mask, int width, int height) mutate,
+  }) async {
+    final extra = _selectedExtraView();
+    if (extra != null) {
+      final previous = _extraMasks[extra.subject.id];
+      if (previous == null && !createIfMissing) return;
+      final width = extra.sourceImage.width;
+      final height = extra.sourceImage.height;
+      _pushHistory();
+      final next = previous == null
+          ? (Uint8List(width * height)..fillRange(0, width * height, 255))
+          : Uint8List.fromList(previous);
+      mutate(next, width, height);
+      await _applyExtraMask(extra.subject.id, next);
+      _isDirty = true;
+      _publish();
+      return;
+    }
+
+    final source = _requireSourceImage();
+    final previous = _mask;
+    if (previous == null && !createIfMissing) return;
+    _pushHistory();
+    final next = previous == null
+        ? (Uint8List(source.width * source.height)
+            ..fillRange(0, source.width * source.height, 255))
+        : Uint8List.fromList(previous);
+    mutate(next, source.width, source.height);
+    _mask = next;
+    await _regenerateMaskImage();
+    _isDirty = true;
+    _publish();
   }
 
   /// Writes [mask] into the extra's live buffer and view. A null mask

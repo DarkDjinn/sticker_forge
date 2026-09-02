@@ -18,6 +18,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:go_router/go_router.dart';
 import 'package:google_fonts/google_fonts.dart';
+import 'package:image/image.dart' as img;
 
 import 'package:sticker_forge/app/di.dart';
 import 'package:sticker_forge/app/theme/app_theme.dart';
@@ -25,6 +26,7 @@ import 'package:sticker_forge/domain/pack_validator.dart';
 import 'package:sticker_forge/features/packs/pack_list_screen.dart';
 import 'package:sticker_forge/features/packs/pack_metadata_screen.dart';
 import 'package:sticker_forge/features/packs/providers.dart';
+import 'package:sticker_forge/features/packs/widgets/tray_crop_sheet.dart';
 import 'package:sticker_forge/main.dart';
 
 import 'fakes.dart';
@@ -32,6 +34,51 @@ import 'fakes.dart';
 Future<void> _endTest(WidgetTester tester) async {
   await tester.pumpWidget(const SizedBox.shrink());
   await tester.pump();
+}
+
+/// Real-event-loop turns interleaved with pumps until [ready] holds. The
+/// engine finishes codec work during runAsync; widget `await` continuations
+/// only run when a pump flushes microtasks (same pattern as tray_crop_sheet_test).
+Future<void> _settle(WidgetTester tester, bool Function() ready) async {
+  for (var attempt = 0; attempt < 100 && !ready(); attempt++) {
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 1)),
+    );
+    await tester.pump();
+  }
+  if (!ready()) {
+    fail('the tray crop sheet never reached the state this test waits for');
+  }
+}
+
+Uint8List _solidPng64() {
+  final image = img.Image(width: 64, height: 64);
+  img.fill(image, color: img.ColorRgba8(200, 40, 40, 255));
+  return Uint8List.fromList(img.encodePng(image));
+}
+
+Future<void> _confirmTrayCrop(WidgetTester tester) async {
+  expect(find.byKey(packMetadataTrayCropSheet), findsOneWidget);
+  await _settle(
+    tester,
+    () =>
+        tester
+            .widget<FilledButton>(find.byKey(packMetadataTrayCropConfirm))
+            .onPressed !=
+        null,
+  );
+  await tester.tap(find.byKey(packMetadataTrayCropConfirm));
+  await _settle(
+    tester,
+    () => find.byKey(packMetadataTrayCropSheet).evaluate().isEmpty,
+  );
+}
+
+Future<void> _cancelTrayCrop(WidgetTester tester) async {
+  expect(find.byKey(packMetadataTrayCropSheet), findsOneWidget);
+  await tester.tap(find.byKey(packMetadataTrayCropCancel));
+  await tester.pump();
+  await tester.pump(const Duration(milliseconds: 100));
 }
 
 /// `StickerForgeApp` routes through the app's single global `appRouter`
@@ -74,9 +121,15 @@ void main() {
         expect(find.text('Email'), findsOneWidget);
         expect(find.text('Website'), findsOneWidget);
         expect(find.text('Privacy policy'), findsOneWidget);
+        expect(find.text('License agreement'), findsOneWidget);
+        expect(find.text('Play Store'), findsOneWidget);
+        expect(find.text('App Store'), findsOneWidget);
         expect(find.byKey(packMetadataEmailField), findsOneWidget);
         expect(find.byKey(packMetadataWebsiteField), findsOneWidget);
         expect(find.byKey(packMetadataPrivacyField), findsOneWidget);
+        expect(find.byKey(packMetadataLicenseField), findsOneWidget);
+        expect(find.byKey(packMetadataPlayStoreField), findsOneWidget);
+        expect(find.byKey(packMetadataAppStoreField), findsOneWidget);
 
         EditableText editableUnder(Key key) {
           return tester.widget<EditableText>(
@@ -95,7 +148,16 @@ void main() {
         expect(websiteField.textInputAction, TextInputAction.next);
         final privacyField = editableUnder(packMetadataPrivacyField);
         expect(privacyField.keyboardType, TextInputType.url);
-        expect(privacyField.textInputAction, TextInputAction.done);
+        expect(privacyField.textInputAction, TextInputAction.next);
+        final licenseField = editableUnder(packMetadataLicenseField);
+        expect(licenseField.keyboardType, TextInputType.url);
+        expect(licenseField.textInputAction, TextInputAction.next);
+        final playStoreField = editableUnder(packMetadataPlayStoreField);
+        expect(playStoreField.keyboardType, TextInputType.url);
+        expect(playStoreField.textInputAction, TextInputAction.next);
+        final appStoreField = editableUnder(packMetadataAppStoreField);
+        expect(appStoreField.keyboardType, TextInputType.url);
+        expect(appStoreField.textInputAction, TextInputAction.done);
         expect(
           tester
               .widget<EditableText>(
@@ -163,6 +225,9 @@ void main() {
         expect(created.publisherEmail, isNull);
         expect(created.publisherWebsite, isNull);
         expect(created.privacyPolicyWebsite, isNull);
+        expect(created.licenseAgreementWebsite, isNull);
+        expect(created.playStoreLink, isNull);
+        expect(created.iosAppStoreLink, isNull);
 
         await _resetGlobalRouterToRoot(tester);
         await _endTest(tester);
@@ -174,7 +239,7 @@ void main() {
       (tester) async {
         final fakeDao = FakePackDao();
         addTearDown(fakeDao.database.close);
-        final trayBytes = Uint8List.fromList(const [1, 2, 3, 4]);
+        final trayBytes = _solidPng64();
         final imagePick = FakeImagePickService(bytesToReturn: trayBytes);
         final importService = FakeStickerImportService(
           trayPathResult: '/tmp/tray.webp',
@@ -205,6 +270,7 @@ void main() {
         await tester.pump();
 
         expect(imagePick.pickCount, 1);
+        await _confirmTrayCrop(tester);
         expect(find.text('Change icon'), findsOneWidget);
 
         await tester.enterText(find.byType(TextFormField).at(0), 'Cats');
@@ -215,13 +281,16 @@ void main() {
 
         expect(fakeDao.createPackCalls, hasLength(1));
         expect(importService.trayCalls, hasLength(1));
-        expect(importService.trayCalls.single, trayBytes);
+        expect(importService.trayCalls.single, isNotEmpty);
         expect(fakeDao.updatePackMetadataCalls, hasLength(1));
         final trayCall = fakeDao.updatePackMetadataCalls.single;
         expect(trayCall.trayImagePath, '/tmp/tray.webp');
         expect(trayCall.publisherEmail, isNull);
         expect(trayCall.publisherWebsite, isNull);
         expect(trayCall.privacyPolicyWebsite, isNull);
+        expect(trayCall.licenseAgreementWebsite, isNull);
+        expect(trayCall.playStoreLink, isNull);
+        expect(trayCall.iosAppStoreLink, isNull);
 
         await _resetGlobalRouterToRoot(tester);
         await _endTest(tester);
@@ -266,6 +335,18 @@ void main() {
           find.byKey(packMetadataPrivacyField),
           '  https://example.com/privacy  ',
         );
+        await tester.enterText(
+          find.byKey(packMetadataLicenseField),
+          '  https://example.com/license  ',
+        );
+        await tester.enterText(
+          find.byKey(packMetadataPlayStoreField),
+          '  https://play.google.com/store/apps/details?id=x  ',
+        );
+        await tester.enterText(
+          find.byKey(packMetadataAppStoreField),
+          '  https://apps.apple.com/app/id1  ',
+        );
         await tester.tap(find.widgetWithText(FilledButton, 'Create pack'));
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 400));
@@ -278,6 +359,12 @@ void main() {
         expect(created.publisherEmail, 'me@example.com');
         expect(created.publisherWebsite, 'https://example.com');
         expect(created.privacyPolicyWebsite, 'https://example.com/privacy');
+        expect(created.licenseAgreementWebsite, 'https://example.com/license');
+        expect(
+          created.playStoreLink,
+          'https://play.google.com/store/apps/details?id=x',
+        );
+        expect(created.iosAppStoreLink, 'https://apps.apple.com/app/id1');
 
         await _resetGlobalRouterToRoot(tester);
         await _endTest(tester);
@@ -354,6 +441,60 @@ void main() {
         );
         expect(fakeDao.createPackCalls, isEmpty);
 
+        await tester.enterText(
+          find.byKey(packMetadataPrivacyField),
+          'https://example.com/privacy',
+        );
+        await tester.enterText(
+          find.byKey(packMetadataLicenseField),
+          'ftp://example.com/license',
+        );
+        await tester.tap(find.widgetWithText(FilledButton, 'Create pack'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 100));
+
+        expect(
+          find.text('Website must start with http:// or https://'),
+          findsOneWidget,
+        );
+        expect(fakeDao.createPackCalls, isEmpty);
+
+        await tester.enterText(
+          find.byKey(packMetadataLicenseField),
+          'https://example.com/license',
+        );
+        await tester.enterText(
+          find.byKey(packMetadataPlayStoreField),
+          'ftp://play.example.com',
+        );
+        await tester.tap(find.widgetWithText(FilledButton, 'Create pack'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 100));
+
+        expect(
+          find.text('Website must start with http:// or https://'),
+          findsOneWidget,
+        );
+        expect(fakeDao.createPackCalls, isEmpty);
+
+        await tester.enterText(
+          find.byKey(packMetadataPlayStoreField),
+          'https://play.google.com/store/apps/details?id=x',
+        );
+        await tester.enterText(
+          find.byKey(packMetadataAppStoreField),
+          'ftp://apps.example.com',
+        );
+        await tester.tap(find.widgetWithText(FilledButton, 'Create pack'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 100));
+
+        expect(
+          find.text('Website must start with http:// or https://'),
+          findsOneWidget,
+        );
+        expect(fakeDao.createPackCalls, isEmpty);
+
         await _endTest(tester);
       },
     );
@@ -397,23 +538,31 @@ void main() {
           findsOneWidget,
         );
 
-        await tester.enterText(find.byType(TextFormField).at(0), 'Gifs');
-        await tester.enterText(find.byType(TextFormField).at(1), 'Acme');
-        await tester.ensureVisible(switchTile);
-        await tester.pump();
-        await tester.tap(switchTile);
-        await tester.pump();
+        try {
+          await tester.drag(
+            find.descendant(
+              of: find.byType(PackMetadataScreen),
+              matching: find.byType(SingleChildScrollView),
+            ),
+            const Offset(0, -2000),
+          );
+          await tester.pump();
+          await tester.tap(find.text('Animated pack'));
+          await tester.pump();
 
-        expect(tester.widget<SwitchListTile>(switchTile).value, isTrue);
+          expect(tester.widget<SwitchListTile>(switchTile).value, isTrue);
 
-        await tester.tap(find.widgetWithText(FilledButton, 'Create pack'));
-        await tester.pump();
-        await tester.pump(const Duration(milliseconds: 400));
+          await tester.enterText(find.byType(TextFormField).at(0), 'Gifs');
+          await tester.enterText(find.byType(TextFormField).at(1), 'Acme');
+          await tester.tap(find.widgetWithText(FilledButton, 'Create pack'));
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 400));
 
-        expect(fakeDao.createPackCalls, hasLength(1));
-        expect(fakeDao.createPackCalls.single.isAnimated, isTrue);
-
-        await _resetGlobalRouterToRoot(tester);
+          expect(fakeDao.createPackCalls, hasLength(1));
+          expect(fakeDao.createPackCalls.single.isAnimated, isTrue);
+        } finally {
+          await _resetGlobalRouterToRoot(tester);
+        }
         await _endTest(tester);
       },
     );
@@ -486,6 +635,7 @@ void main() {
         );
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 400));
+        await _resetGlobalRouterToRoot(tester);
 
         final listContext = tester.element(find.byType(PackListScreen));
         GoRouter.of(listContext)
@@ -528,6 +678,9 @@ void main() {
         expect(call.publisherEmail, '');
         expect(call.publisherWebsite, '');
         expect(call.privacyPolicyWebsite, '');
+        expect(call.licenseAgreementWebsite, '');
+        expect(call.playStoreLink, '');
+        expect(call.iosAppStoreLink, '');
 
         await _resetGlobalRouterToRoot(tester);
         await _endTest(tester);
@@ -548,6 +701,9 @@ void main() {
               publisherEmail: 'old@example.com',
               publisherWebsite: 'https://old.example',
               privacyPolicyWebsite: 'https://old.example/privacy',
+              licenseAgreementWebsite: 'https://old.example/license',
+              playStoreLink: 'https://old.example/play',
+              iosAppStoreLink: 'https://old.example/ios',
             );
         final fakeDao = FakePackDao(packsStream: Stream.value([pack]));
         addTearDown(fakeDao.database.close);
@@ -567,6 +723,7 @@ void main() {
         );
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 400));
+        await _resetGlobalRouterToRoot(tester);
 
         final listContext = tester.element(find.byType(PackListScreen));
         GoRouter.of(listContext)
@@ -578,6 +735,9 @@ void main() {
         expect(find.text('Email'), findsOneWidget);
         expect(find.text('Website'), findsOneWidget);
         expect(find.text('Privacy policy'), findsOneWidget);
+        expect(find.text('License agreement'), findsOneWidget);
+        expect(find.text('Play Store'), findsOneWidget);
+        expect(find.text('App Store'), findsOneWidget);
         expect(
           tester
               .widget<TextFormField>(find.byKey(packMetadataEmailField))
@@ -599,6 +759,27 @@ void main() {
               .text,
           'https://old.example/privacy',
         );
+        expect(
+          tester
+              .widget<TextFormField>(find.byKey(packMetadataLicenseField))
+              .controller!
+              .text,
+          'https://old.example/license',
+        );
+        expect(
+          tester
+              .widget<TextFormField>(find.byKey(packMetadataPlayStoreField))
+              .controller!
+              .text,
+          'https://old.example/play',
+        );
+        expect(
+          tester
+              .widget<TextFormField>(find.byKey(packMetadataAppStoreField))
+              .controller!
+              .text,
+          'https://old.example/ios',
+        );
 
         await tester.enterText(
           find.byKey(packMetadataEmailField),
@@ -612,6 +793,18 @@ void main() {
           find.byKey(packMetadataPrivacyField),
           '  https://example.com/privacy  ',
         );
+        await tester.enterText(
+          find.byKey(packMetadataLicenseField),
+          '  https://example.com/license  ',
+        );
+        await tester.enterText(
+          find.byKey(packMetadataPlayStoreField),
+          '  https://play.google.com/store/apps/details?id=x  ',
+        );
+        await tester.enterText(
+          find.byKey(packMetadataAppStoreField),
+          '  https://apps.apple.com/app/id1  ',
+        );
         await tester.tap(find.widgetWithText(FilledButton, 'Save'));
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 400));
@@ -624,6 +817,12 @@ void main() {
         expect(call.publisherEmail, 'me@example.com');
         expect(call.publisherWebsite, 'https://example.com');
         expect(call.privacyPolicyWebsite, 'https://example.com/privacy');
+        expect(call.licenseAgreementWebsite, 'https://example.com/license');
+        expect(
+          call.playStoreLink,
+          'https://play.google.com/store/apps/details?id=x',
+        );
+        expect(call.iosAppStoreLink, 'https://apps.apple.com/app/id1');
 
         await _resetGlobalRouterToRoot(tester);
         await _endTest(tester);
@@ -656,6 +855,7 @@ void main() {
       );
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 400));
+      await _resetGlobalRouterToRoot(tester);
 
       final listContext = tester.element(find.byType(PackListScreen));
       GoRouter.of(listContext)
@@ -694,6 +894,51 @@ void main() {
       );
       expect(fakeDao.updatePackMetadataCalls, isEmpty);
 
+      await tester.enterText(find.byKey(packMetadataWebsiteField), '');
+      await tester.enterText(
+        find.byKey(packMetadataLicenseField),
+        'ftp://example.com/license',
+      );
+      await tester.tap(find.widgetWithText(FilledButton, 'Save'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 100));
+
+      expect(
+        find.text('Website must start with http:// or https://'),
+        findsOneWidget,
+      );
+      expect(fakeDao.updatePackMetadataCalls, isEmpty);
+
+      await tester.enterText(find.byKey(packMetadataLicenseField), '');
+      await tester.enterText(
+        find.byKey(packMetadataPlayStoreField),
+        'ftp://play.example.com',
+      );
+      await tester.tap(find.widgetWithText(FilledButton, 'Save'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 100));
+
+      expect(
+        find.text('Website must start with http:// or https://'),
+        findsOneWidget,
+      );
+      expect(fakeDao.updatePackMetadataCalls, isEmpty);
+
+      await tester.enterText(find.byKey(packMetadataPlayStoreField), '');
+      await tester.enterText(
+        find.byKey(packMetadataAppStoreField),
+        'ftp://apps.example.com',
+      );
+      await tester.tap(find.widgetWithText(FilledButton, 'Save'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 100));
+
+      expect(
+        find.text('Website must start with http:// or https://'),
+        findsOneWidget,
+      );
+      expect(fakeDao.updatePackMetadataCalls, isEmpty);
+
       await _resetGlobalRouterToRoot(tester);
       await _endTest(tester);
     });
@@ -709,7 +954,7 @@ void main() {
         );
         final fakeDao = FakePackDao(packsStream: Stream.value([pack]));
         addTearDown(fakeDao.database.close);
-        final trayBytes = Uint8List.fromList(const [1, 2, 3, 4]);
+        final trayBytes = _solidPng64();
         final imagePick = FakeImagePickService(bytesToReturn: trayBytes);
         final importService = FakeStickerImportService(
           trayPathResult: '/tmp/tray.webp',
@@ -732,6 +977,7 @@ void main() {
         );
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 400));
+        await _resetGlobalRouterToRoot(tester);
 
         final listContext = tester.element(find.byType(PackListScreen));
         GoRouter.of(listContext)
@@ -744,6 +990,9 @@ void main() {
         await tester.pump();
         await tester.pump();
 
+        await _confirmTrayCrop(tester);
+        expect(importService.trayCalls, hasLength(1));
+        expect(importService.trayCalls.single, isNotEmpty);
         expect(fakeDao.updatePackMetadataCalls, hasLength(1));
         final call = fakeDao.updatePackMetadataCalls.single;
         expect(call.packId, pack.identifier);
@@ -753,10 +1002,128 @@ void main() {
         expect(call.publisherEmail, isNull);
         expect(call.publisherWebsite, isNull);
         expect(call.privacyPolicyWebsite, isNull);
+        expect(call.licenseAgreementWebsite, isNull);
+        expect(call.playStoreLink, isNull);
+        expect(call.iosAppStoreLink, isNull);
 
         await _resetGlobalRouterToRoot(tester);
         await _endTest(tester);
       },
     );
+
+    testWidgets(
+      'cancelling the tray crop does not call generateTrayFromImage',
+      (tester) async {
+        final pack = buildPack(
+          identifier: 'p1',
+          name: 'Cats',
+          publisher: 'Old Co',
+          stickerCount: 3,
+        );
+        final fakeDao = FakePackDao(packsStream: Stream.value([pack]));
+        addTearDown(fakeDao.database.close);
+        final imagePick = FakeImagePickService(bytesToReturn: _solidPng64());
+        final importService = FakeStickerImportService(
+          trayPathResult: '/tmp/tray.webp',
+        );
+
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              packDaoProvider.overrideWithValue(fakeDao),
+              packDetailProvider.overrideWith((ref, id) => Stream.value(pack)),
+              packValidationProvider.overrideWith(
+                (ref, id) =>
+                    Future.value(const ValidationReport(<ValidationIssue>[])),
+              ),
+              imagePickServiceProvider.overrideWithValue(imagePick),
+              stickerImportServiceProvider.overrideWithValue(importService),
+            ],
+            child: const StickerForgeApp(),
+          ),
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 400));
+        await _resetGlobalRouterToRoot(tester);
+
+        final listContext = tester.element(find.byType(PackListScreen));
+        GoRouter.of(listContext)
+            .pushNamed('packEdit', pathParameters: {'id': pack.identifier});
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 400));
+
+        expect(find.text('Add icon'), findsOneWidget);
+        await tester.tap(find.text('Add icon'));
+        await tester.pump();
+        await tester.pump();
+
+        await _cancelTrayCrop(tester);
+        expect(importService.trayCalls, isEmpty);
+        expect(fakeDao.updatePackMetadataCalls, isEmpty);
+
+        await _resetGlobalRouterToRoot(tester);
+        await _endTest(tester);
+      },
+    );
+
+    testWidgets('clearing the license and store links writes empty strings', (
+      tester,
+    ) async {
+      final pack =
+          buildPack(
+            identifier: 'p1',
+            name: 'Cats',
+            publisher: 'Old Co',
+            stickerCount: 3,
+          ).copyWith(
+            licenseAgreementWebsite: 'https://old.example/license',
+            playStoreLink: 'https://old.example/play',
+            iosAppStoreLink: 'https://old.example/ios',
+          );
+      final fakeDao = FakePackDao(packsStream: Stream.value([pack]));
+      addTearDown(fakeDao.database.close);
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            packDaoProvider.overrideWithValue(fakeDao),
+            packDetailProvider.overrideWith((ref, id) => Stream.value(pack)),
+            packValidationProvider.overrideWith(
+              (ref, id) =>
+                  Future.value(const ValidationReport(<ValidationIssue>[])),
+            ),
+          ],
+          child: const StickerForgeApp(),
+        ),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      await _resetGlobalRouterToRoot(tester);
+
+      final listContext = tester.element(find.byType(PackListScreen));
+      GoRouter.of(listContext)
+          .pushNamed('packEdit', pathParameters: {'id': pack.identifier});
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+
+      expect(find.byType(PackMetadataScreen), findsOneWidget);
+
+      await tester.enterText(find.byKey(packMetadataLicenseField), '');
+      await tester.enterText(find.byKey(packMetadataPlayStoreField), '');
+      await tester.enterText(find.byKey(packMetadataAppStoreField), '');
+      await tester.tap(find.widgetWithText(FilledButton, 'Save'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+
+      expect(fakeDao.updatePackMetadataCalls, hasLength(1));
+      final call = fakeDao.updatePackMetadataCalls.single;
+      expect(call.packId, pack.identifier);
+      expect(call.licenseAgreementWebsite, '');
+      expect(call.playStoreLink, '');
+      expect(call.iosAppStoreLink, '');
+
+      await _resetGlobalRouterToRoot(tester);
+      await _endTest(tester);
+    });
   });
 }

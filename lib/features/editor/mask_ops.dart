@@ -334,6 +334,176 @@ double _parabolaIntersection(Float64List source, int p, int q) {
   return ((source[q] + q * q) - (source[p] + p * p)) / (2 * q - 2 * p);
 }
 
+/// Inverts [mask] in place (255 - v) and returns it.
+Uint8List invertMask(Uint8List mask) {
+  for (var i = 0; i < mask.length; i++) {
+    mask[i] = 255 - mask[i];
+  }
+  return mask;
+}
+
+/// Softens the mask edge with a separable box blur of [radius] px (clamped
+/// to 1..64 after rounding). Radius 0 is a no-op. Operates in place on a
+/// copy: the input is replaced via setRange so callers can pass a view.
+Uint8List featherMask(
+  Uint8List mask,
+  int width,
+  int height, {
+  required double radius,
+}) {
+  _checkMaskShape(mask, width, height);
+  if (!radius.isFinite || radius < 0) {
+    throw ArgumentError.value(radius, 'radius', 'must be finite and >= 0');
+  }
+  if (radius == 0 || width == 0 || height == 0) return mask;
+  final r = radius.round().clamp(1, 64);
+  final src = Uint8List.fromList(mask);
+  final tmp = Uint8List(mask.length);
+  _boxBlurAxis(src, tmp, width, height, r, horizontal: true);
+  _boxBlurAxis(tmp, mask, width, height, r, horizontal: false);
+  return mask;
+}
+
+void _boxBlurAxis(
+  Uint8List source,
+  Uint8List dest,
+  int width,
+  int height,
+  int radius, {
+  required bool horizontal,
+}) {
+  final span = horizontal ? width : height;
+  final lines = horizontal ? height : width;
+  final window = radius * 2 + 1;
+  for (var line = 0; line < lines; line++) {
+    var sum = 0;
+    for (var i = -radius; i <= radius; i++) {
+      sum += _sampleAxis(source, width, height, line, i, horizontal);
+    }
+    for (var pos = 0; pos < span; pos++) {
+      final destIndex = horizontal
+          ? line * width + pos
+          : pos * width + line;
+      dest[destIndex] = (sum / window).round().clamp(0, 255);
+      sum -= _sampleAxis(
+        source,
+        width,
+        height,
+        line,
+        pos - radius,
+        horizontal,
+      );
+      sum += _sampleAxis(
+        source,
+        width,
+        height,
+        line,
+        pos + radius + 1,
+        horizontal,
+      );
+    }
+  }
+}
+
+int _sampleAxis(
+  Uint8List source,
+  int width,
+  int height,
+  int line,
+  int pos,
+  bool horizontal,
+) {
+  if (horizontal) {
+    final x = pos.clamp(0, width - 1);
+    return source[line * width + x];
+  }
+  final y = pos.clamp(0, height - 1);
+  return source[y * width + line];
+}
+
+/// Zeros every pixel that is not 4-connected to [seedX],[seedY] through
+/// values >= [threshold]. Seed out of bounds or below threshold clears the
+/// whole mask. In place.
+Uint8List keepConnectedComponent(
+  Uint8List mask,
+  int width,
+  int height,
+  int seedX,
+  int seedY, {
+  int threshold = 128,
+}) {
+  _checkMaskShape(mask, width, height);
+  if (width == 0 || height == 0) return mask;
+  if (seedX < 0 ||
+      seedY < 0 ||
+      seedX >= width ||
+      seedY >= height ||
+      mask[seedY * width + seedX] < threshold) {
+    mask.fillRange(0, mask.length, 0);
+    return mask;
+  }
+  final keep = Uint8List(mask.length);
+  final stackX = <int>[seedX];
+  final stackY = <int>[seedY];
+  keep[seedY * width + seedX] = 1;
+  while (stackX.isNotEmpty) {
+    final x = stackX.removeLast();
+    final y = stackY.removeLast();
+    const dirs = [-1, 0, 1, 0, 0, -1, 0, 1];
+    for (var d = 0; d < 8; d += 2) {
+      final nx = x + dirs[d];
+      final ny = y + dirs[d + 1];
+      if (nx < 0 || ny < 0 || nx >= width || ny >= height) continue;
+      final i = ny * width + nx;
+      if (keep[i] != 0 || mask[i] < threshold) continue;
+      keep[i] = 1;
+      stackX.add(nx);
+      stackY.add(ny);
+    }
+  }
+  for (var i = 0; i < mask.length; i++) {
+    if (keep[i] == 0) mask[i] = 0;
+  }
+  return mask;
+}
+
+/// Applies a brightness/contrast/saturation grade to RGB, leaving alpha.
+/// Identity (0, 1, 1) is a no-op. [rgba] length must be a multiple of 4.
+Uint8List applyAdjustInPlace(
+  Uint8List rgba, {
+  double brightness = 0,
+  double contrast = 1,
+  double saturation = 1,
+}) {
+  if (rgba.length % 4 != 0) {
+    throw ArgumentError.value(
+      rgba.length,
+      'rgba.length',
+      'must be a multiple of 4',
+    );
+  }
+  if (brightness == 0 && contrast == 1 && saturation == 1) return rgba;
+  for (var i = 0; i < rgba.length; i += 4) {
+    var r = rgba[i].toDouble();
+    var g = rgba[i + 1].toDouble();
+    var b = rgba[i + 2].toDouble();
+    r += brightness * 255;
+    g += brightness * 255;
+    b += brightness * 255;
+    r = (r - 128) * contrast + 128;
+    g = (g - 128) * contrast + 128;
+    b = (b - 128) * contrast + 128;
+    final luma = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    r = luma + (r - luma) * saturation;
+    g = luma + (g - luma) * saturation;
+    b = luma + (b - luma) * saturation;
+    rgba[i] = r.round().clamp(0, 255);
+    rgba[i + 1] = g.round().clamp(0, 255);
+    rgba[i + 2] = b.round().clamp(0, 255);
+  }
+  return rgba;
+}
+
 /// True when no pixel of [mask] is >= [threshold] — an all-erased mask, used
 /// by the UI to warn before exporting an empty sticker.
 bool maskIsEmpty(Uint8List mask, {int threshold = 128}) {

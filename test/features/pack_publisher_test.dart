@@ -244,6 +244,9 @@ void main() {
         publisherEmail: 'me@example.com',
         publisherWebsite: 'https://example.com',
         privacyPolicyWebsite: 'https://example.com/privacy',
+        licenseAgreementWebsite: 'https://example.com/license',
+        playStoreLink: 'https://play.google.com/store/apps/details?id=x',
+        iosAppStoreLink: 'https://apps.apple.com/app/id1',
       );
       await dao.createPack(pack);
       await buildPublisher().publishAll();
@@ -255,6 +258,9 @@ void main() {
         entry[PublishKeys.privacyPolicyWebsite],
         'https://example.com/privacy',
       );
+      expect(entry[PublishKeys.licenseAgreementWebsite], 'https://example.com/license');
+      expect(entry[PublishKeys.androidPlayStoreLink], 'https://play.google.com/store/apps/details?id=x');
+      expect(entry[PublishKeys.iosAppDownloadLink], 'https://apps.apple.com/app/id1');
     });
   });
 
