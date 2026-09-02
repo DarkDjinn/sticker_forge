@@ -71,6 +71,9 @@ void main() {
       expect(fetched.imageDataVersion, pack.imageDataVersion);
       expect(fetched.createdAt, pack.createdAt);
       expect(fetched.updatedAt, pack.updatedAt);
+      expect(fetched.publisherEmail, isNull);
+      expect(fetched.publisherWebsite, isNull);
+      expect(fetched.privacyPolicyWebsite, isNull);
       expect(fetched.stickers, hasLength(1));
 
       final fetchedSticker = fetched.stickers.single;
@@ -155,6 +158,34 @@ void main() {
       expect(updated!.name, 'Renamed');
       expect(updated.imageDataVersion, pack.imageDataVersion);
       expect(updated.updatedAt.isAfter(pack.updatedAt), isTrue);
+    });
+
+    test('updatePackMetadata publisher links persist and empty string clears',
+        () async {
+      await dao.createPack(
+        _buildPack().copyWith(
+          publisherEmail: 'me@example.com',
+          publisherWebsite: 'https://example.com',
+          privacyPolicyWebsite: 'https://example.com/privacy',
+        ),
+      );
+
+      var fetched = await dao.getPack('pack-1');
+      expect(fetched!.publisherEmail, 'me@example.com');
+      expect(fetched.publisherWebsite, 'https://example.com');
+      expect(fetched.privacyPolicyWebsite, 'https://example.com/privacy');
+      expect(fetched.imageDataVersion, 1);
+
+      await dao.updatePackMetadata(
+        'pack-1',
+        publisherEmail: '',
+        publisherWebsite: 'https://new.example',
+      );
+      fetched = await dao.getPack('pack-1');
+      expect(fetched!.publisherEmail, isNull);
+      expect(fetched.publisherWebsite, 'https://new.example');
+      expect(fetched.privacyPolicyWebsite, 'https://example.com/privacy');
+      expect(fetched.imageDataVersion, 1);
     });
 
     test('updatePackMetadata(trayImagePath:) DOES bump version', () async {

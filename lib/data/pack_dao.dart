@@ -56,6 +56,11 @@ class PackDao {
               imageDataVersion: Value(pack.imageDataVersion),
               createdAt: pack.createdAt,
               updatedAt: pack.updatedAt,
+              publisherEmail: Value(_emptyToNull(pack.publisherEmail)),
+              publisherWebsite: Value(_emptyToNull(pack.publisherWebsite)),
+              privacyPolicyWebsite: Value(
+                _emptyToNull(pack.privacyPolicyWebsite),
+              ),
             ),
           );
 
@@ -75,6 +80,9 @@ class PackDao {
     String? name,
     String? publisher,
     String? trayImagePath,
+    String? publisherEmail,
+    String? publisherWebsite,
+    String? privacyPolicyWebsite,
   }) async {
     await _db.transaction(() async {
       final current = await _getPackRow(identifier);
@@ -91,6 +99,15 @@ class PackDao {
           publisher: publisher != null ? Value(publisher) : const Value.absent(),
           trayImagePath: trayImagePath != null
               ? Value(trayImagePath)
+              : const Value.absent(),
+          publisherEmail: publisherEmail != null
+              ? Value(_emptyToNull(publisherEmail))
+              : const Value.absent(),
+          publisherWebsite: publisherWebsite != null
+              ? Value(_emptyToNull(publisherWebsite))
+              : const Value.absent(),
+          privacyPolicyWebsite: privacyPolicyWebsite != null
+              ? Value(_emptyToNull(privacyPolicyWebsite))
               : const Value.absent(),
           imageDataVersion: bumpsVersion
               ? Value(current.imageDataVersion + 1)
@@ -204,7 +221,15 @@ class PackDao {
       createdAt: row.createdAt.toUtc(),
       updatedAt: row.updatedAt.toUtc(),
       stickers: stickerRows.map(_toDomainSticker).toList(),
+      publisherEmail: row.publisherEmail,
+      publisherWebsite: row.publisherWebsite,
+      privacyPolicyWebsite: row.privacyPolicyWebsite,
     );
+  }
+
+  static String? _emptyToNull(String? value) {
+    if (value == null || value.isEmpty) return null;
+    return value;
   }
 
   Sticker _toDomainSticker(StickerRow row) {

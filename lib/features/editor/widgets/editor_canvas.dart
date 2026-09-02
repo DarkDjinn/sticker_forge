@@ -89,6 +89,14 @@ const double _textBoxHandleRadius = 6.0;
 const double _textBoxHandleTouchSlop = 24.0;
 const double _textBoxHandleHitSize = 24.0;
 
+/// Rotate handle sits this far above destRect's top-center, in 512-space.
+const double _rotateHandleOutset = 28.0;
+
+/// Painted disc radius (screen px); hit target is ~20 screen px.
+const double _rotateHandleRadius = 6.0;
+const double _rotateHandleHitSize = 40.0;
+const double _rotateHandleTouchSlop = 20.0;
+
 /// Minimum 512-space distance between two sampled stroke points: a slow drag
 /// would otherwise pile up thousands of near-identical points for the
 /// controller to bake.
@@ -111,8 +119,16 @@ const AppColors _canvasColors = AppColors.dark;
 /// Every increment is exactly one [dilateMask] call, so a test can prove the
 /// cache holds across repaints, pointer events and unrelated session
 /// changes.
+/// Transform-tool rotate handle. Overlay hit target for tests and gestures.
+const editorTransformRotateHandle = Key('editorTransformRotateHandle');
+
 @visibleForTesting
 int editorCanvasOutlineRebuilds = 0;
+
+/// Test-only: successful extra-silhouette rebuilds. Primary-only
+/// [editorCanvasOutlineRebuilds] is not touched when an extra is recut.
+@visibleForTesting
+int editorCanvasExtraOutlineRebuilds = 0;
 
 /// The 512-space point under [localPoint] (a pointer position in the canvas
 /// widget's own coordinates) for the viewport described by [viewportSize],
@@ -221,6 +237,7 @@ enum _GestureMode {
   textLayer,
   textBoxHandle,
   imageSubject,
+  rotateSubject,
   crop,
 }
 
@@ -389,6 +406,14 @@ class _EditorCanvasSurfaceState extends State<_EditorCanvasSurface> {
   /// handle only then would miss it.
   _TextBoxHandle? _pointerDownTextBoxHandle;
   Offset? _pointerDownLocal;
+
+  /// Transform rotate handle: pointer-down hit, overlay-owned drag, and
+  /// the angle / rotation captured when the drag began.
+  bool _pointerDownOnRotateHandle = false;
+  bool _rotateFromOverlay = false;
+  Offset? _rotateOverlayDownCanvas;
+  double? _rotateStartAngle;
+  double? _rotateStartRotation;
   Offset _overlayHandleDelta = Offset.zero;
   double? _startBoxWidth;
   double? _startBoxHeight;
@@ -408,10 +433,15 @@ class _EditorCanvasSurfaceState extends State<_EditorCanvasSurface> {
   ui.Image? _outlineImage;
   int _outlineToken = 0;
 
+  final Map<String, _OutlineKey> _extraOutlineKeys = {};
+  final Map<String, ui.Image> _extraOutlineImages = {};
+  final Map<String, int> _extraOutlineTokens = {};
+
   @override
   void initState() {
     super.initState();
     _syncOutline();
+    _syncExtraOutlines();
     _syncTextEditing();
   }
 
@@ -420,6 +450,7 @@ class _EditorCanvasSurfaceState extends State<_EditorCanvasSurface> {
     super.didUpdateWidget(oldWidget);
     if (!identical(widget.session, oldWidget.session)) {
       _syncOutline();
+      _syncExtraOutlines();
       _syncTextEditing();
     }
   }
@@ -429,6 +460,7 @@ class _EditorCanvasSurfaceState extends State<_EditorCanvasSurface> {
     _disposeTextEditing();
     _outlineImage?.dispose();
     _outlineImage = null;
+    _disposeExtraOutlines();
     super.dispose();
   }
 
@@ -494,6 +526,9 @@ class _EditorCanvasSurfaceState extends State<_EditorCanvasSurface> {
                           pendingTextBoxWidth: _pendingBoxWidth,
                           pendingTextBoxHeight: _pendingBoxHeight,
                           extraSubjects: widget.session.extraSubjects,
+                          extraOutlineImages: Map<String, ui.Image>.of(
+                            _extraOutlineImages,
+                          ),
                           extraOverrideId: _draggedExtraId,
                           extraOverrideTransform: _pendingExtraTransform,
                           selectedImageSubjectId:
@@ -514,6 +549,7 @@ class _EditorCanvasSurfaceState extends State<_EditorCanvasSurface> {
                 ),
               ),
               ..._textBoxHandleOverlays(viewport),
+              ..._transformRotateHandleOverlays(viewport),
               ?_editingTextFieldOverlay(viewport),
             ],
           ),
@@ -566,6 +602,30 @@ class _EditorCanvasSurfaceState extends State<_EditorCanvasSurface> {
     } else {
       _pointerDownLocal = null;
       _pointerDownTextBoxHandle = null;
+    }
+    if (_activePointers == 1 &&
+        widget.session.tool == EditorTool.transform &&
+        _viewport.shortestSide > 0) {
+      _pointerDownOnRotateHandle = _rotateHandleHit(
+        event.localPosition,
+        _viewport,
+      );
+    } else if (_activePointers == 1) {
+      _pointerDownOnRotateHandle = false;
+    }
+    // A canvas pointer while the overlay owns a rotate drag (or a second
+    // finger during a canvas-path rotate) abandons the handle so pinch
+    // can take over via [_draggedTransform].
+    if (_mode == _GestureMode.rotateSubject &&
+        (_rotateFromOverlay || _activePointers > 1)) {
+      setState(() {
+        _rotateFromOverlay = false;
+        _pointerDownOnRotateHandle = false;
+        _rotateOverlayDownCanvas = null;
+        _rotateStartAngle = null;
+        _rotateStartRotation = null;
+        _mode = _GestureMode.none;
+      });
     }
     // Two fingers always mean "navigate", never "paint": a second finger
     // abandons the stroke instead of baking an accidental smear. The scale
@@ -642,6 +702,11 @@ class _EditorCanvasSurfaceState extends State<_EditorCanvasSurface> {
       _startBoxHeight = null;
       _gestureOriginBoxWidth = null;
       _gestureOriginBoxHeight = null;
+      _pointerDownOnRotateHandle = false;
+      _rotateFromOverlay = false;
+      _rotateOverlayDownCanvas = null;
+      _rotateStartAngle = null;
+      _rotateStartRotation = null;
     });
   }
 
@@ -658,11 +723,18 @@ class _EditorCanvasSurfaceState extends State<_EditorCanvasSurface> {
         ? (_pointerDownTextBoxHandle ??
               _textBoxHandleAt(details.localFocalPoint, viewport))
         : null;
+    final onRotateHandle =
+        widget.session.tool == EditorTool.transform && details.pointerCount == 1
+        ? (_pointerDownOnRotateHandle ||
+              _mode == _GestureMode.rotateSubject ||
+              _rotateHandleHit(details.localFocalPoint, viewport))
+        : false;
     final mode = _modeFor(
       details.pointerCount,
       canvasPoint,
       cropHandle,
       textBoxHandle,
+      onRotateHandle,
     );
     setState(() {
       _pan = _clampedPan();
@@ -728,6 +800,8 @@ class _EditorCanvasSurfaceState extends State<_EditorCanvasSurface> {
           _startCropRect = _pendingCropRect ?? _sessionCropRect();
           _gestureOriginCropRect ??= _sessionCropRect();
           _pendingCropRect = _startCropRect;
+        case _GestureMode.rotateSubject:
+          _beginRotateSubject(canvasPoint);
         case _GestureMode.viewport:
         case _GestureMode.none:
           break;
@@ -740,11 +814,13 @@ class _EditorCanvasSurfaceState extends State<_EditorCanvasSurface> {
     Offset canvasPoint,
     _CropHandle? cropHandle,
     _TextBoxHandle? textBoxHandle,
+    bool onRotateHandle,
   ) {
     switch (widget.session.tool) {
       case EditorTool.cutout:
         return pointerCount > 1 ? _GestureMode.viewport : _GestureMode.brush;
       case EditorTool.transform:
+        if (onRotateHandle) return _GestureMode.rotateSubject;
         return widget.session.selectedImageSubjectId != null
             ? _GestureMode.imageSubject
             : _GestureMode.subject;
@@ -821,6 +897,8 @@ class _EditorCanvasSurfaceState extends State<_EditorCanvasSurface> {
         });
       case _GestureMode.crop:
         _updateCropRect(details.localFocalPoint, viewport);
+      case _GestureMode.rotateSubject:
+        _updateRotateSubject(details.localFocalPoint, viewport);
       case _GestureMode.none:
         break;
     }
@@ -979,6 +1057,174 @@ class _EditorCanvasSurfaceState extends State<_EditorCanvasSurface> {
     );
   }
 
+  /// Geometry of the transform tool's active subject, using the in-gesture
+  /// preview when there is one.
+  SubjectGeometry? _workingTransformGeometry() {
+    if (widget.session.tool != EditorTool.transform) return null;
+    final extra = _selectedExtra();
+    if (extra != null) {
+      final transform = extra.subject.id == _draggedExtraId
+          ? (_pendingExtraTransform ?? extra.subject.transform)
+          : extra.subject.transform;
+      return SubjectGeometry(
+        sourceWidth: extra.sourceImage.width,
+        sourceHeight: extra.sourceImage.height,
+        cropRect: extra.subject.cropRect,
+        transform: transform,
+      );
+    }
+    return SubjectGeometry(
+      sourceWidth: widget.session.sourceImage.width,
+      sourceHeight: widget.session.sourceImage.height,
+      cropRect: widget.session.project.cropRect,
+      transform:
+          _pendingSubjectTransform ?? widget.session.project.subjectTransform,
+    );
+  }
+
+  /// destRect's top-center + 28 can sit just outside the widget; keep the
+  /// overlay hittable without moving the geometric handle (the angle about
+  /// the subject centre is unchanged along the same ray).
+  Offset _clampHandleScreen(Offset screen, Size viewport) {
+    const half = _rotateHandleHitSize / 2;
+    return Offset(
+      screen.dx.clamp(half, math.max(half, viewport.width - half)),
+      screen.dy.clamp(half, math.max(half, viewport.height - half)),
+    );
+  }
+
+  Offset _rotateHandleScreen(Size viewport) {
+    final geometry = _workingTransformGeometry();
+    if (geometry == null || !geometry.isValid) return Offset.zero;
+    return _clampHandleScreen(
+      _toScreen(_rotateHandleCanvasPoint(geometry), viewport),
+      viewport,
+    );
+  }
+
+  bool _rotateHandleHit(Offset localPoint, Size viewport) {
+    final geometry = _workingTransformGeometry();
+    if (geometry == null || !geometry.isValid) return false;
+    final screen = _rotateHandleScreen(viewport);
+    return (localPoint - screen).distance <= _rotateHandleTouchSlop;
+  }
+
+  void _beginRotateSubject(Offset canvasPoint) {
+    final extra = _selectedExtra();
+    if (extra != null) {
+      _draggedExtraId = extra.subject.id;
+      _startTransform = _pendingExtraTransform ?? extra.subject.transform;
+      _gestureOriginTransform ??= extra.subject.transform;
+      _pendingExtraTransform = _startTransform;
+    } else {
+      _draggedExtraId = null;
+      _startTransform =
+          _pendingSubjectTransform ?? widget.session.project.subjectTransform;
+      _gestureOriginTransform ??= widget.session.project.subjectTransform;
+      _pendingSubjectTransform = _startTransform;
+    }
+    final center = _canvasCenter + _startTransform!.offset;
+    _rotateStartAngle = math.atan2(
+      canvasPoint.dy - center.dy,
+      canvasPoint.dx - center.dx,
+    );
+    _rotateStartRotation = _startTransform!.rotationRad;
+  }
+
+  void _updateRotateSubject(Offset localPoint, Size viewport) {
+    final start = _startTransform;
+    final startAngle = _rotateStartAngle;
+    final startRotation = _rotateStartRotation;
+    if (start == null || startAngle == null || startRotation == null) {
+      return;
+    }
+    final point = _toCanvas(localPoint, viewport);
+    final center = _canvasCenter + start.offset;
+    final angle = math.atan2(point.dy - center.dy, point.dx - center.dx);
+    final next = start.copyWith(
+      rotationRad: startRotation + (angle - startAngle),
+    );
+    setState(() {
+      if (_draggedExtraId != null) {
+        _pendingExtraTransform = next;
+      } else {
+        _pendingSubjectTransform = next;
+      }
+    });
+  }
+
+  List<Widget> _transformRotateHandleOverlays(Size viewport) {
+    if (widget.session.tool != EditorTool.transform) return const [];
+    final geometry = _workingTransformGeometry();
+    if (geometry == null || !geometry.isValid) return const [];
+    final screen = _rotateHandleScreen(viewport);
+    const size = _rotateHandleHitSize;
+    return [
+      Positioned(
+        left: screen.dx - size / 2,
+        top: screen.dy - size / 2,
+        width: size,
+        height: size,
+        child: Listener(
+          key: editorTransformRotateHandle,
+          behavior: HitTestBehavior.opaque,
+          onPointerDown: (event) {
+            _rotateOverlayDownCanvas = _toCanvas(
+              _globalToViewport(event.position),
+              viewport,
+            );
+          },
+          child: GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onPanStart: (details) => _onRotateHandlePanStart(details, viewport),
+            onPanUpdate: (details) =>
+                _onRotateHandlePanUpdate(details, viewport),
+            onPanEnd: (_) => _onRotateHandlePanEnd(),
+            onPanCancel: _onRotateHandlePanEnd,
+            child: Center(
+              child: Container(
+                width: _rotateHandleRadius * 2,
+                height: _rotateHandleRadius * 2,
+                decoration: BoxDecoration(
+                  color: _canvasColors.accent,
+                  shape: BoxShape.circle,
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    ];
+  }
+
+  Offset _globalToViewport(Offset global) {
+    final box = context.findRenderObject() as RenderBox;
+    return box.globalToLocal(global);
+  }
+
+  void _onRotateHandlePanStart(DragStartDetails details, Size viewport) {
+    final canvasPoint =
+        _rotateOverlayDownCanvas ??
+        _toCanvas(_globalToViewport(details.globalPosition), viewport);
+    setState(() {
+      _mode = _GestureMode.rotateSubject;
+      _rotateFromOverlay = true;
+      _pointerDownOnRotateHandle = true;
+      _beginRotateSubject(canvasPoint);
+    });
+  }
+
+  void _onRotateHandlePanUpdate(DragUpdateDetails details, Size viewport) {
+    if (_mode != _GestureMode.rotateSubject || !_rotateFromOverlay) return;
+    _updateRotateSubject(_globalToViewport(details.globalPosition), viewport);
+  }
+
+  void _onRotateHandlePanEnd() {
+    if (_mode != _GestureMode.rotateSubject || !_rotateFromOverlay) return;
+    _mode = _GestureMode.none;
+    _commitDraggedTransform();
+  }
+
   /// Every pointer is up, so this is the end of the gesture as the user means
   /// it — whatever was being previewed is handed to the controller here, once,
   /// which is what keeps undo at one entry per gesture.
@@ -1111,6 +1357,11 @@ class _EditorCanvasSurfaceState extends State<_EditorCanvasSurface> {
       _draggedExtraId = null;
       _startTransform = null;
       _gestureOriginTransform = null;
+      _pointerDownOnRotateHandle = false;
+      _rotateFromOverlay = false;
+      _rotateOverlayDownCanvas = null;
+      _rotateStartAngle = null;
+      _rotateStartRotation = null;
     });
   }
 
@@ -1589,6 +1840,100 @@ class _EditorCanvasSurfaceState extends State<_EditorCanvasSurface> {
     }
   }
 
+  /// Per-extra silhouette cache. The in-gesture extra transform is ignored
+  /// for the key — same reason as [_syncOutline]: a pinch must not re-dilate
+  /// every pointer event. The stale raster is drawn through the live extra
+  /// transform.
+  void _syncExtraOutlines() {
+    final keep = <String>{};
+    for (final extra in widget.session.extraSubjects) {
+      final id = extra.subject.id;
+      final outline = extra.subject.outline;
+      final mask = extra.maskImage;
+      if (!outline.enabled || mask == null) continue;
+
+      final geometry = SubjectGeometry(
+        sourceWidth: extra.sourceImage.width,
+        sourceHeight: extra.sourceImage.height,
+        cropRect: extra.subject.cropRect,
+        transform: extra.subject.transform,
+      );
+      if (!geometry.isInvertible) continue;
+      if (mask.width != extra.sourceImage.width ||
+          mask.height != extra.sourceImage.height) {
+        continue;
+      }
+
+      keep.add(id);
+      final key = _OutlineKey(
+        mask: mask,
+        colorArgb: outline.colorArgb,
+        sourceRadius: geometry.canvasLengthToSource(outline.width),
+      );
+      final current = _extraOutlineKeys[id];
+      if (current != null && current.matches(key)) continue;
+      _extraOutlineKeys[id] = key;
+      unawaited(_rebuildExtraOutline(id, key, mask.width, mask.height));
+    }
+
+    final stale = <String>{
+      ..._extraOutlineKeys.keys,
+      ..._extraOutlineImages.keys,
+    }.difference(keep);
+    for (final id in stale) {
+      _dropExtraOutline(id);
+    }
+  }
+
+  void _dropExtraOutline(String id) {
+    _extraOutlineKeys.remove(id);
+    _extraOutlineTokens[id] = (_extraOutlineTokens[id] ?? 0) + 1;
+    _extraOutlineImages.remove(id)?.dispose();
+  }
+
+  void _disposeExtraOutlines() {
+    for (final id in _extraOutlineImages.keys.toList()) {
+      _dropExtraOutline(id);
+    }
+    _extraOutlineKeys.clear();
+    _extraOutlineImages.clear();
+    _extraOutlineTokens.clear();
+  }
+
+  Future<void> _rebuildExtraOutline(
+    String id,
+    _OutlineKey key,
+    int width,
+    int height,
+  ) async {
+    final token = (_extraOutlineTokens[id] ?? 0) + 1;
+    _extraOutlineTokens[id] = token;
+    ui.Image? silhouette;
+    try {
+      final mask = await _readMaskBytes(key.mask, width, height);
+      if (!mounted || _extraOutlineTokens[id] != token) return;
+
+      editorCanvasExtraOutlineRebuilds++;
+      final dilated = dilateMask(mask, width, height, radius: key.sourceRadius);
+      silhouette = await _imageFromStraightRgba(
+        _outlineSilhouetteRgba(dilated, mask, key.colorArgb),
+        width,
+        height,
+      );
+      if (!mounted || _extraOutlineTokens[id] != token) {
+        silhouette.dispose();
+        return;
+      }
+      final image = silhouette;
+      setState(() {
+        _extraOutlineImages[id]?.dispose();
+        _extraOutlineImages[id] = image;
+      });
+    } catch (_) {
+      silhouette?.dispose();
+    }
+  }
+
   /// The live mask as [mask_ops] bytes. The controller publishes it as an
   /// image whose alpha channel carries the mask, which is exactly what
   /// [maskFromDecodedRgba] reads.
@@ -1676,6 +2021,29 @@ bool _sameTransform(LayerTransform a, LayerTransform b) =>
     a.rotationRad == b.rotationRad &&
     a.flipH == b.flipH &&
     a.flipV == b.flipV;
+
+/// destRect-space point through the same chain as
+/// [SubjectGeometry.applyCanvasTransform].
+Offset _destPointToCanvas(Offset destPoint, LayerTransform transform) {
+  var x = destPoint.dx - SubjectGeometry.canvasCentre;
+  var y = destPoint.dy - SubjectGeometry.canvasCentre;
+  x *= transform.scale * (transform.flipH ? -1.0 : 1.0);
+  y *= transform.scale * (transform.flipV ? -1.0 : 1.0);
+  final cosine = math.cos(transform.rotationRad);
+  final sine = math.sin(transform.rotationRad);
+  return Offset(
+    x * cosine - y * sine + SubjectGeometry.canvasCentre + transform.offset.dx,
+    x * sine + y * cosine + SubjectGeometry.canvasCentre + transform.offset.dy,
+  );
+}
+
+Offset _rotateHandleDestPoint(Rect destRect) =>
+    Offset(destRect.center.dx, destRect.top - _rotateHandleOutset);
+
+Offset _rotateHandleCanvasPoint(SubjectGeometry geometry) => _destPointToCanvas(
+  _rotateHandleDestPoint(geometry.destRect),
+  geometry.transform,
+);
 
 // --- Text layers ---------------------------------------------------------
 
@@ -1965,6 +2333,7 @@ class _EditorCanvasPainter extends CustomPainter {
     required this.pendingTextBoxWidth,
     required this.pendingTextBoxHeight,
     required this.extraSubjects,
+    required this.extraOutlineImages,
     required this.extraOverrideId,
     required this.extraOverrideTransform,
     required this.selectedImageSubjectId,
@@ -1997,6 +2366,7 @@ class _EditorCanvasPainter extends CustomPainter {
   final double? pendingTextBoxWidth;
   final double? pendingTextBoxHeight;
   final List<ImageSubjectView> extraSubjects;
+  final Map<String, ui.Image> extraOutlineImages;
   final String? extraOverrideId;
   final LayerTransform? extraOverrideTransform;
   final String? selectedImageSubjectId;
@@ -2056,8 +2426,28 @@ class _EditorCanvasPainter extends CustomPainter {
       paintDrawStrokes(canvas, project.drawStrokes, live: liveDrawStroke);
       _paintTextLayers(canvas, viewScale);
       _paintBrushCursor(canvas, viewScale);
+      if (tool == EditorTool.transform && selectedImageSubjectId == null) {
+        final geometry = SubjectGeometry(
+          sourceWidth: sourceImage.width,
+          sourceHeight: sourceImage.height,
+          cropRect: project.cropRect,
+          transform: subjectTransform,
+        );
+        if (geometry.isValid) {
+          _paintExtraSelection(canvas, geometry, viewScale);
+        }
+      }
     }
     canvas.restore();
+
+    // Rotate handle sits above destRect, often outside the frame clip.
+    if (tool == EditorTool.transform) {
+      canvas.save();
+      applyFrame();
+      applyContent();
+      _paintRotateHandle(canvas, viewScale);
+      canvas.restore();
+    }
 
     // The crop tool is the one tool that paints OUTSIDE the frame — that is
     // where the cropped-away context lives once the crop itself fills the
@@ -2190,7 +2580,10 @@ class _EditorCanvasPainter extends CustomPainter {
     );
     if (!geometry.isValid) return;
 
-    final preview = stroke;
+    // Live cutout preview belongs on the selected extra when one is
+    // selected; punching the primary here is what made the hole appear
+    // on the main photo until pointer-up committed the extra mask.
+    final preview = selectedImageSubjectId == null ? stroke : null;
     final erasing = preview != null && preview.mode == BrushMode.erase;
     if (erasing) canvas.saveLayer(_canvasFrame, Paint());
 
@@ -2249,8 +2642,9 @@ class _EditorCanvasPainter extends CustomPainter {
   void _paintRestorePreview(
     Canvas canvas,
     SubjectGeometry geometry,
-    _StrokePreview preview,
-  ) {
+    _StrokePreview preview, [
+    ui.Image? restoreSource,
+  ]) {
     canvas.saveLayer(_canvasFrame, Paint());
     canvas.drawPath(
       preview.toPath(),
@@ -2259,7 +2653,7 @@ class _EditorCanvasPainter extends CustomPainter {
     canvas.save();
     geometry.applyCanvasTransform(canvas);
     canvas.drawImageRect(
-      sourceImage,
+      restoreSource ?? sourceImage,
       geometry.sourceRect,
       geometry.destRect,
       _imagePaint()..blendMode = BlendMode.srcIn,
@@ -2349,28 +2743,52 @@ class _EditorCanvasPainter extends CustomPainter {
     ImageSubjectView extra,
     SubjectGeometry geometry,
   ) {
+    final preview = extra.subject.id == selectedImageSubjectId ? stroke : null;
+    final erasing = preview != null && preview.mode == BrushMode.erase;
+    if (erasing) canvas.saveLayer(_canvasFrame, Paint());
+
     final mask = extra.maskImage;
+    final outline = extraOutlineImages[extra.subject.id];
+    if (outline != null && mask != null) {
+      _drawThroughGeometry(canvas, outline, geometry);
+    }
     if (mask == null) {
       _drawThroughGeometry(canvas, extra.sourceImage, geometry);
-      return;
+    } else {
+      canvas.save();
+      geometry.applyCanvasTransform(canvas);
+      canvas.saveLayer(geometry.destRect, Paint());
+      canvas.drawImageRect(
+        mask,
+        geometry.sourceRect,
+        geometry.destRect,
+        _imagePaint(),
+      );
+      canvas.drawImageRect(
+        extra.sourceImage,
+        geometry.sourceRect,
+        geometry.destRect,
+        _imagePaint()..blendMode = BlendMode.srcIn,
+      );
+      canvas.restore();
+      canvas.restore();
     }
-    canvas.save();
-    geometry.applyCanvasTransform(canvas);
-    canvas.saveLayer(geometry.destRect, Paint());
-    canvas.drawImageRect(
-      mask,
-      geometry.sourceRect,
-      geometry.destRect,
-      _imagePaint(),
-    );
-    canvas.drawImageRect(
-      extra.sourceImage,
-      geometry.sourceRect,
-      geometry.destRect,
-      _imagePaint()..blendMode = BlendMode.srcIn,
-    );
-    canvas.restore();
-    canvas.restore();
+
+    if (erasing) {
+      canvas.drawPath(
+        preview.toPath(),
+        _strokePaint()
+          ..blendMode = BlendMode.dstOut
+          ..color = const Color(0xFF000000),
+      );
+      canvas.restore();
+    }
+
+    if (preview != null &&
+        preview.mode == BrushMode.restore &&
+        mask != null) {
+      _paintRestorePreview(canvas, geometry, preview, extra.sourceImage);
+    }
   }
 
   void _paintExtraSelection(
@@ -2388,6 +2806,40 @@ class _EditorCanvasPainter extends CustomPainter {
         ..color = _canvasColors.accent,
     );
     canvas.restore();
+  }
+
+  SubjectGeometry? _transformSubjectGeometry() {
+    if (selectedImageSubjectId != null) {
+      for (final extra in extraSubjects) {
+        if (extra.subject.id != selectedImageSubjectId) continue;
+        final transform = extra.subject.id == extraOverrideId
+            ? extraOverrideTransform ?? extra.subject.transform
+            : extra.subject.transform;
+        return SubjectGeometry(
+          sourceWidth: extra.sourceImage.width,
+          sourceHeight: extra.sourceImage.height,
+          cropRect: extra.subject.cropRect,
+          transform: transform,
+        );
+      }
+      return null;
+    }
+    return SubjectGeometry(
+      sourceWidth: sourceImage.width,
+      sourceHeight: sourceImage.height,
+      cropRect: project.cropRect,
+      transform: subjectTransform,
+    );
+  }
+
+  void _paintRotateHandle(Canvas canvas, double viewScale) {
+    final geometry = _transformSubjectGeometry();
+    if (geometry == null || !geometry.isValid) return;
+    canvas.drawCircle(
+      _rotateHandleCanvasPoint(geometry),
+      _rotateHandleRadius / viewScale,
+      Paint()..color = _canvasColors.accent,
+    );
   }
 
   void _paintSelectionBox(Canvas canvas, _TextLayerBox box, double viewScale) {
@@ -2473,6 +2925,7 @@ class _EditorCanvasPainter extends CustomPainter {
         pendingTextBoxWidth != oldDelegate.pendingTextBoxWidth ||
         pendingTextBoxHeight != oldDelegate.pendingTextBoxHeight ||
         !identical(extraSubjects, oldDelegate.extraSubjects) ||
+        _extraOutlinesChanged(oldDelegate) ||
         extraOverrideId != oldDelegate.extraOverrideId ||
         _extraOverrideChanged(oldDelegate) ||
         selectedImageSubjectId != oldDelegate.selectedImageSubjectId ||
@@ -2497,5 +2950,15 @@ class _EditorCanvasPainter extends CustomPainter {
     final theirs = oldDelegate.extraOverrideTransform;
     if (mine == null || theirs == null) return mine != theirs;
     return !_sameTransform(mine, theirs);
+  }
+
+  bool _extraOutlinesChanged(_EditorCanvasPainter oldDelegate) {
+    final mine = extraOutlineImages;
+    final theirs = oldDelegate.extraOutlineImages;
+    if (mine.length != theirs.length) return true;
+    for (final entry in mine.entries) {
+      if (!identical(entry.value, theirs[entry.key])) return true;
+    }
+    return false;
   }
 }

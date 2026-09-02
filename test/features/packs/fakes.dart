@@ -36,6 +36,9 @@ typedef UpdatePackMetadataCall = ({
   String? name,
   String? publisher,
   String? trayImagePath,
+  String? publisherEmail,
+  String? publisherWebsite,
+  String? privacyPolicyWebsite,
 });
 
 /// Records every mutation instead of touching a database. [watchAllPacks]
@@ -100,12 +103,18 @@ class FakePackDao extends PackDao {
     String? name,
     String? publisher,
     String? trayImagePath,
+    String? publisherEmail,
+    String? publisherWebsite,
+    String? privacyPolicyWebsite,
   }) async {
     updatePackMetadataCalls.add((
       packId: identifier,
       name: name,
       publisher: publisher,
       trayImagePath: trayImagePath,
+      publisherEmail: publisherEmail,
+      publisherWebsite: publisherWebsite,
+      privacyPolicyWebsite: privacyPolicyWebsite,
     ));
   }
 

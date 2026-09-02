@@ -99,6 +99,39 @@ class $StickerPacksTable extends StickerPacks
     type: DriftSqlType.dateTime,
     requiredDuringInsert: true,
   );
+  static const VerificationMeta _publisherEmailMeta = const VerificationMeta(
+    'publisherEmail',
+  );
+  @override
+  late final GeneratedColumn<String> publisherEmail = GeneratedColumn<String>(
+    'publisher_email',
+    aliasedName,
+    true,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _publisherWebsiteMeta = const VerificationMeta(
+    'publisherWebsite',
+  );
+  @override
+  late final GeneratedColumn<String> publisherWebsite = GeneratedColumn<String>(
+    'publisher_website',
+    aliasedName,
+    true,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _privacyPolicyWebsiteMeta =
+      const VerificationMeta('privacyPolicyWebsite');
+  @override
+  late final GeneratedColumn<String> privacyPolicyWebsite =
+      GeneratedColumn<String>(
+        'privacy_policy_website',
+        aliasedName,
+        true,
+        type: DriftSqlType.string,
+        requiredDuringInsert: false,
+      );
   @override
   List<GeneratedColumn> get $columns => [
     identifier,
@@ -109,6 +142,9 @@ class $StickerPacksTable extends StickerPacks
     imageDataVersion,
     createdAt,
     updatedAt,
+    publisherEmail,
+    publisherWebsite,
+    privacyPolicyWebsite,
   ];
   @override
   String get aliasedName => _alias ?? actualTableName;
@@ -190,6 +226,33 @@ class $StickerPacksTable extends StickerPacks
     } else if (isInserting) {
       context.missing(_updatedAtMeta);
     }
+    if (data.containsKey('publisher_email')) {
+      context.handle(
+        _publisherEmailMeta,
+        publisherEmail.isAcceptableOrUnknown(
+          data['publisher_email']!,
+          _publisherEmailMeta,
+        ),
+      );
+    }
+    if (data.containsKey('publisher_website')) {
+      context.handle(
+        _publisherWebsiteMeta,
+        publisherWebsite.isAcceptableOrUnknown(
+          data['publisher_website']!,
+          _publisherWebsiteMeta,
+        ),
+      );
+    }
+    if (data.containsKey('privacy_policy_website')) {
+      context.handle(
+        _privacyPolicyWebsiteMeta,
+        privacyPolicyWebsite.isAcceptableOrUnknown(
+          data['privacy_policy_website']!,
+          _privacyPolicyWebsiteMeta,
+        ),
+      );
+    }
     return context;
   }
 
@@ -231,6 +294,18 @@ class $StickerPacksTable extends StickerPacks
         DriftSqlType.dateTime,
         data['${effectivePrefix}updated_at'],
       )!,
+      publisherEmail: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}publisher_email'],
+      ),
+      publisherWebsite: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}publisher_website'],
+      ),
+      privacyPolicyWebsite: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}privacy_policy_website'],
+      ),
     );
   }
 
@@ -252,6 +327,11 @@ class StickerPackRow extends DataClass implements Insertable<StickerPackRow> {
   final int imageDataVersion;
   final DateTime createdAt;
   final DateTime updatedAt;
+
+  /// Optional WhatsApp pack-info fields. Empty string is stored as null.
+  final String? publisherEmail;
+  final String? publisherWebsite;
+  final String? privacyPolicyWebsite;
   const StickerPackRow({
     required this.identifier,
     required this.name,
@@ -261,6 +341,9 @@ class StickerPackRow extends DataClass implements Insertable<StickerPackRow> {
     required this.imageDataVersion,
     required this.createdAt,
     required this.updatedAt,
+    this.publisherEmail,
+    this.publisherWebsite,
+    this.privacyPolicyWebsite,
   });
   @override
   Map<String, Expression> toColumns(bool nullToAbsent) {
@@ -273,6 +356,15 @@ class StickerPackRow extends DataClass implements Insertable<StickerPackRow> {
     map['image_data_version'] = Variable<int>(imageDataVersion);
     map['created_at'] = Variable<DateTime>(createdAt);
     map['updated_at'] = Variable<DateTime>(updatedAt);
+    if (!nullToAbsent || publisherEmail != null) {
+      map['publisher_email'] = Variable<String>(publisherEmail);
+    }
+    if (!nullToAbsent || publisherWebsite != null) {
+      map['publisher_website'] = Variable<String>(publisherWebsite);
+    }
+    if (!nullToAbsent || privacyPolicyWebsite != null) {
+      map['privacy_policy_website'] = Variable<String>(privacyPolicyWebsite);
+    }
     return map;
   }
 
@@ -286,6 +378,15 @@ class StickerPackRow extends DataClass implements Insertable<StickerPackRow> {
       imageDataVersion: Value(imageDataVersion),
       createdAt: Value(createdAt),
       updatedAt: Value(updatedAt),
+      publisherEmail: publisherEmail == null && nullToAbsent
+          ? const Value.absent()
+          : Value(publisherEmail),
+      publisherWebsite: publisherWebsite == null && nullToAbsent
+          ? const Value.absent()
+          : Value(publisherWebsite),
+      privacyPolicyWebsite: privacyPolicyWebsite == null && nullToAbsent
+          ? const Value.absent()
+          : Value(privacyPolicyWebsite),
     );
   }
 
@@ -303,6 +404,11 @@ class StickerPackRow extends DataClass implements Insertable<StickerPackRow> {
       imageDataVersion: serializer.fromJson<int>(json['imageDataVersion']),
       createdAt: serializer.fromJson<DateTime>(json['createdAt']),
       updatedAt: serializer.fromJson<DateTime>(json['updatedAt']),
+      publisherEmail: serializer.fromJson<String?>(json['publisherEmail']),
+      publisherWebsite: serializer.fromJson<String?>(json['publisherWebsite']),
+      privacyPolicyWebsite: serializer.fromJson<String?>(
+        json['privacyPolicyWebsite'],
+      ),
     );
   }
   @override
@@ -317,6 +423,9 @@ class StickerPackRow extends DataClass implements Insertable<StickerPackRow> {
       'imageDataVersion': serializer.toJson<int>(imageDataVersion),
       'createdAt': serializer.toJson<DateTime>(createdAt),
       'updatedAt': serializer.toJson<DateTime>(updatedAt),
+      'publisherEmail': serializer.toJson<String?>(publisherEmail),
+      'publisherWebsite': serializer.toJson<String?>(publisherWebsite),
+      'privacyPolicyWebsite': serializer.toJson<String?>(privacyPolicyWebsite),
     };
   }
 
@@ -329,6 +438,9 @@ class StickerPackRow extends DataClass implements Insertable<StickerPackRow> {
     int? imageDataVersion,
     DateTime? createdAt,
     DateTime? updatedAt,
+    Value<String?> publisherEmail = const Value.absent(),
+    Value<String?> publisherWebsite = const Value.absent(),
+    Value<String?> privacyPolicyWebsite = const Value.absent(),
   }) => StickerPackRow(
     identifier: identifier ?? this.identifier,
     name: name ?? this.name,
@@ -338,6 +450,15 @@ class StickerPackRow extends DataClass implements Insertable<StickerPackRow> {
     imageDataVersion: imageDataVersion ?? this.imageDataVersion,
     createdAt: createdAt ?? this.createdAt,
     updatedAt: updatedAt ?? this.updatedAt,
+    publisherEmail: publisherEmail.present
+        ? publisherEmail.value
+        : this.publisherEmail,
+    publisherWebsite: publisherWebsite.present
+        ? publisherWebsite.value
+        : this.publisherWebsite,
+    privacyPolicyWebsite: privacyPolicyWebsite.present
+        ? privacyPolicyWebsite.value
+        : this.privacyPolicyWebsite,
   );
   StickerPackRow copyWithCompanion(StickerPacksCompanion data) {
     return StickerPackRow(
@@ -357,6 +478,15 @@ class StickerPackRow extends DataClass implements Insertable<StickerPackRow> {
           : this.imageDataVersion,
       createdAt: data.createdAt.present ? data.createdAt.value : this.createdAt,
       updatedAt: data.updatedAt.present ? data.updatedAt.value : this.updatedAt,
+      publisherEmail: data.publisherEmail.present
+          ? data.publisherEmail.value
+          : this.publisherEmail,
+      publisherWebsite: data.publisherWebsite.present
+          ? data.publisherWebsite.value
+          : this.publisherWebsite,
+      privacyPolicyWebsite: data.privacyPolicyWebsite.present
+          ? data.privacyPolicyWebsite.value
+          : this.privacyPolicyWebsite,
     );
   }
 
@@ -370,7 +500,10 @@ class StickerPackRow extends DataClass implements Insertable<StickerPackRow> {
           ..write('isAnimated: $isAnimated, ')
           ..write('imageDataVersion: $imageDataVersion, ')
           ..write('createdAt: $createdAt, ')
-          ..write('updatedAt: $updatedAt')
+          ..write('updatedAt: $updatedAt, ')
+          ..write('publisherEmail: $publisherEmail, ')
+          ..write('publisherWebsite: $publisherWebsite, ')
+          ..write('privacyPolicyWebsite: $privacyPolicyWebsite')
           ..write(')'))
         .toString();
   }
@@ -385,6 +518,9 @@ class StickerPackRow extends DataClass implements Insertable<StickerPackRow> {
     imageDataVersion,
     createdAt,
     updatedAt,
+    publisherEmail,
+    publisherWebsite,
+    privacyPolicyWebsite,
   );
   @override
   bool operator ==(Object other) =>
@@ -397,7 +533,10 @@ class StickerPackRow extends DataClass implements Insertable<StickerPackRow> {
           other.isAnimated == this.isAnimated &&
           other.imageDataVersion == this.imageDataVersion &&
           other.createdAt == this.createdAt &&
-          other.updatedAt == this.updatedAt);
+          other.updatedAt == this.updatedAt &&
+          other.publisherEmail == this.publisherEmail &&
+          other.publisherWebsite == this.publisherWebsite &&
+          other.privacyPolicyWebsite == this.privacyPolicyWebsite);
 }
 
 class StickerPacksCompanion extends UpdateCompanion<StickerPackRow> {
@@ -409,6 +548,9 @@ class StickerPacksCompanion extends UpdateCompanion<StickerPackRow> {
   final Value<int> imageDataVersion;
   final Value<DateTime> createdAt;
   final Value<DateTime> updatedAt;
+  final Value<String?> publisherEmail;
+  final Value<String?> publisherWebsite;
+  final Value<String?> privacyPolicyWebsite;
   final Value<int> rowid;
   const StickerPacksCompanion({
     this.identifier = const Value.absent(),
@@ -419,6 +561,9 @@ class StickerPacksCompanion extends UpdateCompanion<StickerPackRow> {
     this.imageDataVersion = const Value.absent(),
     this.createdAt = const Value.absent(),
     this.updatedAt = const Value.absent(),
+    this.publisherEmail = const Value.absent(),
+    this.publisherWebsite = const Value.absent(),
+    this.privacyPolicyWebsite = const Value.absent(),
     this.rowid = const Value.absent(),
   });
   StickerPacksCompanion.insert({
@@ -430,6 +575,9 @@ class StickerPacksCompanion extends UpdateCompanion<StickerPackRow> {
     this.imageDataVersion = const Value.absent(),
     required DateTime createdAt,
     required DateTime updatedAt,
+    this.publisherEmail = const Value.absent(),
+    this.publisherWebsite = const Value.absent(),
+    this.privacyPolicyWebsite = const Value.absent(),
     this.rowid = const Value.absent(),
   }) : identifier = Value(identifier),
        name = Value(name),
@@ -447,6 +595,9 @@ class StickerPacksCompanion extends UpdateCompanion<StickerPackRow> {
     Expression<int>? imageDataVersion,
     Expression<DateTime>? createdAt,
     Expression<DateTime>? updatedAt,
+    Expression<String>? publisherEmail,
+    Expression<String>? publisherWebsite,
+    Expression<String>? privacyPolicyWebsite,
     Expression<int>? rowid,
   }) {
     return RawValuesInsertable({
@@ -458,6 +609,10 @@ class StickerPacksCompanion extends UpdateCompanion<StickerPackRow> {
       if (imageDataVersion != null) 'image_data_version': imageDataVersion,
       if (createdAt != null) 'created_at': createdAt,
       if (updatedAt != null) 'updated_at': updatedAt,
+      if (publisherEmail != null) 'publisher_email': publisherEmail,
+      if (publisherWebsite != null) 'publisher_website': publisherWebsite,
+      if (privacyPolicyWebsite != null)
+        'privacy_policy_website': privacyPolicyWebsite,
       if (rowid != null) 'rowid': rowid,
     });
   }
@@ -471,6 +626,9 @@ class StickerPacksCompanion extends UpdateCompanion<StickerPackRow> {
     Value<int>? imageDataVersion,
     Value<DateTime>? createdAt,
     Value<DateTime>? updatedAt,
+    Value<String?>? publisherEmail,
+    Value<String?>? publisherWebsite,
+    Value<String?>? privacyPolicyWebsite,
     Value<int>? rowid,
   }) {
     return StickerPacksCompanion(
@@ -482,6 +640,9 @@ class StickerPacksCompanion extends UpdateCompanion<StickerPackRow> {
       imageDataVersion: imageDataVersion ?? this.imageDataVersion,
       createdAt: createdAt ?? this.createdAt,
       updatedAt: updatedAt ?? this.updatedAt,
+      publisherEmail: publisherEmail ?? this.publisherEmail,
+      publisherWebsite: publisherWebsite ?? this.publisherWebsite,
+      privacyPolicyWebsite: privacyPolicyWebsite ?? this.privacyPolicyWebsite,
       rowid: rowid ?? this.rowid,
     );
   }
@@ -513,6 +674,17 @@ class StickerPacksCompanion extends UpdateCompanion<StickerPackRow> {
     if (updatedAt.present) {
       map['updated_at'] = Variable<DateTime>(updatedAt.value);
     }
+    if (publisherEmail.present) {
+      map['publisher_email'] = Variable<String>(publisherEmail.value);
+    }
+    if (publisherWebsite.present) {
+      map['publisher_website'] = Variable<String>(publisherWebsite.value);
+    }
+    if (privacyPolicyWebsite.present) {
+      map['privacy_policy_website'] = Variable<String>(
+        privacyPolicyWebsite.value,
+      );
+    }
     if (rowid.present) {
       map['rowid'] = Variable<int>(rowid.value);
     }
@@ -530,6 +702,9 @@ class StickerPacksCompanion extends UpdateCompanion<StickerPackRow> {
           ..write('imageDataVersion: $imageDataVersion, ')
           ..write('createdAt: $createdAt, ')
           ..write('updatedAt: $updatedAt, ')
+          ..write('publisherEmail: $publisherEmail, ')
+          ..write('publisherWebsite: $publisherWebsite, ')
+          ..write('privacyPolicyWebsite: $privacyPolicyWebsite, ')
           ..write('rowid: $rowid')
           ..write(')'))
         .toString();
@@ -1057,6 +1232,9 @@ typedef $$StickerPacksTableCreateCompanionBuilder =
       Value<int> imageDataVersion,
       required DateTime createdAt,
       required DateTime updatedAt,
+      Value<String?> publisherEmail,
+      Value<String?> publisherWebsite,
+      Value<String?> privacyPolicyWebsite,
       Value<int> rowid,
     });
 typedef $$StickerPacksTableUpdateCompanionBuilder =
@@ -1069,6 +1247,9 @@ typedef $$StickerPacksTableUpdateCompanionBuilder =
       Value<int> imageDataVersion,
       Value<DateTime> createdAt,
       Value<DateTime> updatedAt,
+      Value<String?> publisherEmail,
+      Value<String?> publisherWebsite,
+      Value<String?> privacyPolicyWebsite,
       Value<int> rowid,
     });
 
@@ -1142,6 +1323,21 @@ class $$StickerPacksTableFilterComposer
 
   ColumnFilters<DateTime> get updatedAt => $composableBuilder(
     column: $table.updatedAt,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get publisherEmail => $composableBuilder(
+    column: $table.publisherEmail,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get publisherWebsite => $composableBuilder(
+    column: $table.publisherWebsite,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get privacyPolicyWebsite => $composableBuilder(
+    column: $table.privacyPolicyWebsite,
     builder: (column) => ColumnFilters(column),
   );
 
@@ -1219,6 +1415,21 @@ class $$StickerPacksTableOrderingComposer
     column: $table.updatedAt,
     builder: (column) => ColumnOrderings(column),
   );
+
+  ColumnOrderings<String> get publisherEmail => $composableBuilder(
+    column: $table.publisherEmail,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get publisherWebsite => $composableBuilder(
+    column: $table.publisherWebsite,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get privacyPolicyWebsite => $composableBuilder(
+    column: $table.privacyPolicyWebsite,
+    builder: (column) => ColumnOrderings(column),
+  );
 }
 
 class $$StickerPacksTableAnnotationComposer
@@ -1261,6 +1472,21 @@ class $$StickerPacksTableAnnotationComposer
 
   GeneratedColumn<DateTime> get updatedAt =>
       $composableBuilder(column: $table.updatedAt, builder: (column) => column);
+
+  GeneratedColumn<String> get publisherEmail => $composableBuilder(
+    column: $table.publisherEmail,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get publisherWebsite => $composableBuilder(
+    column: $table.publisherWebsite,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get privacyPolicyWebsite => $composableBuilder(
+    column: $table.privacyPolicyWebsite,
+    builder: (column) => column,
+  );
 
   Expression<T> stickersRefs<T extends Object>(
     Expression<T> Function($$StickersTableAnnotationComposer a) f,
@@ -1324,6 +1550,9 @@ class $$StickerPacksTableTableManager
                 Value<int> imageDataVersion = const Value.absent(),
                 Value<DateTime> createdAt = const Value.absent(),
                 Value<DateTime> updatedAt = const Value.absent(),
+                Value<String?> publisherEmail = const Value.absent(),
+                Value<String?> publisherWebsite = const Value.absent(),
+                Value<String?> privacyPolicyWebsite = const Value.absent(),
                 Value<int> rowid = const Value.absent(),
               }) => StickerPacksCompanion(
                 identifier: identifier,
@@ -1334,6 +1563,9 @@ class $$StickerPacksTableTableManager
                 imageDataVersion: imageDataVersion,
                 createdAt: createdAt,
                 updatedAt: updatedAt,
+                publisherEmail: publisherEmail,
+                publisherWebsite: publisherWebsite,
+                privacyPolicyWebsite: privacyPolicyWebsite,
                 rowid: rowid,
               ),
           createCompanionCallback:
@@ -1346,6 +1578,9 @@ class $$StickerPacksTableTableManager
                 Value<int> imageDataVersion = const Value.absent(),
                 required DateTime createdAt,
                 required DateTime updatedAt,
+                Value<String?> publisherEmail = const Value.absent(),
+                Value<String?> publisherWebsite = const Value.absent(),
+                Value<String?> privacyPolicyWebsite = const Value.absent(),
                 Value<int> rowid = const Value.absent(),
               }) => StickerPacksCompanion.insert(
                 identifier: identifier,
@@ -1356,6 +1591,9 @@ class $$StickerPacksTableTableManager
                 imageDataVersion: imageDataVersion,
                 createdAt: createdAt,
                 updatedAt: updatedAt,
+                publisherEmail: publisherEmail,
+                publisherWebsite: publisherWebsite,
+                privacyPolicyWebsite: privacyPolicyWebsite,
                 rowid: rowid,
               ),
           withReferenceMapper: (p0) => p0

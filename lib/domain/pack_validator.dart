@@ -81,6 +81,7 @@ enum ValidationCode {
   tooManyStickers, // > 30
   mixedAnimation, // static pack containing animated sticker or vice versa
   linkNotHttp, // optional pack link missing http/https scheme
+  publisherEmailInvalid, // optional email present but not name@host.tld
   // Tray icon
   trayMissing,
   trayWrongDimensions, // != 96x96
@@ -145,6 +146,7 @@ class ValidationReport {
 
 /// Optional pack-level links (all may be null; validated when present).
 class PackLinks {
+  final String? publisherEmail;
   final String? publisherWebsite;
   final String? privacyPolicyWebsite;
   final String? licenseAgreementWebsite;
@@ -152,12 +154,23 @@ class PackLinks {
   final String? iosAppStoreLink;
 
   const PackLinks({
+    this.publisherEmail,
     this.publisherWebsite,
     this.privacyPolicyWebsite,
     this.licenseAgreementWebsite,
     this.playStoreLink,
     this.iosAppStoreLink,
   });
+
+  /// Maps the three fields stored on [StickerPack]. Other link slots stay
+  /// unset until they have a home on the pack row.
+  factory PackLinks.fromPack(StickerPack pack) {
+    return PackLinks(
+      publisherEmail: pack.publisherEmail,
+      publisherWebsite: pack.publisherWebsite,
+      privacyPolicyWebsite: pack.privacyPolicyWebsite,
+    );
+  }
 }
 
 class PackValidator {
@@ -347,6 +360,7 @@ class PackValidator {
   }
 
   List<ValidationIssue> _validateLinks(PackLinks links) {
+    final email = links.publisherEmail;
     final linksByLabel = <String, String?>{
       'Publisher website': links.publisherWebsite,
       'Privacy policy': links.privacyPolicyWebsite,
@@ -355,8 +369,16 @@ class PackValidator {
       'App Store': links.iosAppStoreLink,
     };
     return [
+      if (email != null &&
+          email.isNotEmpty &&
+          !StickerSpecs.emailPattern.hasMatch(email))
+        _error(
+          ValidationCode.publisherEmailInvalid,
+          'Publisher email must look like name@example.com',
+        ),
       for (final entry in linksByLabel.entries)
         if (entry.value != null &&
+            entry.value!.isNotEmpty &&
             !StickerSpecs.linkPattern.hasMatch(entry.value!))
           _error(
             ValidationCode.linkNotHttp,

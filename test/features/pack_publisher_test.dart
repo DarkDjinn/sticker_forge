@@ -238,6 +238,24 @@ void main() {
               as Map<String, dynamic>;
       expect(stickerEntry[PublishKeys.accessibilityText], '');
     });
+
+    test('publisher email and websites are written into the manifest', () async {
+      final pack = (await writeEligiblePack('pack-a')).copyWith(
+        publisherEmail: 'me@example.com',
+        publisherWebsite: 'https://example.com',
+        privacyPolicyWebsite: 'https://example.com/privacy',
+      );
+      await dao.createPack(pack);
+      await buildPublisher().publishAll();
+
+      final entry = entryFor('pack-a')!;
+      expect(entry[PublishKeys.publisherEmail], 'me@example.com');
+      expect(entry[PublishKeys.publisherWebsite], 'https://example.com');
+      expect(
+        entry[PublishKeys.privacyPolicyWebsite],
+        'https://example.com/privacy',
+      );
+    });
   });
 
   group('publishAll — ineligibility', () {

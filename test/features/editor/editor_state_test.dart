@@ -1269,6 +1269,46 @@ void main() {
     });
 
     test('fails loudly when the sticker has no project to re-edit', () async {
+      final importedPath = '${tempDir.path}/$_stickerId.webp';
+      await File(importedPath).writeAsBytes(
+        await _buildPngBytes(_sourceSide, _sourceSide),
+      );
+
+      final dao = PackDao(db);
+      await dao.createPack(
+        StickerPack(
+          identifier: _packId,
+          name: 'Pack',
+          publisher: 'Me',
+          trayImagePath: '${tempDir.path}/tray.png',
+          isAnimated: false,
+          imageDataVersion: 1,
+          createdAt: DateTime.utc(2026, 1, 1),
+          updatedAt: DateTime.utc(2026, 1, 1),
+          stickers: [
+            Sticker(
+              id: _stickerId,
+              filePath: importedPath,
+              emojis: const ['😀'],
+              sortOrder: 0,
+            ),
+          ],
+        ),
+      );
+      final container = buildContainer(_FakeSegmentationService());
+      final args = reEditArgs();
+      await openEditor(container, args);
+      final session = sessionOf(container, args);
+
+      expect(session.project.sourceImageName, 'source.png');
+      expect(session.project.outline.enabled, isFalse);
+      expect(session.isDirty, isTrue);
+      expect(session.maskImage, isNull);
+      expect(session.sourceImage.width, _sourceSide);
+      expect(session.sourceImage.height, _sourceSide);
+    });
+
+    test('fails loudly when the imported sticker image is missing', () async {
       final dao = PackDao(db);
       await dao.createPack(
         StickerPack(
@@ -1296,7 +1336,13 @@ void main() {
 
       await expectLater(
         container.read(provider.future),
-        throwsA(isA<StateError>()),
+        throwsA(
+          isA<StateError>().having(
+            (error) => error.message,
+            'message',
+            "This sticker's image is missing — re-import it to edit",
+          ),
+        ),
       );
     });
 

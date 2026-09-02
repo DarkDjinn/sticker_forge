@@ -481,6 +481,7 @@ void main() {
     final undoButton = find.byKey(const Key('editorUndoButton'));
     final redoButton = find.byKey(const Key('editorRedoButton'));
 
+    expect(find.byKey(editorLayersButton), findsOneWidget);
     expect(tester.widget<IconButton>(undoButton).onPressed, isNull);
     expect(tester.widget<IconButton>(redoButton).onPressed, isNull);
 
@@ -521,9 +522,9 @@ void main() {
           find.byKey(const Key('editorToolRail')),
         );
         expect(rail.segments.map((segment) => segment.value), [
+          EditorTool.transform,
           EditorTool.cutout,
           EditorTool.crop,
-          EditorTool.transform,
           EditorTool.outline,
           EditorTool.text,
           EditorTool.draw,
@@ -723,6 +724,81 @@ void main() {
           harness.session().project.textLayers.single.colorArgb,
           blackArgb,
         );
+
+        await _endTest(tester);
+      },
+    );
+  });
+
+  group('layers sheet', () {
+    Future<void> _openLayersSheet(WidgetTester tester) async {
+      await tester.tap(find.byKey(editorLayersButton));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+    }
+
+    testWidgets(
+      'a new sticker lists a single Photo row keyed editorLayerRow_primary',
+      (tester) async {
+        await _pumpEditor(
+          tester,
+          tempDir: tempDir,
+          db: db,
+          sourcePng: sourcePng,
+        );
+
+        expect(find.byKey(editorLayersButton), findsOneWidget);
+        await _openLayersSheet(tester);
+
+        expect(find.byKey(editorLayersSheet), findsOneWidget);
+        expect(find.text('Layers'), findsOneWidget);
+        expect(find.byKey(const Key('editorLayerRow_primary')), findsOneWidget);
+
+        final tiles = tester.widgetList<ListTile>(find.byType(ListTile));
+        expect(tiles, hasLength(1));
+        expect((tiles.single.title! as Text).data, 'Photo');
+        expect(tiles.single.selected, isTrue);
+
+        await _endTest(tester);
+      },
+    );
+
+    testWidgets(
+      'after addTextLayer the text row sits above Photo; tapping it selects '
+      'the layer, switches to the text tool, and closes the sheet',
+      (tester) async {
+        final harness = await _pumpEditor(
+          tester,
+          tempDir: tempDir,
+          db: db,
+          sourcePng: sourcePng,
+        );
+        final controller = harness.container.read(
+          editorControllerProvider(_args()).notifier,
+        );
+
+        final textId = controller.addTextLayer();
+        await tester.pump();
+        expect(harness.session().tool, isNot(EditorTool.text));
+
+        await _openLayersSheet(tester);
+
+        final textRow = find.byKey(Key('editorLayerRow_$textId'));
+        final photoRow = find.byKey(const Key('editorLayerRow_primary'));
+        expect(textRow, findsOneWidget);
+        expect(photoRow, findsOneWidget);
+        expect(
+          tester.getTopLeft(textRow).dy,
+          lessThan(tester.getTopLeft(photoRow).dy),
+        );
+
+        await tester.tap(textRow);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 400));
+
+        expect(harness.session().selectedTextLayerId, textId);
+        expect(harness.session().tool, EditorTool.text);
+        expect(find.byKey(editorLayersSheet), findsNothing);
 
         await _endTest(tester);
       },

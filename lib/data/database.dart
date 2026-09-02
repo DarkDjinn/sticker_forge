@@ -28,6 +28,11 @@ class StickerPacks extends Table {
   DateTimeColumn get createdAt => dateTime()();
   DateTimeColumn get updatedAt => dateTime()();
 
+  /// Optional WhatsApp pack-info fields. Empty string is stored as null.
+  TextColumn get publisherEmail => text().nullable()();
+  TextColumn get publisherWebsite => text().nullable()();
+  TextColumn get privacyPolicyWebsite => text().nullable()();
+
   @override
   Set<Column> get primaryKey => {identifier};
 }
@@ -69,10 +74,20 @@ class AppDatabase extends _$AppDatabase {
   }
 
   @override
-  int get schemaVersion => 1;
+  int get schemaVersion => 2;
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
+    onUpgrade: (migrator, from, to) async {
+      if (from < 2) {
+        await migrator.addColumn(stickerPacks, stickerPacks.publisherEmail);
+        await migrator.addColumn(stickerPacks, stickerPacks.publisherWebsite);
+        await migrator.addColumn(
+          stickerPacks,
+          stickerPacks.privacyPolicyWebsite,
+        );
+      }
+    },
     beforeOpen: (details) async {
       await customStatement('PRAGMA foreign_keys = ON');
     },

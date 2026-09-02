@@ -9,6 +9,7 @@
 // - Every test ends by pumping a SizedBox to flush zero-duration cleanup
 //   timers before the framework's pending-timer leak check.
 
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -78,6 +79,8 @@ void main() {
         findsOneWidget,
       );
       expect(find.byType(FloatingActionButton), findsNothing);
+      expect(find.byKey(packListThemeToggle), findsOneWidget);
+      expect(find.byKey(packListPackLimitBanner), findsNothing);
 
       await _endTest(tester);
     },
@@ -114,6 +117,8 @@ void main() {
       expect(find.text('Birds'), findsOneWidget);
       expect(find.text('4 stickers'), findsOneWidget);
       expect(find.byType(FloatingActionButton), findsOneWidget);
+      expect(find.byKey(packListThemeToggle), findsOneWidget);
+      expect(find.byKey(packListPackLimitBanner), findsNothing);
 
       await _endTest(tester);
     },
@@ -145,6 +150,7 @@ void main() {
 
       expect(find.text('Something broke loading your packs'), findsOneWidget);
       expect(find.widgetWithText(FilledButton, 'Retry'), findsOneWidget);
+      expect(find.byKey(packListThemeToggle), findsOneWidget);
 
       await _endTest(tester);
     },
@@ -195,6 +201,113 @@ void main() {
         (top) => tops.where((other) => (other - top).abs() < 1.0).length >= 2,
       );
       expect(hasSharedRow, isTrue);
+
+      await _endTest(tester);
+    },
+  );
+
+  testWidgets(
+    'shows the theme toggle on the loading state with no pack-limit banner',
+    (tester) async {
+      final controller = StreamController<List<StickerPack>>();
+      addTearDown(controller.close);
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            packListProvider.overrideWith((ref) => controller.stream),
+          ],
+          child: MaterialApp(
+            theme: buildAppTheme(Brightness.light),
+            home: const PackListScreen(),
+          ),
+        ),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+
+      expect(find.byType(CircularProgressIndicator), findsOneWidget);
+      expect(find.byKey(packListThemeToggle), findsOneWidget);
+      expect(find.byKey(packListPackLimitBanner), findsNothing);
+
+      await _endTest(tester);
+    },
+  );
+
+  testWidgets(
+    'theme toggle cycles system to light to dark',
+    (tester) async {
+      final container = ProviderContainer(
+        overrides: [
+          packListProvider.overrideWith(
+            (ref) => Stream.value(const <StickerPack>[]),
+          ),
+        ],
+      );
+      addTearDown(container.dispose);
+
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: MaterialApp(
+            theme: buildAppTheme(Brightness.light),
+            home: const PackListScreen(),
+          ),
+        ),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+
+      expect(container.read(themeModeProvider), ThemeMode.system);
+      expect(find.byIcon(Icons.brightness_auto), findsOneWidget);
+      expect(find.byTooltip('Theme: system'), findsOneWidget);
+
+      await tester.tap(find.byKey(packListThemeToggle));
+      await tester.pump();
+
+      expect(container.read(themeModeProvider), ThemeMode.light);
+      expect(find.byIcon(Icons.light_mode), findsOneWidget);
+      expect(find.byTooltip('Theme: light'), findsOneWidget);
+
+      await tester.tap(find.byKey(packListThemeToggle));
+      await tester.pump();
+
+      expect(container.read(themeModeProvider), ThemeMode.dark);
+      expect(find.byIcon(Icons.dark_mode), findsOneWidget);
+      expect(find.byTooltip('Theme: dark'), findsOneWidget);
+
+      await _endTest(tester);
+    },
+  );
+
+  testWidgets(
+    'shows the pack-limit banner and FAB when there are 10 packs',
+    (tester) async {
+      final packs = List.generate(10, (i) => buildPack(identifier: 'p$i'));
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            packListProvider.overrideWith((ref) => Stream.value(packs)),
+          ],
+          child: MaterialApp(
+            theme: buildAppTheme(Brightness.light),
+            home: const PackListScreen(),
+          ),
+        ),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+
+      expect(find.byKey(packListPackLimitBanner), findsOneWidget);
+      expect(
+        find.text(
+          'WhatsApp suggests at most 10 packs in one app — you can still add more.',
+        ),
+        findsOneWidget,
+      );
+      expect(find.byType(FloatingActionButton), findsOneWidget);
+      expect(find.byKey(packListThemeToggle), findsOneWidget);
 
       await _endTest(tester);
     },

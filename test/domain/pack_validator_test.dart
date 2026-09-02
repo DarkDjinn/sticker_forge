@@ -343,6 +343,30 @@ void main() {
 
       expectNoIssue(report.issues, ValidationCode.linkNotHttp);
     });
+
+    test('a malformed publisher email is publisherEmailInvalid', () {
+      final pack = makePack();
+      final report = validator.validatePack(
+        pack,
+        trayInfo: makeTrayAssetInfo(),
+        stickerInfoById: makeStickerInfoMap(pack),
+        links: const PackLinks(publisherEmail: 'not-an-email'),
+      );
+
+      expectHasIssue(report.issues, ValidationCode.publisherEmailInvalid);
+    });
+
+    test('a well-formed publisher email passes', () {
+      final pack = makePack();
+      final report = validator.validatePack(
+        pack,
+        trayInfo: makeTrayAssetInfo(),
+        stickerInfoById: makeStickerInfoMap(pack),
+        links: const PackLinks(publisherEmail: 'me@example.com'),
+      );
+
+      expectNoIssue(report.issues, ValidationCode.publisherEmailInvalid);
+    });
   });
 
   group('tray icon', () {

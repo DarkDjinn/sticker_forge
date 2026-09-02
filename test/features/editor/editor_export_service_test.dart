@@ -1004,7 +1004,7 @@ void main() {
 
         expect(sticker.id, stickerId);
         expect(sticker.sortOrder, 1);
-        expect(sticker.emojis, isEmpty);
+        expect(sticker.emojis, const ['🙂']);
         expect(sticker.accessibilityText, '');
         expect(sticker.projectJson, project.encode());
         expect(File(sticker.filePath).existsSync(), isTrue);

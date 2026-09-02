@@ -39,6 +39,7 @@ import 'package:sticker_forge/data/file_storage_service.dart';
 import 'package:sticker_forge/data/pack_dao.dart';
 import 'package:sticker_forge/domain/models.dart';
 import 'package:sticker_forge/domain/pack_validator.dart';
+import 'package:sticker_forge/domain/sticker_specs.dart';
 import 'package:sticker_forge/features/editor/editor_screen.dart';
 import 'package:sticker_forge/features/packs/pack_detail_screen.dart';
 import 'package:sticker_forge/features/packs/pack_list_screen.dart';
@@ -549,6 +550,9 @@ void main() {
     await tester.pump(const Duration(milliseconds: 400));
 
     expect(find.text('This sticker'), findsOneWidget);
+    await tester.ensureVisible(
+      find.widgetWithText(TextButton, 'Remove sticker'),
+    );
     await tester.tap(find.widgetWithText(TextButton, 'Remove sticker'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 400));
@@ -815,7 +819,7 @@ void main() {
 
   group('edit an existing sticker', () {
     testWidgets(
-      'Edit only shows for a sticker with a saved editor project, and opens the editor with extra null',
+      'Edit shows for static stickers and opens the editor with extra null',
       (tester) async {
         final withProject = buildSticker(
           id: 'has-project',
@@ -830,37 +834,239 @@ void main() {
 
         await _pumpDetailWithRouter(tester, pack: pack);
 
-        // No projectJson: the sticker sheet has no edit affordance.
+        // Imported without projectJson: Edit is still offered on static packs.
         await tester.tap(find.byKey(const ValueKey('no-project')));
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 400));
-        expect(find.widgetWithText(TextButton, 'Edit sticker'), findsNothing);
 
-        // Dismiss via the scrim (top-left, well clear of the sheet itself)
-        // rather than 'Remove sticker', which would open a confirm dialog.
-        await tester.tapAt(const Offset(10, 10));
-        await tester.pump();
-        await tester.pump(const Duration(milliseconds: 400));
-
-        // Has projectJson: Edit is offered and pushes the same route with
-        // the sticker's own id and no picked bytes.
-        await tester.tap(find.byKey(const ValueKey('has-project')));
-        await tester.pump();
-        await tester.pump(const Duration(milliseconds: 400));
-
-        final editButton = find.widgetWithText(TextButton, 'Edit sticker');
-        expect(editButton, findsOneWidget);
-        await tester.tap(editButton);
+        final noProjectEdit = find.widgetWithText(TextButton, 'Edit sticker');
+        expect(noProjectEdit, findsOneWidget);
+        await tester.ensureVisible(noProjectEdit);
+        await tester.tap(noProjectEdit);
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 400));
 
         expect(find.byType(EditorScreen), findsOneWidget);
-        final editor = tester.widget<EditorScreen>(find.byType(EditorScreen));
+        var editor = tester.widget<EditorScreen>(find.byType(EditorScreen));
+        expect(editor.packIdentifier, 'p1');
+        expect(editor.stickerId, 'no-project');
+        expect(editor.initialImageBytes, isNull);
+
+        appRouter.pop();
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 400));
+
+        // Saved with projectJson: same Edit path and route args.
+        await tester.tap(find.byKey(const ValueKey('has-project')));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 400));
+
+        final hasProjectEdit = find.widgetWithText(TextButton, 'Edit sticker');
+        expect(hasProjectEdit, findsOneWidget);
+        await tester.ensureVisible(hasProjectEdit);
+        await tester.tap(hasProjectEdit);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 400));
+
+        expect(find.byType(EditorScreen), findsOneWidget);
+        editor = tester.widget<EditorScreen>(find.byType(EditorScreen));
         expect(editor.packIdentifier, 'p1');
         expect(editor.stickerId, 'has-project');
         expect(editor.initialImageBytes, isNull);
 
         await _resetGlobalRouterToRoot(tester);
+        await _endTest(tester);
+      },
+    );
+  });
+
+  group('sticker sheet metadata', () {
+    testWidgets(
+      'a static sticker with projectJson shows emoji, a11y, Save details, '
+      'Edit, and Remove',
+      (tester) async {
+        final sticker = buildSticker(
+          id: 'a',
+          sortOrder: 0,
+        ).copyWith(projectJson: '{"layers":[]}');
+        final pack = buildPack(
+          identifier: 'p1',
+          name: 'Cats',
+          stickers: [sticker],
+        );
+        await _pumpDetail(tester, pack: pack);
+
+        await tester.tap(find.byKey(const ValueKey('a')));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 400));
+
+        expect(find.byKey(stickerSheetEmojisField), findsOneWidget);
+        expect(find.byKey(stickerSheetAccessibilityField), findsOneWidget);
+        expect(find.byKey(stickerSheetSaveMetadata), findsOneWidget);
+        expect(find.text('Save details'), findsOneWidget);
+        expect(find.widgetWithText(TextButton, 'Edit sticker'), findsOneWidget);
+        expect(
+          find.widgetWithText(TextButton, 'Remove sticker'),
+          findsOneWidget,
+        );
+        expect(
+          tester
+              .widget<TextField>(find.byKey(stickerSheetAccessibilityField))
+              .maxLength,
+          StickerSpecs.maxAccessibilityTextStatic,
+        );
+
+        await _endTest(tester);
+      },
+    );
+
+    testWidgets('emoji and accessibility fields prefill from the sticker', (
+      tester,
+    ) async {
+      final sticker = buildSticker(
+        id: 'a',
+        sortOrder: 0,
+        emojis: const ['😀', '🎉'],
+      ).copyWith(accessibilityText: 'A waving cat');
+      final pack = buildPack(
+        identifier: 'p1',
+        name: 'Cats',
+        stickers: [sticker],
+      );
+      await _pumpDetail(tester, pack: pack);
+
+      await tester.tap(find.byKey(const ValueKey('a')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+
+      expect(
+        tester
+            .widget<TextField>(find.byKey(stickerSheetEmojisField))
+            .controller!
+            .text,
+        '😀🎉',
+      );
+      expect(
+        tester
+            .widget<TextField>(find.byKey(stickerSheetAccessibilityField))
+            .controller!
+            .text,
+        'A waving cat',
+      );
+
+      await _endTest(tester);
+    });
+
+    testWidgets('Save details upserts the sticker once and closes the sheet', (
+      tester,
+    ) async {
+      final sticker =
+          buildSticker(
+            id: 'a',
+            sortOrder: 2,
+            emojis: const ['😀', '🎉'],
+          ).copyWith(
+            projectJson: '{"layers":[]}',
+            accessibilityText: 'A waving cat',
+          );
+      final pack = buildPack(
+        identifier: 'p1',
+        name: 'Cats',
+        stickers: [sticker],
+      );
+      final fakeDao = await _pumpDetail(tester, pack: pack);
+
+      await tester.tap(find.byKey(const ValueKey('a')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+
+      await tester.enterText(find.byKey(stickerSheetEmojisField), '😎✨');
+      await tester.enterText(
+        find.byKey(stickerSheetAccessibilityField),
+        'A smiling face',
+      );
+      await tester.ensureVisible(find.byKey(stickerSheetSaveMetadata));
+      await tester.tap(find.byKey(stickerSheetSaveMetadata));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+
+      expect(find.text('This sticker'), findsNothing);
+      expect(fakeDao.upsertStickerCalls, hasLength(1));
+      expect(fakeDao.upsertStickerCalls.single.packId, 'p1');
+      final saved = fakeDao.upsertStickerCalls.single.sticker;
+      expect(saved.id, sticker.id);
+      expect(saved.filePath, sticker.filePath);
+      expect(saved.sortOrder, sticker.sortOrder);
+      expect(saved.projectJson, sticker.projectJson);
+      expect(saved.emojis, ['😎', '✨']);
+      expect(saved.accessibilityText, 'A smiling face');
+
+      await _endTest(tester);
+    });
+
+    testWidgets(
+      'clearing emoji saves the default smile and clearing a11y writes null',
+      (tester) async {
+        final sticker = buildSticker(
+          id: 'a',
+          sortOrder: 0,
+          emojis: const ['😀', '🎉'],
+        ).copyWith(accessibilityText: 'A waving cat');
+        final pack = buildPack(
+          identifier: 'p1',
+          name: 'Cats',
+          stickers: [sticker],
+        );
+        final fakeDao = await _pumpDetail(tester, pack: pack);
+
+        await tester.tap(find.byKey(const ValueKey('a')));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 400));
+
+        await tester.enterText(find.byKey(stickerSheetEmojisField), '');
+        await tester.enterText(find.byKey(stickerSheetAccessibilityField), '');
+        await tester.ensureVisible(find.byKey(stickerSheetSaveMetadata));
+        await tester.tap(find.byKey(stickerSheetSaveMetadata));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 400));
+
+        expect(fakeDao.upsertStickerCalls, hasLength(1));
+        final saved = fakeDao.upsertStickerCalls.single.sticker;
+        expect(saved.emojis, ['🙂']);
+        expect(saved.accessibilityText, isNull);
+
+        await _endTest(tester);
+      },
+    );
+
+    testWidgets(
+      'an animated pack still offers emoji, a11y, and Save, hides Edit, '
+      'and uses the 255-char a11y limit',
+      (tester) async {
+        final sticker = buildSticker(id: 'a', sortOrder: 0);
+        final pack = buildPack(
+          identifier: 'p1',
+          name: 'Gifs',
+          isAnimated: true,
+          stickers: [sticker],
+        );
+        await _pumpDetail(tester, pack: pack);
+
+        await tester.tap(find.byKey(const ValueKey('a')));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 400));
+
+        expect(find.widgetWithText(TextButton, 'Edit sticker'), findsNothing);
+        expect(find.byKey(stickerSheetEmojisField), findsOneWidget);
+        expect(find.byKey(stickerSheetAccessibilityField), findsOneWidget);
+        expect(find.byKey(stickerSheetSaveMetadata), findsOneWidget);
+        expect(
+          tester
+              .widget<TextField>(find.byKey(stickerSheetAccessibilityField))
+              .maxLength,
+          StickerSpecs.maxAccessibilityTextAnimated,
+        );
+
         await _endTest(tester);
       },
     );
@@ -1343,6 +1549,7 @@ Future<void> _confirmRemoveSticker(
   await tester.pump();
   await tester.pump(const Duration(milliseconds: 400));
 
+  await tester.ensureVisible(find.widgetWithText(TextButton, 'Remove sticker'));
   await tester.tap(find.widgetWithText(TextButton, 'Remove sticker'));
   await tester.pump();
   await tester.pump(const Duration(milliseconds: 400));

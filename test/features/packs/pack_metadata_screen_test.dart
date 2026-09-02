@@ -71,6 +71,42 @@ void main() {
 
         expect(find.text('Add icon'), findsOneWidget);
         expect(find.text('Change icon'), findsNothing);
+        expect(find.text('Email'), findsOneWidget);
+        expect(find.text('Website'), findsOneWidget);
+        expect(find.text('Privacy policy'), findsOneWidget);
+        expect(find.byKey(packMetadataEmailField), findsOneWidget);
+        expect(find.byKey(packMetadataWebsiteField), findsOneWidget);
+        expect(find.byKey(packMetadataPrivacyField), findsOneWidget);
+
+        EditableText editableUnder(Key key) {
+          return tester.widget<EditableText>(
+            find.descendant(
+              of: find.byKey(key),
+              matching: find.byType(EditableText),
+            ),
+          );
+        }
+
+        final emailField = editableUnder(packMetadataEmailField);
+        expect(emailField.keyboardType, TextInputType.emailAddress);
+        expect(emailField.textInputAction, TextInputAction.next);
+        final websiteField = editableUnder(packMetadataWebsiteField);
+        expect(websiteField.keyboardType, TextInputType.url);
+        expect(websiteField.textInputAction, TextInputAction.next);
+        final privacyField = editableUnder(packMetadataPrivacyField);
+        expect(privacyField.keyboardType, TextInputType.url);
+        expect(privacyField.textInputAction, TextInputAction.done);
+        expect(
+          tester
+              .widget<EditableText>(
+                find.descendant(
+                  of: find.byType(TextFormField).at(1),
+                  matching: find.byType(EditableText),
+                ),
+              )
+              .textInputAction,
+          TextInputAction.next,
+        );
 
         await tester.tap(find.widgetWithText(FilledButton, 'Create pack'));
         await tester.pump();
@@ -124,6 +160,9 @@ void main() {
         expect(created.identifier, isNotEmpty);
         expect(created.isAnimated, isFalse);
         expect(created.trayImagePath, isEmpty);
+        expect(created.publisherEmail, isNull);
+        expect(created.publisherWebsite, isNull);
+        expect(created.privacyPolicyWebsite, isNull);
 
         await _resetGlobalRouterToRoot(tester);
         await _endTest(tester);
@@ -178,12 +217,143 @@ void main() {
         expect(importService.trayCalls, hasLength(1));
         expect(importService.trayCalls.single, trayBytes);
         expect(fakeDao.updatePackMetadataCalls, hasLength(1));
-        expect(
-          fakeDao.updatePackMetadataCalls.single.trayImagePath,
-          '/tmp/tray.webp',
-        );
+        final trayCall = fakeDao.updatePackMetadataCalls.single;
+        expect(trayCall.trayImagePath, '/tmp/tray.webp');
+        expect(trayCall.publisherEmail, isNull);
+        expect(trayCall.publisherWebsite, isNull);
+        expect(trayCall.privacyPolicyWebsite, isNull);
 
         await _resetGlobalRouterToRoot(tester);
+        await _endTest(tester);
+      },
+    );
+
+    testWidgets(
+      'a valid submit with filled links calls createPack once with trimmed '
+      'values and a non-empty identifier',
+      (tester) async {
+        final fakeDao = FakePackDao();
+        addTearDown(fakeDao.database.close);
+
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [packDaoProvider.overrideWithValue(fakeDao)],
+            child: const StickerForgeApp(),
+          ),
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 400));
+
+        await tester.tap(
+          find.widgetWithText(FilledButton, 'Make your first sticker'),
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 400));
+
+        expect(find.byType(PackMetadataScreen), findsOneWidget);
+
+        await tester.enterText(find.byType(TextFormField).at(0), '  Cats  ');
+        await tester.enterText(find.byType(TextFormField).at(1), '  Acme  ');
+        await tester.enterText(
+          find.byKey(packMetadataEmailField),
+          '  me@example.com  ',
+        );
+        await tester.enterText(
+          find.byKey(packMetadataWebsiteField),
+          '  https://example.com  ',
+        );
+        await tester.enterText(
+          find.byKey(packMetadataPrivacyField),
+          '  https://example.com/privacy  ',
+        );
+        await tester.tap(find.widgetWithText(FilledButton, 'Create pack'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 400));
+
+        expect(fakeDao.createPackCalls, hasLength(1));
+        final created = fakeDao.createPackCalls.single;
+        expect(created.name, 'Cats');
+        expect(created.publisher, 'Acme');
+        expect(created.identifier, isNotEmpty);
+        expect(created.publisherEmail, 'me@example.com');
+        expect(created.publisherWebsite, 'https://example.com');
+        expect(created.privacyPolicyWebsite, 'https://example.com/privacy');
+
+        await _resetGlobalRouterToRoot(tester);
+        await _endTest(tester);
+      },
+    );
+
+    testWidgets(
+      'an invalid email or non-http website blocks submit and does not '
+      'call createPack',
+      (tester) async {
+        final fakeDao = FakePackDao();
+        addTearDown(fakeDao.database.close);
+
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [packDaoProvider.overrideWithValue(fakeDao)],
+            child: MaterialApp(
+              theme: buildAppTheme(Brightness.light),
+              home: const PackMetadataScreen(),
+            ),
+          ),
+        );
+        await tester.pump();
+
+        await tester.enterText(find.byType(TextFormField).at(0), 'Cats');
+        await tester.enterText(find.byType(TextFormField).at(1), 'Acme');
+        await tester.enterText(
+          find.byKey(packMetadataEmailField),
+          'not-an-email',
+        );
+        await tester.tap(find.widgetWithText(FilledButton, 'Create pack'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 100));
+
+        expect(
+          find.text('Publisher email must look like name@example.com'),
+          findsOneWidget,
+        );
+        expect(fakeDao.createPackCalls, isEmpty);
+
+        await tester.enterText(
+          find.byKey(packMetadataEmailField),
+          'me@example.com',
+        );
+        await tester.enterText(
+          find.byKey(packMetadataWebsiteField),
+          'example.com',
+        );
+        await tester.tap(find.widgetWithText(FilledButton, 'Create pack'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 100));
+
+        expect(
+          find.text('Website must start with http:// or https://'),
+          findsOneWidget,
+        );
+        expect(fakeDao.createPackCalls, isEmpty);
+
+        await tester.enterText(
+          find.byKey(packMetadataWebsiteField),
+          'https://example.com',
+        );
+        await tester.enterText(
+          find.byKey(packMetadataPrivacyField),
+          'ftp://example.com/privacy',
+        );
+        await tester.tap(find.widgetWithText(FilledButton, 'Create pack'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 100));
+
+        expect(
+          find.text('Website must start with http:// or https://'),
+          findsOneWidget,
+        );
+        expect(fakeDao.createPackCalls, isEmpty);
+
         await _endTest(tester);
       },
     );
@@ -229,6 +399,8 @@ void main() {
 
         await tester.enterText(find.byType(TextFormField).at(0), 'Gifs');
         await tester.enterText(find.byType(TextFormField).at(1), 'Acme');
+        await tester.ensureVisible(switchTile);
+        await tester.pump();
         await tester.tap(switchTile);
         await tester.pump();
 
@@ -262,9 +434,7 @@ void main() {
           ProviderScope(
             overrides: [packDaoProvider.overrideWithValue(fakeDao)],
             child: MediaQuery(
-              data: const MediaQueryData(
-                textScaler: TextScaler.linear(1.3),
-              ),
+              data: const MediaQueryData(textScaler: TextScaler.linear(1.3)),
               child: MaterialApp(
                 theme: buildAppTheme(Brightness.light),
                 home: const PackMetadataScreen(),
@@ -355,6 +525,234 @@ void main() {
         expect(call.packId, pack.identifier);
         expect(call.name, 'New Cats');
         expect(call.publisher, 'Old Co');
+        expect(call.publisherEmail, '');
+        expect(call.publisherWebsite, '');
+        expect(call.privacyPolicyWebsite, '');
+
+        await _resetGlobalRouterToRoot(tester);
+        await _endTest(tester);
+      },
+    );
+
+    testWidgets(
+      'link fields are prefilled from the pack, and saving passes the '
+      'three trimmed link args',
+      (tester) async {
+        final pack =
+            buildPack(
+              identifier: 'p1',
+              name: 'Cats',
+              publisher: 'Old Co',
+              stickerCount: 3,
+            ).copyWith(
+              publisherEmail: 'old@example.com',
+              publisherWebsite: 'https://old.example',
+              privacyPolicyWebsite: 'https://old.example/privacy',
+            );
+        final fakeDao = FakePackDao(packsStream: Stream.value([pack]));
+        addTearDown(fakeDao.database.close);
+
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              packDaoProvider.overrideWithValue(fakeDao),
+              packDetailProvider.overrideWith((ref, id) => Stream.value(pack)),
+              packValidationProvider.overrideWith(
+                (ref, id) =>
+                    Future.value(const ValidationReport(<ValidationIssue>[])),
+              ),
+            ],
+            child: const StickerForgeApp(),
+          ),
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 400));
+
+        final listContext = tester.element(find.byType(PackListScreen));
+        GoRouter.of(listContext)
+            .pushNamed('packEdit', pathParameters: {'id': pack.identifier});
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 400));
+
+        expect(find.byType(PackMetadataScreen), findsOneWidget);
+        expect(find.text('Email'), findsOneWidget);
+        expect(find.text('Website'), findsOneWidget);
+        expect(find.text('Privacy policy'), findsOneWidget);
+        expect(
+          tester
+              .widget<TextFormField>(find.byKey(packMetadataEmailField))
+              .controller!
+              .text,
+          'old@example.com',
+        );
+        expect(
+          tester
+              .widget<TextFormField>(find.byKey(packMetadataWebsiteField))
+              .controller!
+              .text,
+          'https://old.example',
+        );
+        expect(
+          tester
+              .widget<TextFormField>(find.byKey(packMetadataPrivacyField))
+              .controller!
+              .text,
+          'https://old.example/privacy',
+        );
+
+        await tester.enterText(
+          find.byKey(packMetadataEmailField),
+          '  me@example.com  ',
+        );
+        await tester.enterText(
+          find.byKey(packMetadataWebsiteField),
+          '  https://example.com  ',
+        );
+        await tester.enterText(
+          find.byKey(packMetadataPrivacyField),
+          '  https://example.com/privacy  ',
+        );
+        await tester.tap(find.widgetWithText(FilledButton, 'Save'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 400));
+
+        expect(fakeDao.updatePackMetadataCalls, hasLength(1));
+        final call = fakeDao.updatePackMetadataCalls.single;
+        expect(call.packId, pack.identifier);
+        expect(call.name, 'Cats');
+        expect(call.publisher, 'Old Co');
+        expect(call.publisherEmail, 'me@example.com');
+        expect(call.publisherWebsite, 'https://example.com');
+        expect(call.privacyPolicyWebsite, 'https://example.com/privacy');
+
+        await _resetGlobalRouterToRoot(tester);
+        await _endTest(tester);
+      },
+    );
+
+    testWidgets('an invalid email or non-http website blocks save and does not '
+        'call updatePackMetadata', (tester) async {
+      final pack = buildPack(
+        identifier: 'p1',
+        name: 'Cats',
+        publisher: 'Old Co',
+        stickerCount: 3,
+      );
+      final fakeDao = FakePackDao(packsStream: Stream.value([pack]));
+      addTearDown(fakeDao.database.close);
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            packDaoProvider.overrideWithValue(fakeDao),
+            packDetailProvider.overrideWith((ref, id) => Stream.value(pack)),
+            packValidationProvider.overrideWith(
+              (ref, id) =>
+                  Future.value(const ValidationReport(<ValidationIssue>[])),
+            ),
+          ],
+          child: const StickerForgeApp(),
+        ),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+
+      final listContext = tester.element(find.byType(PackListScreen));
+      GoRouter.of(listContext)
+          .pushNamed('packEdit', pathParameters: {'id': pack.identifier});
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+
+      expect(find.byType(PackMetadataScreen), findsOneWidget);
+
+      await tester.enterText(
+        find.byKey(packMetadataEmailField),
+        'not-an-email',
+      );
+      await tester.tap(find.widgetWithText(FilledButton, 'Save'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 100));
+
+      expect(
+        find.text('Publisher email must look like name@example.com'),
+        findsOneWidget,
+      );
+      expect(fakeDao.updatePackMetadataCalls, isEmpty);
+
+      await tester.enterText(find.byKey(packMetadataEmailField), '');
+      await tester.enterText(
+        find.byKey(packMetadataWebsiteField),
+        'example.com',
+      );
+      await tester.tap(find.widgetWithText(FilledButton, 'Save'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 100));
+
+      expect(
+        find.text('Website must start with http:// or https://'),
+        findsOneWidget,
+      );
+      expect(fakeDao.updatePackMetadataCalls, isEmpty);
+
+      await _resetGlobalRouterToRoot(tester);
+      await _endTest(tester);
+    });
+
+    testWidgets(
+      'changing the tray icon omits the link args on updatePackMetadata',
+      (tester) async {
+        final pack = buildPack(
+          identifier: 'p1',
+          name: 'Cats',
+          publisher: 'Old Co',
+          stickerCount: 3,
+        );
+        final fakeDao = FakePackDao(packsStream: Stream.value([pack]));
+        addTearDown(fakeDao.database.close);
+        final trayBytes = Uint8List.fromList(const [1, 2, 3, 4]);
+        final imagePick = FakeImagePickService(bytesToReturn: trayBytes);
+        final importService = FakeStickerImportService(
+          trayPathResult: '/tmp/tray.webp',
+        );
+
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              packDaoProvider.overrideWithValue(fakeDao),
+              packDetailProvider.overrideWith((ref, id) => Stream.value(pack)),
+              packValidationProvider.overrideWith(
+                (ref, id) =>
+                    Future.value(const ValidationReport(<ValidationIssue>[])),
+              ),
+              imagePickServiceProvider.overrideWithValue(imagePick),
+              stickerImportServiceProvider.overrideWithValue(importService),
+            ],
+            child: const StickerForgeApp(),
+          ),
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 400));
+
+        final listContext = tester.element(find.byType(PackListScreen));
+        GoRouter.of(listContext)
+            .pushNamed('packEdit', pathParameters: {'id': pack.identifier});
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 400));
+
+        expect(find.text('Add icon'), findsOneWidget);
+        await tester.tap(find.text('Add icon'));
+        await tester.pump();
+        await tester.pump();
+
+        expect(fakeDao.updatePackMetadataCalls, hasLength(1));
+        final call = fakeDao.updatePackMetadataCalls.single;
+        expect(call.packId, pack.identifier);
+        expect(call.trayImagePath, '/tmp/tray.webp');
+        expect(call.name, isNull);
+        expect(call.publisher, isNull);
+        expect(call.publisherEmail, isNull);
+        expect(call.publisherWebsite, isNull);
+        expect(call.privacyPolicyWebsite, isNull);
 
         await _resetGlobalRouterToRoot(tester);
         await _endTest(tester);

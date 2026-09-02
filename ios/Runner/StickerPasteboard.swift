@@ -24,7 +24,7 @@ enum StickerPasteboard {
   }
 
   /// Serializes `payload` (identifier, name, publisher, tray_image, and
-  /// stickers with their base64 image_data/emojis — the Dart side has
+  /// stickers with their base64 image_data/emojis/accessibility_text — the Dart side has
   /// already base64-encoded the binary fields, so nothing is decoded here)
   /// to JSON and places it on the general pasteboard for WhatsApp to pick up
   /// once we open `whatsapp://stickerPack`.

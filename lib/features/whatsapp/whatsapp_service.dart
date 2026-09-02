@@ -193,6 +193,7 @@ class WhatsAppService {
           return {
             'image_data': base64Encode(bytes),
             'emojis': sticker.emojis,
+            'accessibility_text': sticker.accessibilityText ?? '',
           };
         }),
       );

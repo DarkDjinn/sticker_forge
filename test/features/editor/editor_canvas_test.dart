@@ -381,6 +381,7 @@ void main() {
     db = AppDatabase(NativeDatabase.memory());
     storage = FileStorageService(rootProvider: () async => tempDir);
     editorCanvasOutlineRebuilds = 0;
+    editorCanvasExtraOutlineRebuilds = 0;
   });
 
   tearDown(() async {
@@ -813,6 +814,45 @@ void main() {
   );
 
   testWidgets(
+    'a transform-tool rotate handle turns the subject and undoes in one step',
+    (tester) async {
+      final harness = await pumpCanvas(tester);
+      harness.controller.selectTool(EditorTool.transform);
+      await tester.pump();
+
+      expect(find.byKey(editorTransformRotateHandle), findsOneWidget);
+      final handle = tester.getCenter(find.byKey(editorTransformRotateHandle));
+      // Existing move tests start at (200, 200); the handle must not sit there.
+      expect(handle, isNot(const Offset(200, 200)));
+
+      // ~90° around the canvas centre (256, 256): (x, y) → (-y, x).
+      const centre = Offset(256, 256);
+      final around = handle - centre;
+      final target = centre + Offset(-around.dy, around.dx);
+
+      final gesture = await tester.startGesture(handle);
+      await tester.pump();
+      await gesture.moveTo(target);
+      await tester.pump();
+      await gesture.up();
+      await tester.pump();
+
+      final transform = harness.session.project.subjectTransform;
+      expect(transform.rotationRad, closeTo(math.pi / 2, 0.2));
+      expect(transform.offset, Offset.zero);
+      expect(transform.scale, 1.0);
+      expect(harness.session.canUndo, isTrue);
+
+      await tester.runAsync(harness.controller.undo);
+      await tester.pump();
+      expect(harness.session.project.subjectTransform.rotationRad, 0);
+      expect(harness.session.canUndo, isFalse);
+
+      await _endTest(tester);
+    },
+  );
+
+  testWidgets(
     'a transform drag still commits when a second finger arrives and leaves '
     'mid-gesture',
     (tester) async {
@@ -1059,6 +1099,94 @@ void main() {
 
     await _endTest(tester);
   });
+
+  testWidgets(
+    'a live erase on a selected extra punches the extra, not the primary',
+    (tester) async {
+      final harness = await pumpCanvas(tester);
+      await tester.runAsync(() async {
+        await harness.controller.addImageSubject(extraPng);
+      });
+      harness.controller.selectTool(EditorTool.cutout);
+      // Default radius 24 misses the source-pixel centre 32 units off the
+      // stroke; the live punch is 512-space, unlike the committed 8×8 mask.
+      harness.controller.setBrushRadius(40);
+      await tester.pump();
+
+      final gesture = await tester.startGesture(const Offset(256, 256));
+      await tester.pump();
+      await gesture.moveTo(const Offset(300, 256));
+      await tester.pump();
+
+      final painted = await _capturePainted(tester);
+      // Through the extra hole: the primary source, not magenta and not a
+      // hole in the primary that the extra would still cover.
+      const i = 4 * _sourceSide + 4;
+      _expectPaintedColor(
+        painted,
+        _sourcePixelCentre(4, 4),
+        Color.fromARGB(255, (i * 7) % 256, (i * 13) % 256, (i * 29) % 256),
+      );
+      _expectPaintedColor(painted, const Offset(80, 80), _extraFill);
+
+      await gesture.up();
+      await tester.pump();
+      await _endTest(tester);
+    },
+  );
+
+  testWidgets(
+    'a selected extra with a mask paints its own outline silhouette',
+    (tester) async {
+      final harness = await pumpCanvas(tester);
+      late String extraId;
+      await tester.runAsync(() async {
+        extraId = await harness.controller.addImageSubject(extraPng);
+      });
+      await tester.pump();
+      await settle(
+        tester,
+        () => harness.session.selectedImageSubjectId == extraId,
+      );
+      harness.controller.selectTool(EditorTool.cutout);
+      await tester.pump();
+
+      final gesture = await tester.startGesture(const Offset(256, 256));
+      await tester.pump();
+      await gesture.moveTo(const Offset(300, 256));
+      await tester.pump();
+      await gesture.up();
+      await tester.pump();
+
+      await settle(tester, () {
+        return harness.session.extraSubjects.single.maskImage != null;
+      });
+
+      harness.controller.setOutline(
+        const OutlineSettings(enabled: true, width: 64, colorArgb: 0xFF00FFFF),
+      );
+      await tester.pump();
+      await settle(tester, () => editorCanvasExtraOutlineRebuilds > 0);
+      await settleFrames(tester);
+
+      expect(editorCanvasExtraOutlineRebuilds, greaterThan(0));
+      expect(harness.session.project.outline.enabled, isFalse);
+      expect(editorCanvasOutlineRebuilds, 0);
+
+      // The copied extra cutout is a soft 0.375-source-px brush, so the
+      // hole's silhouette sits next to magenta extra texels. Medium
+      // filtering mixes a few channels; slack covers that bleed.
+      _expectPaintedColor(
+        await _capturePainted(tester),
+        _sourcePixelCentre(4, 4),
+        const Color(0xFF00FFFF),
+        tolerance: 16,
+      );
+      expect(tester.takeException(), isNull);
+
+      await _endTest(tester);
+    },
+  );
 
   testWidgets(
     'in the text tool a tap selects the layer under it and a miss clears the '

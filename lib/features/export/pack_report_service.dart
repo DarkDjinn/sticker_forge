@@ -42,6 +42,7 @@ class PackReportService {
       pack,
       trayInfo: trayInfo,
       stickerInfoById: stickerInfoById,
+      links: PackLinks.fromPack(pack),
     );
   }
 

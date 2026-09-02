@@ -5,11 +5,16 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
+import '../../app/di.dart';
 import '../../app/theme/tokens.dart';
 import '../../common/widgets/die_cut_thumbnail.dart';
 import '../../domain/models.dart';
+import '../../domain/sticker_specs.dart';
 import 'providers.dart';
 import 'widgets/pack_card.dart';
+
+const packListThemeToggle = Key('packListThemeToggle');
+const packListPackLimitBanner = Key('packListPackLimitBanner');
 
 class PackListScreen extends ConsumerWidget {
   const PackListScreen({super.key});
@@ -17,12 +22,25 @@ class PackListScreen extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final packsAsync = ref.watch(packListProvider);
+    final themeMode = ref.watch(themeModeProvider);
     final reduceMotion = MediaQuery.maybeOf(context)?.disableAnimations ?? false;
     final fadeDuration =
         reduceMotion ? Duration.zero : const Duration(milliseconds: 200);
 
     return Scaffold(
-      appBar: AppBar(title: const Text('Stickers')),
+      appBar: AppBar(
+        title: const Text('Stickers'),
+        actions: [
+          IconButton(
+            key: packListThemeToggle,
+            icon: Icon(_themeModeIcon(themeMode)),
+            tooltip: _themeModeTooltip(themeMode),
+            onPressed: () => ref
+                .read(themeModeProvider.notifier)
+                .set(_nextThemeMode(themeMode)),
+          ),
+        ],
+      ),
       // One call to action at a time: the empty state carries its own
       // primary button, so the FAB is hidden while there are no packs.
       floatingActionButton: packsAsync.maybeWhen(
@@ -46,6 +64,24 @@ class PackListScreen extends ConsumerWidget {
   }
 }
 
+IconData _themeModeIcon(ThemeMode mode) => switch (mode) {
+  ThemeMode.system => Icons.brightness_auto,
+  ThemeMode.light => Icons.light_mode,
+  ThemeMode.dark => Icons.dark_mode,
+};
+
+String _themeModeTooltip(ThemeMode mode) => switch (mode) {
+  ThemeMode.system => 'Theme: system',
+  ThemeMode.light => 'Theme: light',
+  ThemeMode.dark => 'Theme: dark',
+};
+
+ThemeMode _nextThemeMode(ThemeMode mode) => switch (mode) {
+  ThemeMode.system => ThemeMode.light,
+  ThemeMode.light => ThemeMode.dark,
+  ThemeMode.dark => ThemeMode.system,
+};
+
 class _PackGrid extends StatelessWidget {
   const _PackGrid({required this.packs, super.key});
 
@@ -53,16 +89,38 @@ class _PackGrid extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return GridView.builder(
-      padding: const EdgeInsets.all(AppSpacing.x4),
-      gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
-        maxCrossAxisExtent: 220,
-        mainAxisSpacing: AppSpacing.x4,
-        crossAxisSpacing: AppSpacing.x4,
-        childAspectRatio: 0.78,
-      ),
-      itemCount: packs.length,
-      itemBuilder: (context, index) => PackCard(pack: packs[index]),
+    final showLimitBanner = packs.length >= StickerSpecs.softMaxPacksPerApp;
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (showLimitBanner)
+          const Padding(
+            key: packListPackLimitBanner,
+            padding: EdgeInsets.fromLTRB(
+              AppSpacing.x4,
+              AppSpacing.x4,
+              AppSpacing.x4,
+              0,
+            ),
+            child: Text(
+              'WhatsApp suggests at most 10 packs in one app — you can still add more.',
+            ),
+          ),
+        Expanded(
+          child: GridView.builder(
+            padding: const EdgeInsets.all(AppSpacing.x4),
+            gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
+              maxCrossAxisExtent: 220,
+              mainAxisSpacing: AppSpacing.x4,
+              crossAxisSpacing: AppSpacing.x4,
+              childAspectRatio: 0.78,
+            ),
+            itemCount: packs.length,
+            itemBuilder: (context, index) => PackCard(pack: packs[index]),
+          ),
+        ),
+      ],
     );
   }
 }

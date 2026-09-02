@@ -31,6 +31,16 @@ class StickerPack {
   /// 0..30 while drafting; >= 3 required to install into WhatsApp.
   final List<Sticker> stickers;
 
+  /// Optional publisher contact. Null when unset; empty string is stored as
+  /// null at the DAO boundary.
+  final String? publisherEmail;
+
+  /// Optional http(s) publisher site. Null when unset.
+  final String? publisherWebsite;
+
+  /// Optional http(s) privacy policy. Null when unset.
+  final String? privacyPolicyWebsite;
+
   const StickerPack({
     required this.identifier,
     required this.name,
@@ -41,6 +51,9 @@ class StickerPack {
     required this.createdAt,
     required this.updatedAt,
     required this.stickers,
+    this.publisherEmail,
+    this.publisherWebsite,
+    this.privacyPolicyWebsite,
   });
 
   StickerPack copyWith({
@@ -51,6 +64,9 @@ class StickerPack {
     int? imageDataVersion,
     DateTime? updatedAt,
     List<Sticker>? stickers,
+    String? publisherEmail,
+    String? publisherWebsite,
+    String? privacyPolicyWebsite,
   }) {
     return StickerPack(
       identifier: identifier,
@@ -62,6 +78,9 @@ class StickerPack {
       createdAt: createdAt,
       updatedAt: updatedAt ?? this.updatedAt,
       stickers: stickers ?? this.stickers,
+      publisherEmail: publisherEmail ?? this.publisherEmail,
+      publisherWebsite: publisherWebsite ?? this.publisherWebsite,
+      privacyPolicyWebsite: privacyPolicyWebsite ?? this.privacyPolicyWebsite,
     );
   }
 }

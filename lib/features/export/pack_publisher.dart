@@ -227,7 +227,7 @@ class PackPublisher {
   }
 
   /// Builds the provider-cursor-shaped manifest entry for [pack] per
-  /// [PublishKeys]. Fields not yet modeled (email/links) are empty strings.
+  /// [PublishKeys]. Unset optional fields are empty strings.
   Map<String, dynamic> _buildEntry(StickerPack pack) {
     return {
       PublishKeys.identifier: pack.identifier,
@@ -237,9 +237,9 @@ class PackPublisher {
       PublishKeys.imageDataVersion: pack.imageDataVersion,
       PublishKeys.avoidCache: false,
       PublishKeys.animatedStickerPack: pack.isAnimated,
-      PublishKeys.publisherEmail: '',
-      PublishKeys.publisherWebsite: '',
-      PublishKeys.privacyPolicyWebsite: '',
+      PublishKeys.publisherEmail: pack.publisherEmail ?? '',
+      PublishKeys.publisherWebsite: pack.publisherWebsite ?? '',
+      PublishKeys.privacyPolicyWebsite: pack.privacyPolicyWebsite ?? '',
       PublishKeys.licenseAgreementWebsite: '',
       PublishKeys.androidPlayStoreLink: '',
       PublishKeys.iosAppDownloadLink: '',

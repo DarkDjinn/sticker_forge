@@ -1,13 +1,27 @@
-/// Shared HSV color picker. Text fill/stroke and the draw tool both call
+/// Shared color picker. Text fill/stroke and the draw tool both call
 /// [showEditorColorPicker] / [EditorColorPickerButton] — no new packages.
+///
+/// Dialog chrome (frozen keys):
+/// - [editorColorPickerDialogKey] / [editorColorPickerConfirmKey]
+/// - [editorColorPickerSvPadKey] — 2D saturation (x) × value (y, up = bright)
+/// - [editorColorPickerHueBarKey] — horizontal hue spectrum
+/// - [editorColorPickerRedFieldKey] / Green / Blue — 0–255 integer fields
 library;
 
 import 'package:flutter/material.dart';
 
 import '../../../app/theme/tokens.dart';
 
-/// Opens a dialog of hue / saturation / value sliders. Returns the chosen
-/// ARGB, or null if the user cancels.
+const Key editorColorPickerDialogKey = Key('editorColorPickerDialog');
+const Key editorColorPickerConfirmKey = Key('editorColorPickerConfirm');
+const Key editorColorPickerSvPadKey = Key('editorColorPickerSvPad');
+const Key editorColorPickerHueBarKey = Key('editorColorPickerHueBar');
+const Key editorColorPickerRedFieldKey = Key('editorColorPickerRedField');
+const Key editorColorPickerGreenFieldKey = Key('editorColorPickerGreenField');
+const Key editorColorPickerBlueFieldKey = Key('editorColorPickerBlueField');
+
+/// Opens a dialog with a visual SV pad, hue bar, and RGB fields. Returns the
+/// chosen ARGB, or null if the user cancels. Alpha is kept from [initialArgb].
 Future<int?> showEditorColorPicker(
   BuildContext context, {
   required int initialArgb,
@@ -81,55 +95,142 @@ class _EditorColorPickerDialog extends StatefulWidget {
 
 class _EditorColorPickerDialogState extends State<_EditorColorPickerDialog> {
   late HSVColor _hsv;
+  late final double _alpha;
+  late final TextEditingController _redController;
+  late final TextEditingController _greenController;
+  late final TextEditingController _blueController;
 
   @override
   void initState() {
     super.initState();
-    _hsv = HSVColor.fromColor(Color(widget.initialArgb));
+    final initial = Color(widget.initialArgb);
+    _alpha = initial.a;
+    _hsv = HSVColor.fromColor(initial);
+    final channels = _rgbChannels(_hsv);
+    _redController = TextEditingController(text: '${channels.$1}');
+    _greenController = TextEditingController(text: '${channels.$2}');
+    _blueController = TextEditingController(text: '${channels.$3}');
   }
 
-  int get _argb => _hsv.toColor().toARGB32();
+  @override
+  void dispose() {
+    _redController.dispose();
+    _greenController.dispose();
+    _blueController.dispose();
+    super.dispose();
+  }
+
+  int get _argb => _hsv.toColor().withValues(alpha: _alpha).toARGB32();
+
+  (int, int, int) _rgbChannels(HSVColor hsv) {
+    final argb = hsv.toColor().toARGB32();
+    return ((argb >> 16) & 0xFF, (argb >> 8) & 0xFF, argb & 0xFF);
+  }
+
+  void _syncRgbFields() {
+    final channels = _rgbChannels(_hsv);
+    _setControllerText(_redController, '${channels.$1}');
+    _setControllerText(_greenController, '${channels.$2}');
+    _setControllerText(_blueController, '${channels.$3}');
+  }
+
+  void _setControllerText(TextEditingController controller, String text) {
+    if (controller.text == text) return;
+    controller.value = TextEditingValue(
+      text: text,
+      selection: TextSelection.collapsed(offset: text.length),
+    );
+  }
+
+  void _setHsv(HSVColor next) {
+    setState(() {
+      _hsv = next;
+      _syncRgbFields();
+    });
+  }
+
+  int? _parseChannel(String raw) {
+    final parsed = int.tryParse(raw.trim());
+    if (parsed == null) return null;
+    return parsed.clamp(0, 255);
+  }
+
+  void _applyRgbFromFields() {
+    final red = _parseChannel(_redController.text);
+    final green = _parseChannel(_greenController.text);
+    final blue = _parseChannel(_blueController.text);
+    if (red == null || green == null || blue == null) return;
+    final next = HSVColor.fromColor(
+      Color.fromARGB(((_alpha * 255.0).round()).clamp(0, 255), red, green, blue),
+    );
+    setState(() => _hsv = next);
+  }
 
   @override
   Widget build(BuildContext context) {
+    final colors = context.colors;
     return AlertDialog(
-      key: const Key('editorColorPickerDialog'),
+      key: editorColorPickerDialogKey,
       title: const Text('Pick a color'),
-      content: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Container(
-            height: AppSpacing.x10,
-            decoration: BoxDecoration(
-              color: Color(_argb),
-              borderRadius: BorderRadius.circular(AppRadii.card / 2),
-              border: Border.all(color: context.colors.inkMuted),
-            ),
+      content: SingleChildScrollView(
+        child: SizedBox(
+          width: double.maxFinite,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Container(
+                height: AppSpacing.x10,
+                decoration: BoxDecoration(
+                  color: Color(_argb),
+                  borderRadius: BorderRadius.circular(AppRadii.card / 2),
+                  border: Border.all(color: colors.inkMuted),
+                ),
+              ),
+              const SizedBox(height: AppSpacing.x3),
+              _SvPad(
+                hue: _hsv.hue,
+                saturation: _hsv.saturation,
+                value: _hsv.value,
+                borderColor: colors.inkMuted,
+                onChanged: (saturation, value) {
+                  _setHsv(_hsv.withSaturation(saturation).withValue(value));
+                },
+              ),
+              const SizedBox(height: AppSpacing.x3),
+              _HueBar(
+                hue: _hsv.hue,
+                borderColor: colors.inkMuted,
+                onChanged: (hue) => _setHsv(_hsv.withHue(hue)),
+              ),
+              const SizedBox(height: AppSpacing.x3),
+              Row(
+                children: [
+                  _RgbField(
+                    fieldKey: editorColorPickerRedFieldKey,
+                    label: 'R',
+                    controller: _redController,
+                    onChanged: _applyRgbFromFields,
+                  ),
+                  const SizedBox(width: AppSpacing.x2),
+                  _RgbField(
+                    fieldKey: editorColorPickerGreenFieldKey,
+                    label: 'G',
+                    controller: _greenController,
+                    onChanged: _applyRgbFromFields,
+                  ),
+                  const SizedBox(width: AppSpacing.x2),
+                  _RgbField(
+                    fieldKey: editorColorPickerBlueFieldKey,
+                    label: 'B',
+                    controller: _blueController,
+                    onChanged: _applyRgbFromFields,
+                  ),
+                ],
+              ),
+            ],
           ),
-          const SizedBox(height: AppSpacing.x3),
-          _SliderRow(
-            key: const Key('editorColorPickerHueSlider'),
-            label: 'Hue',
-            value: _hsv.hue,
-            max: 360,
-            onChanged: (value) => setState(() => _hsv = _hsv.withHue(value)),
-          ),
-          _SliderRow(
-            key: const Key('editorColorPickerSatSlider'),
-            label: 'Saturation',
-            value: _hsv.saturation,
-            max: 1,
-            onChanged: (value) =>
-                setState(() => _hsv = _hsv.withSaturation(value)),
-          ),
-          _SliderRow(
-            key: const Key('editorColorPickerValueSlider'),
-            label: 'Brightness',
-            value: _hsv.value,
-            max: 1,
-            onChanged: (value) => setState(() => _hsv = _hsv.withValue(value)),
-          ),
-        ],
+        ),
       ),
       actions: [
         TextButton(
@@ -137,8 +238,11 @@ class _EditorColorPickerDialogState extends State<_EditorColorPickerDialog> {
           child: const Text('Cancel'),
         ),
         FilledButton(
-          key: const Key('editorColorPickerConfirm'),
-          onPressed: () => Navigator.of(context).pop(_argb),
+          key: editorColorPickerConfirmKey,
+          onPressed: () {
+            _applyRgbFromFields();
+            Navigator.of(context).pop(_argb);
+          },
           child: const Text('Done'),
         ),
       ],
@@ -146,30 +250,253 @@ class _EditorColorPickerDialogState extends State<_EditorColorPickerDialog> {
   }
 }
 
-class _SliderRow extends StatelessWidget {
-  const _SliderRow({
-    super.key,
+class _RgbField extends StatelessWidget {
+  const _RgbField({
+    required this.fieldKey,
     required this.label,
-    required this.value,
-    required this.max,
+    required this.controller,
     required this.onChanged,
   });
 
+  final Key fieldKey;
   final String label;
-  final double value;
-  final double max;
-  final ValueChanged<double> onChanged;
+  final TextEditingController controller;
+  final VoidCallback onChanged;
 
   @override
   Widget build(BuildContext context) {
-    return Row(
-      children: [
-        SizedBox(width: 88, child: Text(label)),
-        Expanded(
-          child: Slider(value: value, max: max, onChanged: onChanged),
+    return Expanded(
+      child: TextField(
+        key: fieldKey,
+        controller: controller,
+        keyboardType: TextInputType.number,
+        decoration: InputDecoration(
+          labelText: label,
+          isDense: true,
+          border: const OutlineInputBorder(),
         ),
-      ],
+        onChanged: (_) => onChanged(),
+      ),
     );
+  }
+}
+
+class _SvPad extends StatelessWidget {
+  const _SvPad({
+    required this.hue,
+    required this.saturation,
+    required this.value,
+    required this.borderColor,
+    required this.onChanged,
+  });
+
+  final double hue;
+  final double saturation;
+  final double value;
+  final Color borderColor;
+  final void Function(double saturation, double value) onChanged;
+
+  void _apply(Offset local, Size size) {
+    if (size.width <= 0 || size.height <= 0) return;
+    final nextSaturation = (local.dx / size.width).clamp(0.0, 1.0);
+    final nextValue = (1.0 - local.dy / size.height).clamp(0.0, 1.0);
+    onChanged(nextSaturation, nextValue);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return SizedBox(
+      height: AppSizes.minTouchTarget * 3,
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final size = constraints.biggest;
+          return GestureDetector(
+            key: editorColorPickerSvPadKey,
+            behavior: HitTestBehavior.opaque,
+            onTapDown: (details) => _apply(details.localPosition, size),
+            onPanDown: (details) => _apply(details.localPosition, size),
+            onPanUpdate: (details) => _apply(details.localPosition, size),
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(AppRadii.card / 2),
+                border: Border.all(color: borderColor),
+              ),
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(AppRadii.card / 2),
+                child: CustomPaint(
+                  size: size,
+                  painter: _SvPadPainter(
+                    hue: hue,
+                    saturation: saturation,
+                    value: value,
+                  ),
+                ),
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+}
+
+class _HueBar extends StatelessWidget {
+  const _HueBar({
+    required this.hue,
+    required this.borderColor,
+    required this.onChanged,
+  });
+
+  final double hue;
+  final Color borderColor;
+  final ValueChanged<double> onChanged;
+
+  void _apply(Offset local, Size size) {
+    if (size.width <= 0) return;
+    onChanged((local.dx / size.width).clamp(0.0, 1.0) * 360.0);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return SizedBox(
+      height: AppSizes.minTouchTarget,
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final size = constraints.biggest;
+          return GestureDetector(
+            key: editorColorPickerHueBarKey,
+            behavior: HitTestBehavior.opaque,
+            onTapDown: (details) => _apply(details.localPosition, size),
+            onPanDown: (details) => _apply(details.localPosition, size),
+            onPanUpdate: (details) => _apply(details.localPosition, size),
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(AppRadii.card / 2),
+                border: Border.all(color: borderColor),
+              ),
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(AppRadii.card / 2),
+                child: CustomPaint(
+                  size: size,
+                  painter: _HueBarPainter(hue: hue),
+                ),
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+}
+
+class _SvPadPainter extends CustomPainter {
+  const _SvPadPainter({
+    required this.hue,
+    required this.saturation,
+    required this.value,
+  });
+
+  final double hue;
+  final double saturation;
+  final double value;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final rect = Offset.zero & size;
+    final hueColor = HSVColor.fromAHSV(1, hue, 1, 1).toColor();
+
+    canvas.drawRect(
+      rect,
+      Paint()
+        ..shader = LinearGradient(
+          colors: [const Color(0xFFFFFFFF), hueColor],
+        ).createShader(rect),
+    );
+    canvas.drawRect(
+      rect,
+      Paint()
+        ..shader = const LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: [Color(0x00000000), Color(0xFF000000)],
+        ).createShader(rect),
+    );
+
+    final thumb = Offset(saturation * size.width, (1 - value) * size.height);
+    canvas.drawCircle(
+      thumb,
+      AppSpacing.x2,
+      Paint()
+        ..color = const Color(0xFF000000)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 3,
+    );
+    canvas.drawCircle(
+      thumb,
+      AppSpacing.x2,
+      Paint()
+        ..color = const Color(0xFFFFFFFF)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.5,
+    );
+  }
+
+  @override
+  bool shouldRepaint(covariant _SvPadPainter oldDelegate) {
+    return oldDelegate.hue != hue ||
+        oldDelegate.saturation != saturation ||
+        oldDelegate.value != value;
+  }
+}
+
+class _HueBarPainter extends CustomPainter {
+  const _HueBarPainter({required this.hue});
+
+  final double hue;
+
+  static const _stops = <Color>[
+    Color(0xFFFF0000),
+    Color(0xFFFFFF00),
+    Color(0xFF00FF00),
+    Color(0xFF00FFFF),
+    Color(0xFF0000FF),
+    Color(0xFFFF00FF),
+    Color(0xFFFF0000),
+  ];
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final rect = Offset.zero & size;
+    canvas.drawRect(
+      rect,
+      Paint()..shader = const LinearGradient(colors: _stops).createShader(rect),
+    );
+
+    final x = (hue / 360.0).clamp(0.0, 1.0) * size.width;
+    final indicator = Rect.fromCenter(
+      center: Offset(x, size.height / 2),
+      width: AppSpacing.x1,
+      height: size.height,
+    );
+    canvas.drawRect(
+      indicator.inflate(1),
+      Paint()
+        ..color = const Color(0xFF000000)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 3,
+    );
+    canvas.drawRect(
+      indicator,
+      Paint()
+        ..color = const Color(0xFFFFFFFF)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.5,
+    );
+  }
+
+  @override
+  bool shouldRepaint(covariant _HueBarPainter oldDelegate) {
+    return oldDelegate.hue != hue;
   }
 }
 

@@ -102,7 +102,7 @@ class EditorExportService {
         : Sticker(
             id: stickerId,
             filePath: filePath,
-            emojis: const [],
+            emojis: const ['🙂'],
             accessibilityText: '',
             sortOrder: _nextSortOrder(pack.stickers),
             projectJson: projectJson,

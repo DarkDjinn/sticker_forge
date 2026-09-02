@@ -1,4 +1,5 @@
-/// Create a pack or edit its metadata: name, publisher, tray icon.
+/// Create a pack or edit its metadata: name, publisher, tray icon, and
+/// optional publisher email / website / privacy-policy URL.
 library;
 
 import 'dart:io';
@@ -17,6 +18,10 @@ import '../../domain/models.dart';
 import '../../domain/sticker_specs.dart';
 import '../export/sticker_import_service.dart';
 import 'providers.dart';
+
+const packMetadataEmailField = Key('packMetadataEmailField');
+const packMetadataWebsiteField = Key('packMetadataWebsiteField');
+const packMetadataPrivacyField = Key('packMetadataPrivacyField');
 
 /// When [packIdentifier] is null the screen creates a new pack; otherwise it
 /// edits the existing one.
@@ -83,6 +88,9 @@ class _MetadataFormState extends ConsumerState<_MetadataForm> {
   final _formKey = GlobalKey<FormState>();
   late final TextEditingController _nameController;
   late final TextEditingController _publisherController;
+  late final TextEditingController _emailController;
+  late final TextEditingController _websiteController;
+  late final TextEditingController _privacyController;
 
   bool _submitting = false;
   bool _trayWorking = false;
@@ -98,6 +106,13 @@ class _MetadataFormState extends ConsumerState<_MetadataForm> {
     final pack = widget.existingPack;
     _nameController = TextEditingController(text: pack?.name ?? '');
     _publisherController = TextEditingController(text: pack?.publisher ?? '');
+    _emailController = TextEditingController(text: pack?.publisherEmail ?? '');
+    _websiteController = TextEditingController(
+      text: pack?.publisherWebsite ?? '',
+    );
+    _privacyController = TextEditingController(
+      text: pack?.privacyPolicyWebsite ?? '',
+    );
     _trayImagePath = pack?.trayImagePath ?? '';
   }
 
@@ -105,6 +120,9 @@ class _MetadataFormState extends ConsumerState<_MetadataForm> {
   void dispose() {
     _nameController.dispose();
     _publisherController.dispose();
+    _emailController.dispose();
+    _websiteController.dispose();
+    _privacyController.dispose();
     super.dispose();
   }
 
@@ -115,15 +133,23 @@ class _MetadataFormState extends ConsumerState<_MetadataForm> {
 
     final name = _nameController.text.trim();
     final publisher = _publisherController.text.trim();
+    final publisherEmail = _nullIfBlank(_emailController.text);
+    final publisherWebsite = _nullIfBlank(_websiteController.text);
+    final privacyPolicyWebsite = _nullIfBlank(_privacyController.text);
 
     setState(() => _submitting = true);
     try {
       final existingPack = widget.existingPack;
       if (existingPack != null) {
-        await ref.read(packDaoProvider).updatePackMetadata(
+        await ref
+            .read(packDaoProvider)
+            .updatePackMetadata(
               existingPack.identifier,
               name: name,
               publisher: publisher,
+              publisherEmail: publisherEmail ?? '',
+              publisherWebsite: publisherWebsite ?? '',
+              privacyPolicyWebsite: privacyPolicyWebsite ?? '',
             );
         if (!mounted) return;
         context.pop();
@@ -139,6 +165,9 @@ class _MetadataFormState extends ConsumerState<_MetadataForm> {
           createdAt: now,
           updatedAt: now,
           stickers: const [],
+          publisherEmail: publisherEmail,
+          publisherWebsite: publisherWebsite,
+          privacyPolicyWebsite: privacyPolicyWebsite,
         );
         await ref.read(packDaoProvider).createPack(pack);
         final pendingTray = _pendingTrayBytes;
@@ -150,15 +179,13 @@ class _MetadataFormState extends ConsumerState<_MetadataForm> {
                   packIdentifier: pack.identifier,
                   imageBytes: pendingTray,
                 );
-            await ref.read(packDaoProvider).updatePackMetadata(
-              pack.identifier,
-              trayImagePath: path,
-            );
+            await ref
+                .read(packDaoProvider)
+                .updatePackMetadata(pack.identifier, trayImagePath: path);
           } on StickerImportException catch (error) {
             if (mounted) {
-              ScaffoldMessenger.of(context).showSnackBar(
-                SnackBar(content: Text(error.message)),
-              );
+              ScaffoldMessenger.of(context)
+                  .showSnackBar(SnackBar(content: Text(error.message)));
             }
           }
         }
@@ -190,22 +217,21 @@ class _MetadataFormState extends ConsumerState<_MetadataForm> {
         return;
       }
 
-      final path =
-          await ref.read(stickerImportServiceProvider).generateTrayFromImage(
-                packIdentifier: existingPack.identifier,
-                imageBytes: bytes,
-              );
-      await ref.read(packDaoProvider).updatePackMetadata(
-            existingPack.identifier,
-            trayImagePath: path,
+      final path = await ref
+          .read(stickerImportServiceProvider)
+          .generateTrayFromImage(
+            packIdentifier: existingPack.identifier,
+            imageBytes: bytes,
           );
+      await ref
+          .read(packDaoProvider)
+          .updatePackMetadata(existingPack.identifier, trayImagePath: path);
       if (!mounted) return;
       setState(() => _trayImagePath = path);
     } on StickerImportException catch (error) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(error.message)),
-      );
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(error.message)));
     } finally {
       if (mounted) setState(() => _trayWorking = false);
     }
@@ -219,6 +245,29 @@ class _MetadataFormState extends ConsumerState<_MetadataForm> {
   String? _requiredPublisher(String? value) {
     if ((value ?? '').trim().isEmpty) return 'Add a publisher name';
     return null;
+  }
+
+  String? _optionalEmail(String? value) {
+    final trimmed = (value ?? '').trim();
+    if (trimmed.isEmpty) return null;
+    if (!StickerSpecs.emailPattern.hasMatch(trimmed)) {
+      return 'Publisher email must look like name@example.com';
+    }
+    return null;
+  }
+
+  String? _optionalLink(String? value) {
+    final trimmed = (value ?? '').trim();
+    if (trimmed.isEmpty) return null;
+    if (!StickerSpecs.linkPattern.hasMatch(trimmed)) {
+      return 'Website must start with http:// or https://';
+    }
+    return null;
+  }
+
+  static String? _nullIfBlank(String value) {
+    final trimmed = value.trim();
+    return trimmed.isEmpty ? null : trimmed;
   }
 
   Widget? _buildCounter(
@@ -268,12 +317,40 @@ class _MetadataFormState extends ConsumerState<_MetadataForm> {
                     const SizedBox(height: AppSpacing.x4),
                     TextFormField(
                       controller: _publisherController,
-                      decoration:
-                          const InputDecoration(labelText: 'Publisher'),
+                      decoration: const InputDecoration(labelText: 'Publisher'),
                       maxLength: StickerSpecs.maxPublisherLength,
                       buildCounter: _buildCounter,
-                      textInputAction: TextInputAction.done,
+                      textInputAction: TextInputAction.next,
                       validator: _requiredPublisher,
+                    ),
+                    const SizedBox(height: AppSpacing.x4),
+                    TextFormField(
+                      key: packMetadataEmailField,
+                      controller: _emailController,
+                      decoration: const InputDecoration(labelText: 'Email'),
+                      keyboardType: TextInputType.emailAddress,
+                      textInputAction: TextInputAction.next,
+                      validator: _optionalEmail,
+                    ),
+                    const SizedBox(height: AppSpacing.x4),
+                    TextFormField(
+                      key: packMetadataWebsiteField,
+                      controller: _websiteController,
+                      decoration: const InputDecoration(labelText: 'Website'),
+                      keyboardType: TextInputType.url,
+                      textInputAction: TextInputAction.next,
+                      validator: _optionalLink,
+                    ),
+                    const SizedBox(height: AppSpacing.x4),
+                    TextFormField(
+                      key: packMetadataPrivacyField,
+                      controller: _privacyController,
+                      decoration: const InputDecoration(
+                        labelText: 'Privacy policy',
+                      ),
+                      keyboardType: TextInputType.url,
+                      textInputAction: TextInputAction.done,
+                      validator: _optionalLink,
                     ),
                     if (!_isEditing) ...[
                       const SizedBox(height: AppSpacing.x4),
@@ -329,8 +406,7 @@ class _TraySection extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final hasPreview =
-        previewBytes != null || trayImagePath.isNotEmpty;
+    final hasPreview = previewBytes != null || trayImagePath.isNotEmpty;
 
     return Row(
       crossAxisAlignment: CrossAxisAlignment.center,
@@ -353,10 +429,7 @@ class _TraySection extends StatelessWidget {
                     ),
                   )
                 else if (trayImagePath.isEmpty)
-                  Icon(
-                    Icons.image_outlined,
-                    color: context.colors.inkMuted,
-                  )
+                  Icon(Icons.image_outlined, color: context.colors.inkMuted)
                 else
                   Image.file(
                     File(trayImagePath),

@@ -368,10 +368,12 @@ void main() {
       expect(stickers[0], {
         'image_data': base64Encode(stickerABytes),
         'emojis': const ['🙂'],
+        'accessibility_text': '',
       });
       expect(stickers[1], {
         'image_data': base64Encode(stickerBBytes),
         'emojis': const ['😀', '🎉'],
+        'accessibility_text': '',
       });
 
       // Round-trip sanity: decoding the base64 gets the original bytes back.

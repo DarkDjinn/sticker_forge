@@ -7,6 +7,7 @@ import 'dart:io';
 import 'dart:math' show min;
 import 'dart:typed_data';
 
+import 'package:characters/characters.dart';
 import 'package:flutter/foundation.dart' show debugPrint, kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -20,6 +21,7 @@ import '../../common/image_pick.dart' show kStaticPickMaxDimension;
 import '../../common/widgets/checkerboard.dart';
 import '../../domain/models.dart';
 import '../../domain/pack_validator.dart';
+import '../../domain/sticker_specs.dart';
 import '../export/animated_sticker_import_service.dart';
 import '../export/sticker_import_service.dart';
 import '../whatsapp/providers.dart';
@@ -385,6 +387,8 @@ class _PackDetailView extends ConsumerWidget {
       useSafeArea: true,
       builder: (sheetContext) => _StickerSheet(
         sticker: sticker,
+        packIdentifier: pack.identifier,
+        isAnimated: pack.isAnimated,
         issues: report?.issuesFor(sticker.id) ?? const <ValidationIssue>[],
       ),
     );
@@ -655,28 +659,66 @@ class _IssueRow extends StatelessWidget {
 
 enum _StickerSheetAction { edit, remove }
 
-class _StickerSheet extends StatelessWidget {
-  const _StickerSheet({required this.sticker, required this.issues});
+const stickerSheetEmojisField = Key('stickerSheetEmojisField');
+const stickerSheetAccessibilityField = Key('stickerSheetAccessibilityField');
+const stickerSheetSaveMetadata = Key('stickerSheetSaveMetadata');
+
+class _StickerSheet extends ConsumerStatefulWidget {
+  const _StickerSheet({
+    required this.sticker,
+    required this.packIdentifier,
+    required this.isAnimated,
+    required this.issues,
+  });
 
   final Sticker sticker;
+  final String packIdentifier;
+  final bool isAnimated;
   final List<ValidationIssue> issues;
 
+  @override
+  ConsumerState<_StickerSheet> createState() => _StickerSheetState();
+}
+
+class _StickerSheetState extends ConsumerState<_StickerSheet> {
   static const double _previewMaxSide = AppSpacing.x12 * 3;
 
   /// Share of the screen width the preview may take on a phone too narrow
   /// for [_previewMaxSide] to leave room for the sheet's own padding.
   static const double _previewWidthFraction = 0.4;
 
+  late final TextEditingController _emojisController;
+  late final TextEditingController _accessibilityController;
+
+  @override
+  void initState() {
+    super.initState();
+    _emojisController = TextEditingController(
+      text: widget.sticker.emojis.join(),
+    );
+    _accessibilityController = TextEditingController(
+      text: widget.sticker.accessibilityText ?? '',
+    );
+  }
+
+  @override
+  void dispose() {
+    _emojisController.dispose();
+    _accessibilityController.dispose();
+    super.dispose();
+  }
+
   @override
   Widget build(BuildContext context) {
     final colors = context.colors;
-    // Only a sticker saved with its editor layers (projectJson) can reopen
-    // fully editable; a direct "import as-is" sticker has nothing to load.
-    final canEdit = sticker.projectJson?.isNotEmpty ?? false;
+    final canEdit = !widget.isAnimated;
     final previewSide = min(
       _previewMaxSide,
       MediaQuery.sizeOf(context).width * _previewWidthFraction,
     );
+    final accessibilityMaxLength = widget.isAnimated
+        ? StickerSpecs.maxAccessibilityTextAnimated
+        : StickerSpecs.maxAccessibilityTextStatic;
 
     return _SheetShell(
       title: 'This sticker',
@@ -693,7 +735,7 @@ class _StickerSheet extends StatelessWidget {
                 child: Padding(
                   padding: const EdgeInsets.all(AppSpacing.x3),
                   child: Image.file(
-                    File(sticker.filePath),
+                    File(widget.sticker.filePath),
                     fit: BoxFit.contain,
                     errorBuilder: (context, error, stackTrace) => Center(
                       child: Icon(
@@ -708,7 +750,35 @@ class _StickerSheet extends StatelessWidget {
           ),
         ),
         const SizedBox(height: AppSpacing.x4),
-        for (final issue in issues) _IssueRow(issue: issue),
+        for (final issue in widget.issues) _IssueRow(issue: issue),
+        const SizedBox(height: AppSpacing.x2),
+        TextField(
+          key: stickerSheetEmojisField,
+          controller: _emojisController,
+          decoration: const InputDecoration(
+            labelText: 'Emoji',
+            hintText: 'Up to 3 emoji',
+          ),
+          textInputAction: TextInputAction.next,
+        ),
+        const SizedBox(height: AppSpacing.x4),
+        TextField(
+          key: stickerSheetAccessibilityField,
+          controller: _accessibilityController,
+          decoration: const InputDecoration(labelText: 'Accessibility text'),
+          maxLength: accessibilityMaxLength,
+          textInputAction: TextInputAction.done,
+        ),
+        const SizedBox(height: AppSpacing.x2),
+        Semantics(
+          button: true,
+          label: 'Save details',
+          child: TextButton(
+            key: stickerSheetSaveMetadata,
+            onPressed: _saveMetadata,
+            child: const Text('Save details'),
+          ),
+        ),
         const SizedBox(height: AppSpacing.x2),
         if (canEdit) ...[
           Semantics(
@@ -736,6 +806,35 @@ class _StickerSheet extends StatelessWidget {
         ),
       ],
     );
+  }
+
+  Future<void> _saveMetadata() async {
+    final trimmedA11y = _accessibilityController.text.trim();
+    // copyWith cannot write a null accessibilityText (null means "keep"),
+    // so a cleared field has to go through the constructor.
+    final updated = Sticker(
+      id: widget.sticker.id,
+      filePath: widget.sticker.filePath,
+      emojis: _emojisFromField(),
+      accessibilityText: trimmedA11y.isEmpty ? null : trimmedA11y,
+      sortOrder: widget.sticker.sortOrder,
+      projectJson: widget.sticker.projectJson,
+    );
+    await ref
+        .read(packDaoProvider)
+        .upsertSticker(widget.packIdentifier, updated);
+    if (!mounted) return;
+    Navigator.of(context).pop();
+  }
+
+  List<String> _emojisFromField() {
+    final graphemes = _emojisController.text
+        .trim()
+        .characters
+        .where((grapheme) => grapheme.trim().isNotEmpty)
+        .take(StickerSpecs.maxEmojisPerSticker)
+        .toList();
+    return graphemes.isEmpty ? const ['🙂'] : graphemes;
   }
 }
 

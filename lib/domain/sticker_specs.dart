@@ -40,4 +40,7 @@ abstract final class StickerSpecs {
 
   /// Optional pack links must start with http:// or https://.
   static final RegExp linkPattern = RegExp(r'^https?://');
+
+  /// Optional publisher email: one @, no spaces, a dot in the domain.
+  static final RegExp emailPattern = RegExp(r'^[^@\s]+@[^@\s]+\.[^@\s]+$');
 }

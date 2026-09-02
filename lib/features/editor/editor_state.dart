@@ -580,6 +580,35 @@ class EditorController extends AsyncNotifier<EditorSession> {
     _isDirty = true;
   }
 
+  /// Import-as-is: treat the baked sticker raster as source.png so the
+  /// user can cut out / transform from the composite. Lost text/draw
+  /// layers are not recovered. No segmentation, no mask.
+  Future<void> _bootstrapFromImportedSticker(String filePath) async {
+    late final ui.Image image;
+    try {
+      image = await _decodeImage(
+        await _storage.readBytes(filePath),
+        maxDimension: _maxSourceDimension,
+      );
+    } catch (_) {
+      throw StateError(
+        "This sticker's image is missing — re-import it to edit",
+      );
+    }
+    await _storage.saveEditorAssetBytes(
+      arg.packIdentifier,
+      arg.stickerId,
+      _sourceAssetName,
+      await _encodePng(image),
+    );
+    _sourceImage = image;
+    _project = const EditorProject(
+      sourceImageName: _sourceAssetName,
+      outline: OutlineSettings(enabled: false),
+    );
+    _isDirty = true;
+  }
+
   Future<void> _loadSavedProject() async {
     final pack = await _dao.getPack(arg.packIdentifier);
     if (pack == null) {
@@ -595,12 +624,11 @@ class EditorController extends AsyncNotifier<EditorSession> {
         'No sticker "${arg.stickerId}" in pack "${arg.packIdentifier}"',
       );
     }
-    final projectJson = matches.first.projectJson;
+    final sticker = matches.first;
+    final projectJson = sticker.projectJson;
     if (projectJson == null || projectJson.isEmpty) {
-      throw StateError(
-        'Sticker "${arg.stickerId}" has no editor project — it was imported, '
-        'not built in the editor, so it cannot be re-edited',
-      );
+      await _bootstrapFromImportedSticker(sticker.filePath);
+      return;
     }
 
     final project = EditorProject.decode(projectJson);

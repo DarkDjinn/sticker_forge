@@ -23,11 +23,15 @@ import '../../app/di.dart';
 import '../../app/theme/tokens.dart';
 import '../../domain/models.dart';
 import 'editor_export_service.dart';
+import 'editor_layer_summary.dart';
 import 'editor_project.dart';
 import 'editor_state.dart';
 import 'mask_ops.dart' show BrushMode;
 import 'widgets/editor_canvas.dart';
 import 'widgets/editor_color_picker.dart';
+
+const editorLayersButton = Key('editorLayersButton');
+const editorLayersSheet = Key('editorLayersSheet');
 
 /// Tool panel height as a fraction of the body's available height, clamped
 /// between [_minToolPanelHeight] and [_maxToolPanelHeight]. Tall viewports
@@ -130,8 +134,8 @@ class _ErrorScaffold extends StatelessWidget {
   }
 }
 
-/// The loaded editor: app bar (close/undo/redo/save), the embedded canvas,
-/// the tool rail, and the active tool's panel (height adapts to the
+/// The loaded editor: app bar (close/layers/undo/redo/save), the embedded
+/// canvas, the tool rail, and the active tool's panel (height adapts to the
 /// viewport; see [_toolPanelHeightFraction]).
 class _EditorScaffold extends ConsumerWidget {
   const _EditorScaffold({required this.args, required this.session});
@@ -153,6 +157,12 @@ class _EditorScaffold extends ConsumerWidget {
         ),
         title: const Text('Edit sticker'),
         actions: [
+          IconButton(
+            key: editorLayersButton,
+            icon: const Icon(Icons.layers_outlined),
+            tooltip: 'Layers',
+            onPressed: () => _showLayersSheet(context, controller),
+          ),
           IconButton(
             key: const Key('editorUndoButton'),
             icon: const Icon(Icons.undo),
@@ -208,6 +218,21 @@ class _EditorScaffold extends ConsumerWidget {
             ],
           );
         },
+      ),
+    );
+  }
+
+  Future<void> _showLayersSheet(
+    BuildContext context,
+    EditorController controller,
+  ) {
+    return showModalBottomSheet<void>(
+      context: context,
+      useSafeArea: true,
+      builder: (sheetContext) => _LayersSheet(
+        key: editorLayersSheet,
+        session: session,
+        controller: controller,
       ),
     );
   }
@@ -283,6 +308,11 @@ class _ToolRail extends StatelessWidget {
           showSelectedIcon: false,
           segments: const [
             ButtonSegment(
+              value: EditorTool.transform,
+              label: Text('Transform'),
+              icon: Icon(Icons.open_with),
+            ),
+            ButtonSegment(
               value: EditorTool.cutout,
               label: Text('Cutout'),
               icon: Icon(Icons.content_cut),
@@ -291,11 +321,6 @@ class _ToolRail extends StatelessWidget {
               value: EditorTool.crop,
               label: Text('Crop'),
               icon: Icon(Icons.crop),
-            ),
-            ButtonSegment(
-              value: EditorTool.transform,
-              label: Text('Transform'),
-              icon: Icon(Icons.open_with),
             ),
             ButtonSegment(
               value: EditorTool.outline,
@@ -1460,6 +1485,40 @@ class _PeelToSaveOverlayState extends State<_PeelToSaveOverlay>
           ),
         ),
       ),
+    );
+  }
+}
+
+class _LayersSheet extends StatelessWidget {
+  const _LayersSheet({
+    super.key,
+    required this.session,
+    required this.controller,
+  });
+
+  final EditorSession session;
+  final EditorController controller;
+
+  @override
+  Widget build(BuildContext context) {
+    final rows = editorLayerSummaries(session);
+    return _SheetShell(
+      title: 'Layers',
+      children: [
+        for (final row in rows)
+          ListTile(
+            key: Key('editorLayerRow_${row.id}'),
+            title: Text(row.label),
+            selected: row.selected,
+            enabled: row.selectable,
+            onTap: row.selectable
+                ? () {
+                    selectEditorLayer(controller, row);
+                    Navigator.of(context).pop();
+                  }
+                : null,
+          ),
+      ],
     );
   }
 }
