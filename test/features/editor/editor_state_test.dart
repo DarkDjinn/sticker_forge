@@ -1463,6 +1463,38 @@ void main() {
       expect(offset.dy, closeTo(0, 0.001));
     });
 
+    test('featherSelectedMask softens a live mask', () async {
+      final baseMask = Uint8List(_sourceSide * _sourceSide);
+      for (var y = 0; y < _sourceSide; y++) {
+        for (var x = 0; x < _sourceSide; x++) {
+          baseMask[y * _sourceSide + x] = x < _sourceSide ~/ 2 ? 255 : 0;
+        }
+      }
+      final segmentation = _FakeSegmentationService(
+        available: true,
+        onSegment: (rgba, width, height) async =>
+            SegmentationResult(mask: baseMask, width: width, height: height),
+      );
+      final container = buildContainer(segmentation);
+      final args = newStickerArgs();
+      final controller = await openEditor(container, args);
+      await settle(container, args);
+
+      final before = await _maskBytesOf(sessionOf(container, args).maskImage!);
+      await controller.featherSelectedMask();
+      final after = await _maskBytesOf(sessionOf(container, args).maskImage!);
+
+      expect(sessionOf(container, args).canUndo, isTrue);
+      expect(before, isNot(equals(after)));
+      expect(before[0], 255);
+      final boundaryOn255Side = 4 * _sourceSide + 3;
+      final boundaryOn0Side = 4 * _sourceSide + 4;
+      expect(before[boundaryOn255Side], 255);
+      expect(before[boundaryOn0Side], 0);
+      expect(after[boundaryOn255Side], isNot(255));
+      expect(after[boundaryOn0Side], isNot(0));
+    });
+
     test('invertSelectedMask flips a live mask', () async {
       final baseMask = _patternMask(_sourceSide * _sourceSide);
       final segmentation = _FakeSegmentationService(

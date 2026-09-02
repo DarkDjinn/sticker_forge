@@ -619,13 +619,13 @@ class EditorController extends AsyncNotifier<EditorSession> {
     ),
   );
 
-  /// [featherMask] radius 2 on the selected mask. No-op (no history) if
+  /// [featherMask] radius 8 on the selected mask. No-op (no history) if
   /// there is no mask.
   Future<void> featherSelectedMask() => _serialize(
     () => _mutateSelectedMask(
       createIfMissing: false,
       mutate: (mask, width, height) =>
-          featherMask(mask, width, height, radius: 2),
+          featherMask(mask, width, height, radius: 8),
     ),
   );
 

@@ -118,12 +118,18 @@ void main() {
 
         expect(find.text('Add icon'), findsOneWidget);
         expect(find.text('Change icon'), findsNothing);
+        expect(find.byKey(packMetadataNameField), findsOneWidget);
+        expect(find.byKey(packMetadataPublisherField), findsOneWidget);
+        expect(find.text('Name *'), findsOneWidget);
+        expect(find.text('Publisher *'), findsOneWidget);
         expect(find.text('Email'), findsOneWidget);
         expect(find.text('Website'), findsOneWidget);
         expect(find.text('Privacy policy'), findsOneWidget);
         expect(find.text('License agreement'), findsOneWidget);
         expect(find.text('Play Store'), findsOneWidget);
         expect(find.text('App Store'), findsOneWidget);
+        expect(find.textContaining('Email *'), findsNothing);
+        expect(find.textContaining('Website *'), findsNothing);
         expect(find.byKey(packMetadataEmailField), findsOneWidget);
         expect(find.byKey(packMetadataWebsiteField), findsOneWidget);
         expect(find.byKey(packMetadataPrivacyField), findsOneWidget);

@@ -20,6 +20,8 @@ import '../export/sticker_import_service.dart';
 import 'providers.dart';
 import 'widgets/tray_crop_sheet.dart';
 
+const packMetadataNameField = Key('packMetadataNameField');
+const packMetadataPublisherField = Key('packMetadataPublisherField');
 const packMetadataEmailField = Key('packMetadataEmailField');
 const packMetadataWebsiteField = Key('packMetadataWebsiteField');
 const packMetadataPrivacyField = Key('packMetadataPrivacyField');
@@ -341,8 +343,9 @@ class _MetadataFormState extends ConsumerState<_MetadataForm> {
                       ),
                       const SizedBox(height: AppSpacing.x6),
                       TextFormField(
+                        key: packMetadataNameField,
                         controller: _nameController,
-                        decoration: const InputDecoration(labelText: 'Name'),
+                        decoration: const InputDecoration(labelText: 'Name *'),
                         maxLength: StickerSpecs.maxNameLength,
                         buildCounter: _buildCounter,
                         textInputAction: TextInputAction.next,
@@ -350,9 +353,10 @@ class _MetadataFormState extends ConsumerState<_MetadataForm> {
                       ),
                       const SizedBox(height: AppSpacing.x4),
                       TextFormField(
+                        key: packMetadataPublisherField,
                         controller: _publisherController,
                         decoration: const InputDecoration(
-                          labelText: 'Publisher',
+                          labelText: 'Publisher *',
                         ),
                         maxLength: StickerSpecs.maxPublisherLength,
                         buildCounter: _buildCounter,

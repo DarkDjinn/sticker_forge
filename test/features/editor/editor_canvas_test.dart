@@ -853,6 +853,48 @@ void main() {
   );
 
   testWidgets(
+    'a rotate that ends within 4 degrees of horizontal snaps to zero',
+    (tester) async {
+      final harness = await pumpCanvas(tester);
+      harness.controller.selectTool(EditorTool.transform);
+      await tester.pump();
+
+      final handle = tester.getCenter(find.byKey(editorTransformRotateHandle));
+      const centre = Offset(256, 256);
+      final around = handle - centre;
+
+      Offset rotateAround(Offset vector, double rad) {
+        final cosine = math.cos(rad);
+        final sine = math.sin(rad);
+        return Offset(
+          vector.dx * cosine - vector.dy * sine,
+          vector.dx * sine + vector.dy * cosine,
+        );
+      }
+
+      const fewDegrees = 10 * math.pi / 180;
+      const nearHorizontal = 2 * math.pi / 180;
+      final fewOff = centre + rotateAround(around, fewDegrees);
+      final nearStart = centre + rotateAround(around, nearHorizontal);
+
+      final gesture = await tester.startGesture(handle);
+      await tester.pump();
+      await gesture.moveTo(fewOff);
+      await tester.pump();
+      await gesture.moveTo(nearStart);
+      await tester.pump();
+      await gesture.up();
+      await tester.pump();
+
+      expect(harness.session.project.subjectTransform.rotationRad, 0.0);
+      expect(harness.session.project.subjectTransform.offset, Offset.zero);
+      expect(harness.session.project.subjectTransform.scale, 1.0);
+
+      await _endTest(tester);
+    },
+  );
+
+  testWidgets(
     'a transform drag still commits when a second finger arrives and leaves '
     'mid-gesture',
     (tester) async {
@@ -1012,6 +1054,28 @@ void main() {
       harness.controller.setSubjectAdjust(const SubjectAdjust());
       await tester.pump();
       _expectPaintedColor(await _capturePainted(tester), probe, identityColor);
+
+      await _endTest(tester);
+    },
+  );
+
+  testWidgets(
+    'adjust brightness on a cutout grades the inside and keeps the outside cut',
+    (tester) async {
+      final harness = await pumpCanvas(tester, autoMask: _blockMask());
+      expect(harness.session.maskImage, isNotNull);
+
+      harness.controller.setSubjectAdjust(const SubjectAdjust(brightness: 1));
+      await tester.pump();
+
+      final painted = await _capturePainted(tester);
+      final probe = _sourcePixelCentre(3, 3);
+      final base = (probe.dy.floor() * 512 + probe.dx.floor()) * 4;
+      expect(painted[base], greaterThanOrEqualTo(240), reason: 'red');
+      expect(painted[base + 1], greaterThanOrEqualTo(240), reason: 'green');
+      expect(painted[base + 2], greaterThanOrEqualTo(240), reason: 'blue');
+
+      _expectPaintedColor(painted, const Offset(40, 40), const Color(0xFF26272C));
 
       await _endTest(tester);
     },

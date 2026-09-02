@@ -24,6 +24,7 @@ import 'dart:ui' as ui;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:uuid/uuid.dart';
 
@@ -98,6 +99,12 @@ const double _rotateHandleOutset = 28.0;
 const double _rotateHandleRadius = 6.0;
 const double _rotateHandleHitSize = 40.0;
 const double _rotateHandleTouchSlop = 20.0;
+
+/// Cardinal snap window for rotate (handle and pinch).
+const double _rotateSnapRad = 4 * math.pi / 180; // 4°
+
+/// Accent axis drawn through the subject centre while rotation is snapped.
+const double _rotateSnapGuideLength = 80.0;
 
 /// Minimum 512-space distance between two sampled stroke points: a slow drag
 /// would otherwise pile up thousands of near-identical points for the
@@ -416,6 +423,11 @@ class _EditorCanvasSurfaceState extends State<_EditorCanvasSurface> {
   Offset? _rotateOverlayDownCanvas;
   double? _rotateStartAngle;
   double? _rotateStartRotation;
+
+  /// True while the live rotation is inside a cardinal snap, so haptic
+  /// fires once on enter and the axis guide stays up until we leave.
+  bool _rotateSnapLatched = false;
+  bool _showRotateSnapGuide = false;
   Offset _overlayHandleDelta = Offset.zero;
   double? _startBoxWidth;
   double? _startBoxHeight;
@@ -544,6 +556,7 @@ class _EditorCanvasSurfaceState extends State<_EditorCanvasSurface> {
                           cropViewRect: _cropViewRect(),
                           zoom: _zoom,
                           pan: _pan,
+                          showRotateSnapGuide: _showRotateSnapGuide,
                         ),
                       ),
                     ),
@@ -626,6 +639,7 @@ class _EditorCanvasSurfaceState extends State<_EditorCanvasSurface> {
         _rotateOverlayDownCanvas = null;
         _rotateStartAngle = null;
         _rotateStartRotation = null;
+        _clearRotationSnap();
         _mode = _GestureMode.none;
       });
     }
@@ -709,6 +723,7 @@ class _EditorCanvasSurfaceState extends State<_EditorCanvasSurface> {
       _rotateOverlayDownCanvas = null;
       _rotateStartAngle = null;
       _rotateStartRotation = null;
+      _clearRotationSnap();
     });
   }
 
@@ -782,12 +797,14 @@ class _EditorCanvasSurfaceState extends State<_EditorCanvasSurface> {
               widget.session.project.subjectTransform;
           _gestureOriginTransform ??= widget.session.project.subjectTransform;
           _pendingSubjectTransform = _startTransform;
+          _primeRotationSnap(_startTransform!.rotationRad, showGuide: false);
         case _GestureMode.imageSubject:
           final extra = _extraById(_draggedExtraId) ?? _selectedExtra()!;
           _draggedExtraId = extra.subject.id;
           _startTransform = _pendingExtraTransform ?? extra.subject.transform;
           _gestureOriginTransform ??= extra.subject.transform;
           _pendingExtraTransform = _startTransform;
+          _primeRotationSnap(_startTransform!.rotationRad, showGuide: false);
         case _GestureMode.textLayer:
           final layer =
               _textLayerById(_draggedTextLayerId) ?? _selectedTextLayer()!;
@@ -795,6 +812,7 @@ class _EditorCanvasSurfaceState extends State<_EditorCanvasSurface> {
           _startTransform = _pendingTextTransform ?? layer.transform;
           _gestureOriginTransform ??= layer.transform;
           _pendingTextTransform = _startTransform;
+          _primeRotationSnap(_startTransform!.rotationRad, showGuide: false);
         case _GestureMode.crop:
           // Same rebasing rule as the transform drags above: carry on from the
           // live preview, but keep the commit baseline the session's own rect.
@@ -1049,13 +1067,20 @@ class _EditorCanvasSurfaceState extends State<_EditorCanvasSurface> {
     final start = _startTransform!;
     final delta =
         (details.localFocalPoint - _startFocal) / _viewScale(viewport, _zoom);
+    // A move-only (or scale-only) drag must not re-snap an existing angle —
+    // the pan-to-offset test commits rotationRad == 0 exactly because the
+    // finger never rotated.
+    final rawRotation = start.rotationRad + details.rotation;
+    final rotationRad = details.rotation == 0
+        ? start.rotationRad
+        : _applyRotationSnap(rawRotation);
     return start.copyWith(
       offset: start.offset + delta,
       scale: (start.scale * details.scale).clamp(
         _minSubjectScale,
         _maxSubjectScale,
       ),
-      rotationRad: start.rotationRad + details.rotation,
+      rotationRad: rotationRad,
     );
   }
 
@@ -1131,6 +1156,7 @@ class _EditorCanvasSurfaceState extends State<_EditorCanvasSurface> {
       canvasPoint.dx - center.dx,
     );
     _rotateStartRotation = _startTransform!.rotationRad;
+    _primeRotationSnap(_rotateStartRotation!, showGuide: true);
   }
 
   void _updateRotateSubject(Offset localPoint, Size viewport) {
@@ -1143,9 +1169,8 @@ class _EditorCanvasSurfaceState extends State<_EditorCanvasSurface> {
     final point = _toCanvas(localPoint, viewport);
     final center = _canvasCenter + start.offset;
     final angle = math.atan2(point.dy - center.dy, point.dx - center.dx);
-    final next = start.copyWith(
-      rotationRad: startRotation + (angle - startAngle),
-    );
+    final rawRotation = startRotation + (angle - startAngle);
+    final next = start.copyWith(rotationRad: _applyRotationSnap(rawRotation));
     setState(() {
       if (_draggedExtraId != null) {
         _pendingExtraTransform = next;
@@ -1153,6 +1178,29 @@ class _EditorCanvasSurfaceState extends State<_EditorCanvasSurface> {
         _pendingSubjectTransform = next;
       }
     });
+  }
+
+  /// Snap [rawRad] to a cardinal and fire haptic once on entering the window.
+  double _applyRotationSnap(double rawRad) {
+    final snappedTo = _cardinalSnapRad(rawRad);
+    final inSnap = snappedTo != null;
+    if (inSnap && !_rotateSnapLatched) {
+      HapticFeedback.selectionClick();
+    }
+    _rotateSnapLatched = inSnap;
+    _showRotateSnapGuide = inSnap;
+    return snappedTo ?? rawRad;
+  }
+
+  void _primeRotationSnap(double rotationRad, {required bool showGuide}) {
+    final inSnap = _cardinalSnapRad(rotationRad) != null;
+    _rotateSnapLatched = inSnap;
+    _showRotateSnapGuide = showGuide && inSnap;
+  }
+
+  void _clearRotationSnap() {
+    _rotateSnapLatched = false;
+    _showRotateSnapGuide = false;
   }
 
   List<Widget> _transformRotateHandleOverlays(Size viewport) {
@@ -1364,6 +1412,7 @@ class _EditorCanvasSurfaceState extends State<_EditorCanvasSurface> {
       _rotateOverlayDownCanvas = null;
       _rotateStartAngle = null;
       _rotateStartRotation = null;
+      _clearRotationSnap();
     });
   }
 
@@ -2047,6 +2096,24 @@ Offset _rotateHandleCanvasPoint(SubjectGeometry geometry) => _destPointToCanvas(
   geometry.transform,
 );
 
+/// Normalize to (-π, π].
+double _normalizeRotationRad(double radians) {
+  var x = (radians + math.pi) % (2 * math.pi);
+  if (x <= 0) x += 2 * math.pi;
+  return x - math.pi;
+}
+
+/// Cardinal snap target when [radians] is within [_rotateSnapRad] of 0,
+/// ±π/2 or ±π; otherwise null.
+double? _cardinalSnapRad(double radians) {
+  final angle = _normalizeRotationRad(radians);
+  const targets = <double>[0, math.pi / 2, -math.pi / 2, math.pi, -math.pi];
+  for (final target in targets) {
+    if ((angle - target).abs() <= _rotateSnapRad) return target;
+  }
+  return null;
+}
+
 // --- Text layers ---------------------------------------------------------
 
 /// A text layer's on-canvas box: the glyph bounds plus [_selectionPadding],
@@ -2348,6 +2415,7 @@ class _EditorCanvasPainter extends CustomPainter {
     required this.cropViewRect,
     required this.zoom,
     required this.pan,
+    required this.showRotateSnapGuide,
   });
 
   final EditorProject project;
@@ -2388,6 +2456,9 @@ class _EditorCanvasPainter extends CustomPainter {
 
   final double zoom;
   final Offset pan;
+
+  /// Accent axis through the subject centre while a rotate is snapped.
+  final bool showRotateSnapGuide;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -2665,25 +2736,15 @@ class _EditorCanvasPainter extends CustomPainter {
       _drawThroughGeometry(canvas, sourceImage, geometry, colorFilter: filter);
       return;
     }
-    canvas.save();
-    geometry.applyCanvasTransform(canvas);
-    // The mask image carries the mask in its alpha channel; the source is
-    // then stencilled into it.
-    canvas.saveLayer(geometry.destRect, Paint());
-    canvas.drawImageRect(
-      mask,
-      geometry.sourceRect,
-      geometry.destRect,
-      _imagePaint(),
+    // Grade on a wrapping saveLayer — never colorFilter + srcIn on one Paint,
+    // which un-stencils the cutout.
+    _paintMaskedAndAdjusted(
+      canvas,
+      source: sourceImage,
+      mask: mask,
+      geometry: geometry,
+      filter: filter,
     );
-    canvas.drawImageRect(
-      sourceImage,
-      geometry.sourceRect,
-      geometry.destRect,
-      _imagePaint(colorFilter: filter)..blendMode = BlendMode.srcIn,
-    );
-    canvas.restore();
-    canvas.restore();
   }
 
   /// The un-masked source, stencilled to the stroke: what a restore stroke is
@@ -2709,6 +2770,39 @@ class _EditorCanvasPainter extends CustomPainter {
       _imagePaint(colorFilter: colorFilter)..blendMode = BlendMode.srcIn,
     );
     canvas.restore();
+    canvas.restore();
+  }
+
+  /// Mask stencil first, then optional grade on the composited cutout.
+  void _paintMaskedAndAdjusted(
+    Canvas canvas, {
+    required ui.Image source,
+    required ui.Image mask,
+    required SubjectGeometry geometry,
+    required ColorFilter? filter,
+  }) {
+    canvas.save();
+    geometry.applyCanvasTransform(canvas);
+    if (filter != null) {
+      canvas.saveLayer(geometry.destRect, Paint()..colorFilter = filter);
+    }
+    canvas.saveLayer(geometry.destRect, Paint());
+    canvas.drawImageRect(
+      mask,
+      geometry.sourceRect,
+      geometry.destRect,
+      _imagePaint(),
+    );
+    canvas.drawImageRect(
+      source,
+      geometry.sourceRect,
+      geometry.destRect,
+      _imagePaint()..blendMode = BlendMode.srcIn,
+    );
+    canvas.restore();
+    if (filter != null) {
+      canvas.restore();
+    }
     canvas.restore();
   }
 
@@ -2814,23 +2908,13 @@ class _EditorCanvasPainter extends CustomPainter {
         colorFilter: filter,
       );
     } else {
-      canvas.save();
-      geometry.applyCanvasTransform(canvas);
-      canvas.saveLayer(geometry.destRect, Paint());
-      canvas.drawImageRect(
-        mask,
-        geometry.sourceRect,
-        geometry.destRect,
-        _imagePaint(),
+      _paintMaskedAndAdjusted(
+        canvas,
+        source: extra.sourceImage,
+        mask: mask,
+        geometry: geometry,
+        filter: filter,
       );
-      canvas.drawImageRect(
-        extra.sourceImage,
-        geometry.sourceRect,
-        geometry.destRect,
-        _imagePaint(colorFilter: filter)..blendMode = BlendMode.srcIn,
-      );
-      canvas.restore();
-      canvas.restore();
     }
 
     if (erasing) {
@@ -2900,10 +2984,45 @@ class _EditorCanvasPainter extends CustomPainter {
   void _paintRotateHandle(Canvas canvas, double viewScale) {
     final geometry = _transformSubjectGeometry();
     if (geometry == null || !geometry.isValid) return;
+    if (showRotateSnapGuide) {
+      _paintRotateSnapAxis(canvas, geometry, viewScale);
+    }
     canvas.drawCircle(
       _rotateHandleCanvasPoint(geometry),
       _rotateHandleRadius / viewScale,
       Paint()..color = _canvasColors.accent,
+    );
+  }
+
+  /// One accent line through the subject centre: horizontal at 0/±π,
+  /// vertical at ±π/2.
+  void _paintRotateSnapAxis(
+    Canvas canvas,
+    SubjectGeometry geometry,
+    double viewScale,
+  ) {
+    final center = Offset(
+      SubjectGeometry.canvasCentre + geometry.transform.offset.dx,
+      SubjectGeometry.canvasCentre + geometry.transform.offset.dy,
+    );
+    final rotation = _normalizeRotationRad(geometry.transform.rotationRad);
+    final vertical =
+        (rotation - math.pi / 2).abs() <= 1e-9 ||
+        (rotation + math.pi / 2).abs() <= 1e-9;
+    const half = _rotateSnapGuideLength / 2;
+    final from = vertical
+        ? Offset(center.dx, center.dy - half)
+        : Offset(center.dx - half, center.dy);
+    final to = vertical
+        ? Offset(center.dx, center.dy + half)
+        : Offset(center.dx + half, center.dy);
+    canvas.drawLine(
+      from,
+      to,
+      Paint()
+        ..color = _canvasColors.accent
+        ..strokeWidth = _selectionStrokeWidth / viewScale
+        ..strokeCap = StrokeCap.round,
     );
   }
 
@@ -3003,7 +3122,8 @@ class _EditorCanvasPainter extends CustomPainter {
         pendingCropRect != oldDelegate.pendingCropRect ||
         cropViewRect != oldDelegate.cropViewRect ||
         zoom != oldDelegate.zoom ||
-        pan != oldDelegate.pan;
+        pan != oldDelegate.pan ||
+        showRotateSnapGuide != oldDelegate.showRotateSnapGuide;
   }
 
   bool _textOverrideChanged(_EditorCanvasPainter oldDelegate) {
