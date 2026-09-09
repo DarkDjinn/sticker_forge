@@ -49,18 +49,31 @@ Future<void> _endTest(WidgetTester tester) async {
   await tester.pump();
 }
 
-AnimatedEditorSession _twoFrameSession({
+AnimatedEditorSession _session({
   required ui.Image frameImage,
   bool isDirty = true,
   EditorTool tool = EditorTool.cutout,
+  List<int> durationsMs = const [100, 100],
+  List<FrameEditState>? frames,
+  int trimStartMs = 0,
+  int? trimEndMs,
+  List<ImageSubject> imageSubjects = const [],
+  String? selectedImageSubjectId,
 }) {
   return AnimatedEditorSession(
-    project: const AnimatedEditorProject(
-      durationsMs: [100, 100],
-      frames: [
-        FrameEditState(sourceImageName: 'frame_000.png'),
-        FrameEditState(sourceImageName: 'frame_001.png'),
-      ],
+    project: AnimatedEditorProject(
+      durationsMs: durationsMs,
+      frames:
+          frames ??
+          [
+            for (var i = 0; i < durationsMs.length; i++)
+              FrameEditState(
+                sourceImageName: animatedFrameAssetName(i),
+              ),
+          ],
+      trimStartMs: trimStartMs,
+      trimEndMs: trimEndMs,
+      imageSubjects: imageSubjects,
     ),
     frameIndex: 0,
     frameImage: frameImage,
@@ -73,7 +86,16 @@ AnimatedEditorSession _twoFrameSession({
     isSegmenting: false,
     isDirty: isDirty,
     isSaving: false,
+    selectedImageSubjectId: selectedImageSubjectId,
   );
+}
+
+AnimatedEditorSession _twoFrameSession({
+  required ui.Image frameImage,
+  bool isDirty = true,
+  EditorTool tool = EditorTool.cutout,
+}) {
+  return _session(frameImage: frameImage, isDirty: isDirty, tool: tool);
 }
 
 class _FakeAnimatedEditorController extends AnimatedEditorController {
@@ -94,7 +116,9 @@ class _FakeAnimatedEditorController extends AnimatedEditorController {
   final addedDrawStrokes = <DrawStroke>[];
   int clearDrawStrokesCalls = 0;
   int stopPlaybackCalls = 0;
-  final applyTrimCalls = <({int startMs, int endMs})>[];
+  final setTrimRangeCalls = <({int startMs, int endMs})>[];
+  int resetTrimCalls = 0;
+  final extraVisibleOnCurrentFrameCalls = <bool>[];
 
   void _emit(AnimatedEditorSession next) {
     _session = next;
@@ -292,25 +316,57 @@ class _FakeAnimatedEditorController extends AnimatedEditorController {
   }
 
   @override
-  Future<void> applyTrim({required int startMs, required int endMs}) async {
-    applyTrimCalls.add((startMs: startMs, endMs: endMs));
-    if (endMs <= startMs) return;
-    try {
-      final trimmed = _session.project.trimmedToRange(
-        startMs: startMs,
-        endMs: endMs,
-      );
-      _emit(
-        _copy(
-          project: trimmed,
-          frameIndex: 0,
-          isDirty: true,
-          isPlaying: false,
+  void setTrimRange({required int startMs, required int endMs}) {
+    setTrimRangeCalls.add((startMs: startMs, endMs: endMs));
+    final total = _session.project.totalDurationMs;
+    final isFullRange = startMs == 0 && endMs == total;
+    _emit(
+      _copy(
+        project: _session.project.copyWith(
+          trimStartMs: isFullRange ? 0 : startMs,
+          trimEndMs: isFullRange ? () => null : () => endMs,
         ),
-      );
-    } on FormatException {
-      // Record the call; leave frames in place when the range is invalid.
-    }
+        isDirty: true,
+      ),
+    );
+  }
+
+  @override
+  void resetTrim() {
+    resetTrimCalls++;
+    _emit(
+      _copy(
+        project: _session.project.copyWith(
+          trimStartMs: 0,
+          trimEndMs: () => null,
+        ),
+        isDirty: true,
+      ),
+    );
+  }
+
+  @override
+  void setExtraVisibleOnCurrentFrame(bool visible) {
+    extraVisibleOnCurrentFrameCalls.add(visible);
+    final id = _session.selectedImageSubjectId;
+    if (id == null) return;
+    final frames = [..._session.project.frames];
+    final current = frames[_session.frameIndex];
+    final existing = current.extraPlacements[id];
+    final placements = Map<String, ExtraFramePlacement>.from(
+      current.extraPlacements,
+    );
+    placements[id] = ExtraFramePlacement(
+      transform: existing?.transform ?? const LayerTransform(),
+      visible: visible,
+    );
+    frames[_session.frameIndex] = current.copyWith(extraPlacements: placements);
+    _emit(
+      _copy(
+        project: _session.project.copyWith(frames: frames),
+        isDirty: true,
+      ),
+    );
   }
 }
 
@@ -326,13 +382,16 @@ Future<_Harness> _pumpFrameEditor(
   required ui.Image frameImage,
   bool isDirty = true,
   EditorTool tool = EditorTool.cutout,
+  AnimatedEditorSession? session,
 }) async {
-  final session = _twoFrameSession(
-    frameImage: frameImage,
-    isDirty: isDirty,
-    tool: tool,
-  );
-  final controller = _FakeAnimatedEditorController(_args, session);
+  final resolvedSession =
+      session ??
+      _twoFrameSession(
+        frameImage: frameImage,
+        isDirty: isDirty,
+        tool: tool,
+      );
+  final controller = _FakeAnimatedEditorController(_args, resolvedSession);
   final container = ProviderContainer(
     overrides: [
       animatedEditorControllerProvider(_args).overrideWith(() => controller),
@@ -507,27 +566,29 @@ void main() {
   });
 
   testWidgets(
-    'trim bar sits under the timeline with full-range sliders and Apply',
+    'trim bar sits under the timeline with RangeSlider and Reset',
     (tester) async {
       await _pumpFrameEditor(tester, frameImage: frameImage);
 
       expect(find.byKey(frameEditorTrimBar), findsOneWidget);
-      expect(find.byKey(frameEditorTrimStartSlider), findsOneWidget);
-      expect(find.byKey(frameEditorTrimEndSlider), findsOneWidget);
-      expect(find.byKey(frameEditorTrimApplyButton), findsOneWidget);
+      expect(find.byKey(frameEditorTrimRangeSlider), findsOneWidget);
+      expect(find.byKey(frameEditorTrimResetButton), findsOneWidget);
+      expect(find.byKey(frameEditorTrimStartSlider), findsNothing);
+      expect(find.byKey(frameEditorTrimEndSlider), findsNothing);
+      expect(find.byKey(frameEditorTrimApplyButton), findsNothing);
 
-      final startSlider = tester.widget<Slider>(
-        find.byKey(frameEditorTrimStartSlider),
+      final rangeSlider = tester.widget<RangeSlider>(
+        find.byKey(frameEditorTrimRangeSlider),
       );
-      final endSlider = tester.widget<Slider>(
-        find.byKey(frameEditorTrimEndSlider),
-      );
-      expect(startSlider.value, 0);
-      expect(endSlider.value, 200);
-      expect(startSlider.max, 200);
-      expect(endSlider.max, 200);
+      expect(rangeSlider.values.start, 0);
+      expect(rangeSlider.values.end, 200);
+      expect(rangeSlider.max, 200);
       expect(find.text('0.0s'), findsOneWidget);
       expect(find.text('0.2s'), findsOneWidget);
+      expect(
+        tester.widget<TextButton>(find.byKey(frameEditorTrimResetButton)).onPressed,
+        isNull,
+      );
 
       final timelineIndex = tester.getTopLeft(find.byKey(frameEditorTimeline)).dy;
       final trimIndex = tester.getTopLeft(find.byKey(frameEditorTrimBar)).dy;
@@ -541,56 +602,184 @@ void main() {
     },
   );
 
-  testWidgets('Apply with a narrowed range calls applyTrim', (tester) async {
-    final harness = await _pumpFrameEditor(tester, frameImage: frameImage);
+  testWidgets(
+    'session trim window dims chips, enables Reset, and Reset calls resetTrim',
+    (tester) async {
+      final harness = await _pumpFrameEditor(
+        tester,
+        frameImage: frameImage,
+        session: _session(
+          frameImage: frameImage,
+          durationsMs: const [100, 100, 100, 100],
+          trimStartMs: 100,
+          trimEndMs: 300,
+        ),
+      );
 
-    final startSlider = tester.widget<Slider>(
-      find.byKey(frameEditorTrimStartSlider),
-    );
-    startSlider.onChanged!(50);
-    await tester.pump();
+      expect(find.byKey(frameEditorTrimStartSlider), findsNothing);
+      expect(find.byKey(frameEditorTrimEndSlider), findsNothing);
+      expect(find.byKey(frameEditorTrimApplyButton), findsNothing);
 
-    await tester.tap(find.byKey(frameEditorTrimApplyButton));
-    await tester.pump();
+      final rangeSlider = tester.widget<RangeSlider>(
+        find.byKey(frameEditorTrimRangeSlider),
+      );
+      expect(rangeSlider.values.start, 100);
+      expect(rangeSlider.values.end, 300);
+      expect(rangeSlider.max, 400);
 
-    expect(harness.controller.applyTrimCalls, hasLength(1));
-    final call = harness.controller.applyTrimCalls.single;
-    expect(call.startMs, 50);
-    expect(call.endMs, 200);
-    expect(call.endMs, greaterThan(call.startMs));
+      Opacity opacityOf(int index) {
+        return tester.widget<Opacity>(
+          find.ancestor(
+            of: find.byKey(frameEditorFrameKey(index)),
+            matching: find.byType(Opacity),
+          ),
+        );
+      }
 
-    await _endTest(tester);
-  });
+      expect(opacityOf(0).opacity, 0.4);
+      expect(opacityOf(1).opacity, 1.0);
+      expect(opacityOf(2).opacity, 1.0);
+      expect(opacityOf(3).opacity, 0.4);
 
-  testWidgets('timeline chips outside the pending trim range are dimmed', (
+      final reset = find.byKey(frameEditorTrimResetButton);
+      expect(tester.widget<TextButton>(reset).onPressed, isNotNull);
+
+      await tester.tap(reset);
+      await tester.pump();
+
+      expect(harness.controller.resetTrimCalls, 1);
+
+      await _endTest(tester);
+    },
+  );
+
+  testWidgets('RangeSlider onChangeEnd calls setTrimRange with a narrowed window', (
     tester,
   ) async {
-    await _pumpFrameEditor(tester, frameImage: frameImage);
+    final harness = await _pumpFrameEditor(tester, frameImage: frameImage);
 
-    final startSlider = tester.widget<Slider>(
-      find.byKey(frameEditorTrimStartSlider),
+    final rangeSlider = tester.widget<RangeSlider>(
+      find.byKey(frameEditorTrimRangeSlider),
     );
-    startSlider.onChanged!(150);
+    rangeSlider.onChangeEnd!(const RangeValues(50, 150));
     await tester.pump();
 
-    final dimmed = tester.widget<Opacity>(
-      find.ancestor(
-        of: find.byKey(frameEditorFrameKey(0)),
-        matching: find.byType(Opacity),
-      ),
-    );
-    final kept = tester.widget<Opacity>(
-      find.ancestor(
-        of: find.byKey(frameEditorFrameKey(1)),
-        matching: find.byType(Opacity),
-      ),
-    );
-    expect(dimmed.opacity, 0.4);
-    expect(kept.opacity, 1.0);
+    expect(harness.controller.setTrimRangeCalls, hasLength(1));
+    final call = harness.controller.setTrimRangeCalls.single;
+    expect(call.startMs, 50);
+    expect(call.endMs, 150);
+    expect(call.endMs, greaterThan(call.startMs));
 
-    await tester.tap(find.byKey(frameEditorFrameKey(0)));
-    await tester.pump();
+    final updated = tester.widget<RangeSlider>(
+      find.byKey(frameEditorTrimRangeSlider),
+    );
+    expect(updated.values.start, 50);
+    expect(updated.values.end, 150);
 
     await _endTest(tester);
   });
+
+  testWidgets(
+    'Hide on this frame records setExtraVisibleOnCurrentFrame(false)',
+    (tester) async {
+      const extra = ImageSubject(
+        id: 'extra-a',
+        sourceImageName: 'subject_extra-a.png',
+      );
+      final harness = await _pumpFrameEditor(
+        tester,
+        frameImage: frameImage,
+        session: _session(
+          frameImage: frameImage,
+          imageSubjects: const [extra],
+          selectedImageSubjectId: extra.id,
+        ),
+      );
+
+      expect(find.byKey(frameEditorHideExtraOnFrameButton), findsOneWidget);
+      expect(find.byKey(frameEditorShowExtraOnFrameButton), findsNothing);
+
+      await tester.tap(find.byKey(frameEditorHideExtraOnFrameButton));
+      await tester.pump();
+
+      expect(harness.controller.extraVisibleOnCurrentFrameCalls, [false]);
+
+      await _endTest(tester);
+    },
+  );
+
+  testWidgets(
+    'hidden extra shows Show button and a dimmed chip, not Hide',
+    (tester) async {
+      const extra = ImageSubject(
+        id: 'extra-a',
+        sourceImageName: 'subject_extra-a.png',
+      );
+      await _pumpFrameEditor(
+        tester,
+        frameImage: frameImage,
+        session: _session(
+          frameImage: frameImage,
+          frames: const [
+            FrameEditState(
+              sourceImageName: 'frame_000.png',
+              extraPlacements: {
+                'extra-a': ExtraFramePlacement(
+                  transform: LayerTransform(),
+                  visible: false,
+                ),
+              },
+            ),
+            FrameEditState(sourceImageName: 'frame_001.png'),
+          ],
+          imageSubjects: const [extra],
+          selectedImageSubjectId: extra.id,
+        ),
+      );
+
+      expect(find.byKey(frameEditorShowExtraOnFrameButton), findsOneWidget);
+      expect(find.byKey(frameEditorHideExtraOnFrameButton), findsNothing);
+      expect(find.byKey(frameEditorExtraChip(extra.id)), findsOneWidget);
+
+      final dimmed = tester.widget<Opacity>(
+        find.ancestor(
+          of: find.byKey(frameEditorExtraChip(extra.id)),
+          matching: find.byType(Opacity),
+        ),
+      );
+      expect(dimmed.opacity, 0.4);
+
+      await _endTest(tester);
+    },
+  );
+
+  testWidgets(
+    'extra chips exist for every imageSubject and tap selects that id',
+    (tester) async {
+      const extras = [
+        ImageSubject(id: 'extra-a', sourceImageName: 'subject_extra-a.png'),
+        ImageSubject(id: 'extra-b', sourceImageName: 'subject_extra-b.png'),
+      ];
+      final harness = await _pumpFrameEditor(
+        tester,
+        frameImage: frameImage,
+        session: _session(
+          frameImage: frameImage,
+          imageSubjects: extras,
+        ),
+      );
+
+      expect(find.byKey(frameEditorExtraChip('extra-a')), findsOneWidget);
+      expect(find.byKey(frameEditorExtraChip('extra-b')), findsOneWidget);
+      expect(find.text('Image 1'), findsOneWidget);
+      expect(find.text('Image 2'), findsOneWidget);
+
+      await tester.tap(find.byKey(frameEditorExtraChip('extra-b')));
+      await tester.pump();
+
+      expect(harness.controller.selectedImageSubjectIds, ['extra-b']);
+
+      await _endTest(tester);
+    },
+  );
 }

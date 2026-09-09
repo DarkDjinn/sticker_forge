@@ -255,6 +255,57 @@ void main() {
         );
       },
     );
+
+    test(
+      'trimmed project encodes the slice and persists the full document',
+      () async {
+        await seedSticker(existingBytes: Uint8List.fromList([1, 2, 3, 4]));
+        final project = AnimatedEditorProject(
+          durationsMs: const [100, 100, 100, 100],
+          frames: List.generate(
+            4,
+            (i) => FrameEditState(sourceImageName: animatedFrameAssetName(i)),
+          ),
+          trimStartMs: 100,
+          trimEndMs: 300,
+        );
+        final encodeResult = AnimatedWebpEncodeResult(
+          bytes: Uint8List.fromList([8, 8, 8, 8]),
+          quality: 70,
+          fpsHalvings: 0,
+          frameCount: 2,
+        );
+        encoder.result = encodeResult;
+
+        final sticker = await service.renderAndSave(
+          packIdentifier: packId,
+          stickerId: stickerId,
+          project: project,
+        );
+
+        expect(staticExport.projects, hasLength(2));
+        expect(
+          staticExport.projects[0].sourceImageName,
+          animatedFrameAssetName(1),
+        );
+        expect(
+          staticExport.projects[1].sourceImageName,
+          animatedFrameAssetName(2),
+        );
+
+        expect(encoder.calls, hasLength(1));
+        final encodeCall = encoder.calls.single;
+        expect(encodeCall['frames'], hasLength(2));
+        expect(encodeCall['durationsMs'], [100, 100]);
+
+        expect(sticker.projectJson, project.encode());
+        final decoded = AnimatedEditorProject.decode(sticker.projectJson!);
+        expect(decoded.frames, hasLength(4));
+        expect(decoded.durationsMs, const [100, 100, 100, 100]);
+        expect(decoded.trimStartMs, 100);
+        expect(decoded.trimEndMs, 300);
+      },
+    );
   });
 
   group('lookup failures (checked before render/encode)', () {

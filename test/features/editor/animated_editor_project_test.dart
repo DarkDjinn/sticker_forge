@@ -74,6 +74,52 @@ void main() {
     expect(synthetic.imageSubjects, hasLength(1));
     expect(synthetic.imageSubjects.single.id, 'extra-1');
     expect(synthetic.drawStrokes, isEmpty);
+    expect(decoded.trimStartMs, 0);
+    expect(decoded.trimEndMs, isNull);
+    expect(decoded.isTrimmed, isFalse);
+    expect(decoded.frames[0].extraPlacements, isEmpty);
+    expect(decoded.frames[1].extraPlacements, isEmpty);
+  });
+
+  test('encode/decode round-trips trim window and per-frame extra placements', () {
+    const extra = ImageSubject(
+      id: 'extra-1',
+      sourceImageName: 'subject_extra-1.png',
+      transform: LayerTransform(scale: 0.5),
+    );
+    const hidden = ExtraFramePlacement(
+      transform: LayerTransform(scale: 0.25, rotationRad: 1.2, flipH: true),
+      visible: false,
+    );
+    final original = AnimatedEditorProject(
+      durationsMs: const [80, 120],
+      frames: [
+        FrameEditState(
+          sourceImageName: animatedFrameAssetName(0),
+          extraPlacements: const {'extra-1': hidden},
+        ),
+        FrameEditState(sourceImageName: animatedFrameAssetName(1)),
+      ],
+      imageSubjects: const [extra],
+      trimStartMs: 20,
+      trimEndMs: 160,
+    );
+    expect(original.schemaVersion, 1);
+
+    final decoded = AnimatedEditorProject.decode(original.encode());
+    expect(decoded.schemaVersion, 1);
+    expect(decoded.trimStartMs, 20);
+    expect(decoded.trimEndMs, 160);
+    expect(decoded.isTrimmed, isTrue);
+    expect(decoded.effectiveTrimEndMs, 160);
+
+    final placement = decoded.frames[0].extraPlacements['extra-1'];
+    expect(placement, isNotNull);
+    expect(placement!.visible, isFalse);
+    expect(placement.transform.scale, 0.25);
+    expect(placement.transform.rotationRad, 1.2);
+    expect(placement.transform.flipH, isTrue);
+    expect(decoded.frames[1].extraPlacements, isEmpty);
   });
 
   test('legacy JSON without image_subjects decodes to an empty extras list', () {
@@ -107,15 +153,177 @@ void main() {
     ]);
     expect(mid.durationsMs, [100, 100]);
     expect(mid.imageSubjects.single.id, 'e');
+    expect(mid.trimStartMs, 0);
+    expect(mid.trimEndMs, isNull);
+    expect(mid.isTrimmed, isFalse);
 
     expect(
       () => project.trimmedToRange(startMs: 0, endMs: 0),
-      throwsFormatException,
+      throwsA(
+        isA<FormatException>().having(
+          (e) => e.message,
+          'message',
+          startsWith('trim_empty:'),
+        ),
+      ),
     );
     expect(
       () => project.trimmedToRange(startMs: 0, endMs: 50),
-      throwsFormatException,
+      throwsA(
+        isA<FormatException>().having(
+          (e) => e.message,
+          'message',
+          startsWith('trim_too_short:'),
+        ),
+      ),
     );
+  });
+
+  test('legacy JSON without trim or extra_placements decodes as untrimmed', () {
+    const encoded = '''
+{
+  "kind": "animated_frames",
+  "schema_version": 1,
+  "durations_ms": [100, 100],
+  "frames": [
+    {"source_image_name": "frame_000.png"},
+    {"source_image_name": "frame_001.png"}
+  ]
+}''';
+    final decoded = AnimatedEditorProject.decode(encoded);
+    expect(decoded.trimStartMs, 0);
+    expect(decoded.trimEndMs, isNull);
+    expect(decoded.isTrimmed, isFalse);
+    expect(decoded.effectiveTrimEndMs, decoded.totalDurationMs);
+    expect(decoded.frames[0].extraPlacements, isEmpty);
+    expect(decoded.frames[1].extraPlacements, isEmpty);
+  });
+
+  test('subjectsForFrame omits hidden extras and applies that frame transform', () {
+    const extra = ImageSubject(
+      id: 'extra-1',
+      sourceImageName: 'subject_extra-1.png',
+      transform: LayerTransform(scale: 0.5),
+    );
+    final project = AnimatedEditorProject(
+      durationsMs: const [100, 100, 100],
+      frames: [
+        FrameEditState(
+          sourceImageName: animatedFrameAssetName(0),
+          extraPlacements: const {
+            'extra-1': ExtraFramePlacement(
+              transform: LayerTransform(scale: 0.2),
+              visible: false,
+            ),
+          },
+        ),
+        FrameEditState(
+          sourceImageName: animatedFrameAssetName(1),
+          extraPlacements: const {
+            'extra-1': ExtraFramePlacement(
+              transform: LayerTransform(scale: 0.8),
+            ),
+          },
+        ),
+        FrameEditState(sourceImageName: animatedFrameAssetName(2)),
+      ],
+      imageSubjects: const [extra],
+    );
+
+    expect(project.subjectsForFrame(0), isEmpty);
+    expect(project.isExtraVisibleOnFrame('extra-1', 0), isFalse);
+    expect(project.extraTransformOnFrame('extra-1', 0).scale, 0.2);
+    expect(project.toEditorProject(0).imageSubjects, isEmpty);
+
+    final onFrame1 = project.subjectsForFrame(1);
+    expect(onFrame1, hasLength(1));
+    expect(onFrame1.single.id, 'extra-1');
+    expect(onFrame1.single.transform.scale, 0.8);
+    expect(onFrame1.single.sourceImageName, 'subject_extra-1.png');
+    expect(project.isExtraVisibleOnFrame('extra-1', 1), isTrue);
+    expect(project.toEditorProject(1).imageSubjects.single.transform.scale, 0.8);
+
+    final onFrame2 = project.subjectsForFrame(2);
+    expect(onFrame2, hasLength(1));
+    expect(onFrame2.single.id, 'extra-1');
+    expect(onFrame2.single.transform.scale, 0.5);
+    expect(project.extraPlacementOn('extra-1', 2), isNull);
+    expect(project.isExtraVisibleOnFrame('extra-1', 2), isTrue);
+    expect(project.extraTransformOnFrame('extra-1', 2).scale, 0.5);
+    expect(project.toEditorProject(2).imageSubjects.single.transform.scale, 0.5);
+
+    expect(
+      () => project.extraTransformOnFrame('missing', 0),
+      throwsA(isA<StateError>()),
+    );
+  });
+
+  test('slicedForExport is identity when untrimmed and a reset slice when trimmed', () {
+    final project = AnimatedEditorProject(
+      durationsMs: const [100, 100, 100, 100],
+      frames: [
+        FrameEditState(sourceImageName: animatedFrameAssetName(0)),
+        FrameEditState(sourceImageName: animatedFrameAssetName(1)),
+        FrameEditState(sourceImageName: animatedFrameAssetName(2)),
+        FrameEditState(sourceImageName: animatedFrameAssetName(3)),
+      ],
+    );
+    expect(project.isTrimmed, isFalse);
+    expect(identical(project.slicedForExport(), project), isTrue);
+
+    final trimmed = project.copyWith(trimStartMs: 100, trimEndMs: () => 300);
+    expect(trimmed.isTrimmed, isTrue);
+    expect(trimmed.effectiveTrimEndMs, 300);
+    final sliced = trimmed.slicedForExport();
+    final expected = trimmed.trimmedToRange(
+      startMs: trimmed.trimStartMs,
+      endMs: trimmed.effectiveTrimEndMs,
+    );
+    expect(sliced.isTrimmed, isFalse);
+    expect(sliced.trimStartMs, 0);
+    expect(sliced.trimEndMs, isNull);
+    expect(sliced.durationsMs, expected.durationsMs);
+    expect(
+      sliced.frames.map((f) => f.sourceImageName),
+      expected.frames.map((f) => f.sourceImageName),
+    );
+  });
+
+  test('playableFrameIndices match trimmedToRange and edge playback is overlap', () {
+    final project = AnimatedEditorProject(
+      durationsMs: const [100, 100, 100, 100],
+      frames: [
+        FrameEditState(sourceImageName: animatedFrameAssetName(0)),
+        FrameEditState(sourceImageName: animatedFrameAssetName(1)),
+        FrameEditState(sourceImageName: animatedFrameAssetName(2)),
+        FrameEditState(sourceImageName: animatedFrameAssetName(3)),
+      ],
+      trimStartMs: 50,
+      trimEndMs: 250,
+    );
+    expect(project.playableFrameIndices, [0, 1, 2]);
+    expect(project.playbackDurationMs(0), 50);
+    expect(project.playbackDurationMs(1), 100);
+    expect(project.playbackDurationMs(2), 50);
+
+    final sliced = project.trimmedToRange(
+      startMs: project.trimStartMs,
+      endMs: project.effectiveTrimEndMs,
+    );
+    expect(
+      project.playableFrameIndices.map((i) => project.frames[i].sourceImageName),
+      sliced.frames.map((f) => f.sourceImageName),
+    );
+    expect(
+      project.playableFrameIndices.map(project.playbackDurationMs),
+      sliced.durationsMs,
+    );
+
+    final barelyMissesFirst = project.copyWith(
+      trimStartMs: 93,
+      trimEndMs: () => 300,
+    );
+    expect(barelyMissesFirst.playableFrameIndices, [1, 2]);
   });
 
   test('decode rejects static editor JSON', () {

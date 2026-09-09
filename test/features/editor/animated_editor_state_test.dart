@@ -243,6 +243,30 @@ void main() {
     return container.read(provider.notifier);
   }
 
+  Future<void> seedFourFrameProject() async {
+    await storage.saveEditorAssetBytes(
+      _packId,
+      _stickerId,
+      animatedFrameAssetName(2),
+      framePng,
+    );
+    await storage.saveEditorAssetBytes(
+      _packId,
+      _stickerId,
+      animatedFrameAssetName(3),
+      framePng,
+    );
+    bootstrap.project = AnimatedEditorProject(
+      durationsMs: const [100, 100, 100, 100],
+      frames: [
+        FrameEditState(sourceImageName: animatedFrameAssetName(0)),
+        FrameEditState(sourceImageName: animatedFrameAssetName(1)),
+        FrameEditState(sourceImageName: animatedFrameAssetName(2)),
+        FrameEditState(sourceImageName: animatedFrameAssetName(3)),
+      ],
+    );
+  }
+
   test('build with no projectJson calls loadOrCreate at frame 0 cutout', () async {
     final container = buildContainer();
     await openEditor(container);
@@ -422,7 +446,7 @@ void main() {
     expect(session.selectedImageSubjectId, isNull);
   });
 
-  test('setSubjectTransform is a no-op without selection and undoable on extra', () async {
+  test('setSubjectTransform writes the current frame only', () async {
     final container = buildContainer();
     final controller = await openEditor(container);
     final png = await _buildPngBytes(4, 4);
@@ -437,20 +461,32 @@ void main() {
     expect(session.project.imageSubjects.single.id, id);
 
     controller.selectImageSubject(id);
-    controller.setSubjectTransform(
-      const LayerTransform(scale: 2, offset: ui.Offset(10, 20)),
-    );
+    const moved = LayerTransform(scale: 2, offset: ui.Offset(10, 20));
+    controller.setSubjectTransform(moved);
     session = sessionOf(container);
-    expect(session.project.imageSubjects.single.transform.scale, 2);
-    expect(
-      session.project.imageSubjects.single.transform.offset,
-      const ui.Offset(10, 20),
-    );
+    expect(session.project.imageSubjects.single.transform.scale, 1.0);
+    expect(session.project.frames[0].extraPlacements[id]!.transform, moved);
+    expect(session.project.frames[1].extraPlacements.containsKey(id), isFalse);
+    expect(session.extraSubjects.single.subject.transform, moved);
+
+    await controller.selectFrame(1);
+    session = sessionOf(container);
+    expect(session.extraSubjects.single.subject.transform.scale, 1.0);
+    expect(session.project.imageSubjects.single.transform.scale, 1.0);
+    expect(session.project.frames[0].extraPlacements[id]!.transform, moved);
+    expect(session.project.frames[1].extraPlacements.containsKey(id), isFalse);
+
+    await controller.selectFrame(0);
+    session = sessionOf(container);
+    expect(session.extraSubjects.single.subject.transform, moved);
 
     controller.undo();
     session = sessionOf(container);
+    expect(session.project.frames[0].extraPlacements.containsKey(id), isFalse);
+    expect(session.extraSubjects.single.subject.transform.scale, 1.0);
     expect(session.project.imageSubjects.single.transform.scale, 1.0);
     expect(session.project.imageSubjects, hasLength(1));
+    expect(session.project.frames[1].extraPlacements.containsKey(id), isFalse);
   });
 
   test('addDrawStroke writes onto the current frame only', () async {
@@ -526,62 +562,153 @@ void main() {
     expect(sessionOf(container).maskImage, isNull);
   });
 
-  test('applyTrim slices live frames, jumps to 0, and clears history', () async {
-    await storage.saveEditorAssetBytes(
-      _packId,
-      _stickerId,
-      animatedFrameAssetName(2),
-      framePng,
-    );
-    await storage.saveEditorAssetBytes(
-      _packId,
-      _stickerId,
-      animatedFrameAssetName(3),
-      framePng,
-    );
-    bootstrap.project = AnimatedEditorProject(
-      durationsMs: const [100, 100, 100, 100],
-      frames: [
-        FrameEditState(sourceImageName: animatedFrameAssetName(0)),
-        FrameEditState(sourceImageName: animatedFrameAssetName(1)),
-        FrameEditState(sourceImageName: animatedFrameAssetName(2)),
-        FrameEditState(sourceImageName: animatedFrameAssetName(3)),
-      ],
-    );
+  test('setTrimRange stores a live window without slicing frames or history', () async {
+    await seedFourFrameProject();
 
     final container = buildContainer();
     final controller = await openEditor(container);
     controller.setSubjectAdjust(const SubjectAdjust(brightness: 0.5));
     expect(sessionOf(container).canUndo, isTrue);
 
-    await controller.applyTrim(startMs: 100, endMs: 300);
+    controller.setTrimRange(startMs: 100, endMs: 300);
 
     final session = sessionOf(container);
+    expect(session.project.frames, hasLength(4));
     expect(
       session.project.frames.map((frame) => frame.sourceImageName),
-      [animatedFrameAssetName(1), animatedFrameAssetName(2)],
+      [
+        animatedFrameAssetName(0),
+        animatedFrameAssetName(1),
+        animatedFrameAssetName(2),
+        animatedFrameAssetName(3),
+      ],
     );
-    expect(session.project.frames, hasLength(2));
+    expect(session.project.durationsMs, const [100, 100, 100, 100]);
+    expect(session.project.trimStartMs, 100);
+    expect(session.project.trimEndMs, 300);
+    expect(session.isTrimmed, isTrue);
     expect(session.frameIndex, 0);
     expect(session.isDirty, isTrue);
-    expect(session.canUndo, isFalse);
+    expect(session.canUndo, isTrue);
     expect(session.lastError, isNull);
   });
 
-  test('applyTrim on an empty range sets lastError and keeps frames', () async {
+  test('resetTrim restores the full timeline and keeps frames', () async {
+    await seedFourFrameProject();
+
+    final container = buildContainer();
+    final controller = await openEditor(container);
+    controller.setTrimRange(startMs: 100, endMs: 300);
+    expect(sessionOf(container).isTrimmed, isTrue);
+
+    controller.resetTrim();
+
+    final session = sessionOf(container);
+    expect(session.project.trimStartMs, 0);
+    expect(session.project.trimEndMs, isNull);
+    expect(session.isTrimmed, isFalse);
+    expect(session.project.frames, hasLength(4));
+    expect(session.project.durationsMs, const [100, 100, 100, 100]);
+  });
+
+  test('setTrimRange on an empty range sets lastError and keeps frames', () async {
     final container = buildContainer();
     final controller = await openEditor(container);
     controller.setSubjectAdjust(const SubjectAdjust(brightness: 0.5));
 
-    await controller.applyTrim(startMs: 0, endMs: 0);
+    controller.setTrimRange(startMs: 0, endMs: 0);
 
     final session = sessionOf(container);
     expect(session.lastError, contains('Pick a start'));
+    expect(session.project.isTrimmed, isFalse);
+    expect(session.project.trimStartMs, 0);
+    expect(session.project.trimEndMs, isNull);
     expect(session.project.frames, hasLength(2));
     expect(session.project.frames[0].sourceImageName, animatedFrameAssetName(0));
     expect(session.project.frames[1].sourceImageName, animatedFrameAssetName(1));
     expect(session.project.frames[0].adjust.brightness, 0.5);
     expect(session.canUndo, isTrue);
     expect(session.frameIndex, 0);
+  });
+
+  test('setTrimRange on the full timeline stores an untrimmed project', () async {
+    await seedFourFrameProject();
+
+    final container = buildContainer();
+    final controller = await openEditor(container);
+    final total = sessionOf(container).project.totalDurationMs;
+    controller.setTrimRange(startMs: 100, endMs: 300);
+    expect(sessionOf(container).isTrimmed, isTrue);
+
+    controller.setTrimRange(startMs: 0, endMs: total);
+
+    final session = sessionOf(container);
+    expect(session.isTrimmed, isFalse);
+    expect(session.project.trimStartMs, 0);
+    expect(session.project.trimEndMs, isNull);
+    expect(session.project.frames, hasLength(4));
+  });
+
+  test('setExtraVisibleOnCurrentFrame hides on this frame only', () async {
+    final container = buildContainer();
+    final controller = await openEditor(container);
+    final png = await _buildPngBytes(4, 4);
+    final id = await controller.addImageSubject(png);
+    const moved = LayerTransform(scale: 2, offset: ui.Offset(8, 4));
+    controller.setSubjectTransform(moved);
+
+    controller.setExtraVisibleOnCurrentFrame(false);
+    var session = sessionOf(container);
+    expect(session.extraSubjects, isEmpty);
+    expect(session.isExtraVisibleOnCurrentFrame(id), isFalse);
+    expect(session.project.isExtraVisibleOnFrame(id, 0), isFalse);
+    expect(session.selectedImageSubjectId, id);
+
+    await controller.selectFrame(1);
+    session = sessionOf(container);
+    expect(session.extraSubjects, hasLength(1));
+    expect(session.extraSubjects.single.subject.id, id);
+    expect(session.project.isExtraVisibleOnFrame(id, 1), isTrue);
+
+    await controller.selectFrame(0);
+    controller.setExtraVisibleOnCurrentFrame(true);
+    session = sessionOf(container);
+    expect(session.extraSubjects, hasLength(1));
+    expect(session.extraSubjects.single.subject.transform, moved);
+    expect(session.isExtraVisibleOnCurrentFrame(id), isTrue);
+
+    controller.undo();
+    session = sessionOf(container);
+    expect(session.extraSubjects, isEmpty);
+    expect(session.project.isExtraVisibleOnFrame(id, 0), isFalse);
+    expect(session.project.frames[0].extraPlacements[id]!.transform, moved);
+
+    await controller.selectFrame(1);
+    controller.selectImageSubject(id);
+    controller.setSubjectTransform(const LayerTransform(scale: 3));
+    controller.removeImageSubject(id);
+    session = sessionOf(container);
+    expect(session.project.imageSubjects, isEmpty);
+    expect(session.project.frames[0].extraPlacements.containsKey(id), isFalse);
+    expect(session.project.frames[1].extraPlacements.containsKey(id), isFalse);
+  });
+
+  test('a newly added extra appears on every frame', () async {
+    final container = buildContainer();
+    final controller = await openEditor(container);
+    final png = await _buildPngBytes(4, 4);
+    final id = await controller.addImageSubject(png);
+
+    var session = sessionOf(container);
+    expect(session.extraSubjects, hasLength(1));
+    expect(session.extraSubjects.single.subject.id, id);
+    expect(session.project.frames[0].extraPlacements, isEmpty);
+
+    await controller.selectFrame(1);
+    session = sessionOf(container);
+    expect(session.extraSubjects, hasLength(1));
+    expect(session.extraSubjects.single.subject.id, id);
+    expect(session.extraSubjects.single.subject.transform.scale, 1.0);
+    expect(session.project.frames[1].extraPlacements, isEmpty);
   });
 }

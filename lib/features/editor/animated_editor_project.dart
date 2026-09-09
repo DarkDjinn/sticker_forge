@@ -41,6 +41,47 @@ bool looksLikeAnimatedEditorProject(String? projectJson) {
   }
 }
 
+/// Per-frame extra placement. Absent from [FrameEditState.extraPlacements]
+/// means the extra is visible and uses [ImageSubject.transform].
+class ExtraFramePlacement {
+  const ExtraFramePlacement({
+    required this.transform,
+    this.visible = true,
+  });
+
+  final LayerTransform transform;
+  final bool visible;
+
+  ExtraFramePlacement copyWith({
+    LayerTransform? transform,
+    bool? visible,
+  }) {
+    return ExtraFramePlacement(
+      transform: transform ?? this.transform,
+      visible: visible ?? this.visible,
+    );
+  }
+
+  Map<String, Object?> toJson() => {
+    'transform': transform.toJson(),
+    'visible': visible,
+  };
+
+  factory ExtraFramePlacement.fromJson(Map<String, Object?> json) {
+    LayerTransform transform = const LayerTransform();
+    if (json['transform'] is Map) {
+      transform = LayerTransform.fromJson(
+        Map<String, Object?>.from(json['transform']! as Map),
+      );
+    }
+    final visible = json['visible'];
+    return ExtraFramePlacement(
+      transform: transform,
+      visible: visible is bool ? visible : true,
+    );
+  }
+}
+
 /// One frame's editable state. Timing lives on the parent project.
 class FrameEditState {
   const FrameEditState({
@@ -48,6 +89,7 @@ class FrameEditState {
     this.maskImageName,
     this.adjust = const SubjectAdjust(),
     this.drawStrokes = const [],
+    this.extraPlacements = const {},
   });
 
   final String sourceImageName;
@@ -55,10 +97,14 @@ class FrameEditState {
   final SubjectAdjust adjust;
   final List<DrawStroke> drawStrokes;
 
+  /// Per-frame extra transform + visibility, keyed by [ImageSubject.id].
+  final Map<String, ExtraFramePlacement> extraPlacements;
+
   FrameEditState copyWith({
     String? Function()? maskImageName,
     SubjectAdjust? adjust,
     List<DrawStroke>? drawStrokes,
+    Map<String, ExtraFramePlacement>? extraPlacements,
   }) {
     return FrameEditState(
       sourceImageName: sourceImageName,
@@ -67,6 +113,7 @@ class FrameEditState {
           : this.maskImageName,
       adjust: adjust ?? this.adjust,
       drawStrokes: drawStrokes ?? this.drawStrokes,
+      extraPlacements: extraPlacements ?? this.extraPlacements,
     );
   }
 
@@ -75,6 +122,10 @@ class FrameEditState {
     'mask_image_name': maskImageName,
     'adjust': adjust.toJson(),
     'draw_strokes': drawStrokes.map((s) => s.toJson()).toList(),
+    'extra_placements': {
+      for (final entry in extraPlacements.entries)
+        entry.key: entry.value.toJson(),
+    },
   };
 
   factory FrameEditState.fromJson(Map<String, Object?> json) {
@@ -99,11 +150,30 @@ class FrameEditState {
       throw const FormatException('missing required key: source_image_name');
     }
     final mask = json['mask_image_name'];
+    final extraPlacements = <String, ExtraFramePlacement>{};
+    final rawPlacements = json['extra_placements'];
+    if (rawPlacements != null) {
+      if (rawPlacements is! Map) {
+        throw const FormatException('invalid value for key: extra_placements');
+      }
+      for (final entry in rawPlacements.entries) {
+        final value = entry.value;
+        if (value is! Map) {
+          throw const FormatException(
+            'invalid value for key: extra_placements',
+          );
+        }
+        extraPlacements[entry.key.toString()] = ExtraFramePlacement.fromJson(
+          Map<String, Object?>.from(value),
+        );
+      }
+    }
     return FrameEditState(
       sourceImageName: source,
       maskImageName: mask is String && mask.isNotEmpty ? mask : null,
       adjust: adjust,
       drawStrokes: strokes,
+      extraPlacements: extraPlacements,
     );
   }
 }
@@ -117,6 +187,8 @@ class AnimatedEditorProject {
     required this.frames,
     this.outline = const OutlineSettings(enabled: false),
     this.imageSubjects = const [],
+    this.trimStartMs = 0,
+    this.trimEndMs,
   });
 
   final int schemaVersion;
@@ -124,14 +196,27 @@ class AnimatedEditorProject {
   final List<FrameEditState> frames;
   final OutlineSettings outline;
 
-  /// Project-wide extras — same list on every frame. Rendered via
-  /// [toEditorProject] so [EditorExportService.renderRgba] paints them
-  /// without export-service changes.
+  /// Project-wide extra assets (pixels, mask, default transform). Per-frame
+  /// transform and visibility live on [FrameEditState.extraPlacements].
+  /// [toEditorProject] uses [subjectsForFrame].
   final List<ImageSubject> imageSubjects;
+
+  /// Inclusive in-point on the full timeline. Default 0. Does not delete
+  /// frames — [slicedForExport] / playback honor this window.
+  final int trimStartMs;
+
+  /// Exclusive out-point. Null means the end of [totalDurationMs].
+  final int? trimEndMs;
 
   /// Sum of [durationsMs]. Used by in-editor trim sliders.
   int get totalDurationMs =>
       durationsMs.fold<int>(0, (sum, duration) => sum + duration);
+
+  /// Exclusive out-point, defaulting to [totalDurationMs] when unset.
+  int get effectiveTrimEndMs => trimEndMs ?? totalDurationMs;
+
+  /// True when the stored window is narrower than the full timeline.
+  bool get isTrimmed => trimStartMs != 0 || trimEndMs != null;
 
   /// Inclusive [startMs], exclusive [endMs], same overlap rules as
   /// `sliceExtractedAnimation`. Keeps extras/outline. Throws
@@ -172,7 +257,97 @@ class AnimatedEditorProject {
       );
     }
 
-    return copyWith(durationsMs: keptDurations, frames: keptFrames);
+    return copyWith(
+      durationsMs: keptDurations,
+      frames: keptFrames,
+      trimStartMs: 0,
+      trimEndMs: () => null,
+    );
+  }
+
+  /// Frame indices whose overlap with `[trimStartMs, effectiveTrimEndMs)`
+  /// is at least [StickerSpecs.minAnimationFrameMs], in timeline order.
+  List<int> get playableFrameIndices {
+    final start = trimStartMs;
+    final end = effectiveTrimEndMs;
+    final indices = <int>[];
+    var frameStart = 0;
+    for (var i = 0; i < durationsMs.length; i++) {
+      final duration = durationsMs[i];
+      final frameEnd = frameStart + duration;
+      final overlapStart = math.max(frameStart, start);
+      final overlapEnd = math.min(frameEnd, end);
+      if (overlapEnd - overlapStart >= StickerSpecs.minAnimationFrameMs) {
+        indices.add(i);
+      }
+      frameStart = frameEnd;
+    }
+    return indices;
+  }
+
+  /// Overlap of [frameIndex] with the trim window, or the full frame
+  /// duration when the frame sits outside the window.
+  int playbackDurationMs(int frameIndex) {
+    if (frameIndex < 0 || frameIndex >= frames.length) {
+      throw RangeError.index(frameIndex, frames, 'frameIndex');
+    }
+    var frameStart = 0;
+    for (var i = 0; i < frameIndex; i++) {
+      frameStart += durationsMs[i];
+    }
+    final frameEnd = frameStart + durationsMs[frameIndex];
+    final overlapStart = math.max(frameStart, trimStartMs);
+    final overlapEnd = math.min(frameEnd, effectiveTrimEndMs);
+    final overlap = overlapEnd - overlapStart;
+    return overlap > 0 ? overlap : durationsMs[frameIndex];
+  }
+
+  ExtraFramePlacement? extraPlacementOn(String subjectId, int frameIndex) {
+    if (frameIndex < 0 || frameIndex >= frames.length) {
+      throw RangeError.index(frameIndex, frames, 'frameIndex');
+    }
+    return frames[frameIndex].extraPlacements[subjectId];
+  }
+
+  bool isExtraVisibleOnFrame(String subjectId, int frameIndex) {
+    return extraPlacementOn(subjectId, frameIndex)?.visible ?? true;
+  }
+
+  LayerTransform extraTransformOnFrame(String subjectId, int frameIndex) {
+    final placement = extraPlacementOn(subjectId, frameIndex);
+    if (placement != null) return placement.transform;
+    for (final subject in imageSubjects) {
+      if (subject.id == subjectId) return subject.transform;
+    }
+    throw StateError('No image subject "$subjectId" in this editor project');
+  }
+
+  /// Visible extras on [frameIndex], each with that frame's transform.
+  List<ImageSubject> subjectsForFrame(int frameIndex) {
+    if (frameIndex < 0 || frameIndex >= frames.length) {
+      throw RangeError.index(frameIndex, frames, 'frameIndex');
+    }
+    final placements = frames[frameIndex].extraPlacements;
+    final result = <ImageSubject>[];
+    for (final subject in imageSubjects) {
+      final placement = placements[subject.id];
+      if (placement != null && !placement.visible) continue;
+      result.add(
+        placement == null
+            ? subject
+            : subject.copyWith(transform: placement.transform),
+      );
+    }
+    return result;
+  }
+
+  /// Slice used for WebP encode. Persisted [encode] stays the full document.
+  AnimatedEditorProject slicedForExport() {
+    if (!isTrimmed) return this;
+    return trimmedToRange(
+      startMs: trimStartMs,
+      endMs: effectiveTrimEndMs,
+    );
   }
 
   AnimatedEditorProject copyWith({
@@ -180,6 +355,8 @@ class AnimatedEditorProject {
     List<FrameEditState>? frames,
     OutlineSettings? outline,
     List<ImageSubject>? imageSubjects,
+    int? trimStartMs,
+    int? Function()? trimEndMs,
   }) {
     return AnimatedEditorProject(
       schemaVersion: schemaVersion,
@@ -187,12 +364,14 @@ class AnimatedEditorProject {
       frames: frames ?? this.frames,
       outline: outline ?? this.outline,
       imageSubjects: imageSubjects ?? this.imageSubjects,
+      trimStartMs: trimStartMs ?? this.trimStartMs,
+      trimEndMs: trimEndMs != null ? trimEndMs() : this.trimEndMs,
     );
   }
 
   /// Synthetic static project for [EditorExportService.renderRgba] on
-  /// [frameIndex]. Identity transform on the primary frame; extras and
-  /// per-frame draw strokes pass through unchanged.
+  /// [frameIndex]. Identity transform on the primary frame; extras come
+  /// from [subjectsForFrame].
   EditorProject toEditorProject(int frameIndex) {
     if (frameIndex < 0 || frameIndex >= frames.length) {
       throw RangeError.index(frameIndex, frames, 'frameIndex');
@@ -204,7 +383,7 @@ class AnimatedEditorProject {
       outline: outline,
       adjust: frame.adjust,
       drawStrokes: frame.drawStrokes,
-      imageSubjects: imageSubjects,
+      imageSubjects: subjectsForFrame(frameIndex),
     );
   }
 
@@ -215,6 +394,8 @@ class AnimatedEditorProject {
     'frames': frames.map((f) => f.toJson()).toList(),
     'outline': outline.toJson(),
     'image_subjects': imageSubjects.map((s) => s.toJson()).toList(),
+    'trim_start_ms': trimStartMs,
+    'trim_end_ms': trimEndMs,
   };
 
   String encode() => jsonEncode(toJson());
@@ -287,12 +468,32 @@ class AnimatedEditorProject {
       }
     }
 
+    var trimStartMs = 0;
+    final rawTrimStart = json['trim_start_ms'];
+    if (rawTrimStart != null) {
+      if (rawTrimStart is! num) {
+        throw const FormatException('invalid value for key: trim_start_ms');
+      }
+      trimStartMs = rawTrimStart.toInt();
+    }
+
+    int? trimEndMs;
+    final rawTrimEnd = json['trim_end_ms'];
+    if (rawTrimEnd != null) {
+      if (rawTrimEnd is! num) {
+        throw const FormatException('invalid value for key: trim_end_ms');
+      }
+      trimEndMs = rawTrimEnd.toInt();
+    }
+
     return AnimatedEditorProject(
       schemaVersion: schemaVersion,
       durationsMs: durationsMs,
       frames: frames,
       outline: outline,
       imageSubjects: imageSubjects,
+      trimStartMs: trimStartMs,
+      trimEndMs: trimEndMs,
     );
   }
 }

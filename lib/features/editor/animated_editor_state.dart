@@ -110,6 +110,11 @@ class AnimatedEditorSession {
   SubjectAdjust get editingAdjust => project.frames[frameIndex].adjust;
 
   OutlineSettings get editingOutline => project.outline;
+
+  bool get isTrimmed => project.isTrimmed;
+
+  bool isExtraVisibleOnCurrentFrame(String id) =>
+      project.isExtraVisibleOnFrame(id, frameIndex);
 }
 
 class AnimatedEditorController extends AsyncNotifier<AnimatedEditorSession> {
@@ -350,8 +355,10 @@ class AnimatedEditorController extends AsyncNotifier<AnimatedEditorSession> {
     return _serialize(_save);
   }
 
-  /// Starts cycling frames using each frame's [AnimatedEditorProject.durationsMs]
-  /// when stopped; stops when already playing. Does not decode the saved WebP.
+  /// Starts cycling [AnimatedEditorProject.playableFrameIndices] using
+  /// [AnimatedEditorProject.playbackDurationMs] when stopped; stops when
+  /// already playing. Jumps to the first playable frame when the current
+  /// index is outside the trim window. Does not decode the saved WebP.
   Future<void> togglePlayback() {
     if (_isPlaying) {
       stopPlayback();
@@ -361,6 +368,15 @@ class AnimatedEditorController extends AsyncNotifier<AnimatedEditorSession> {
       if (_isPlaying || _disposed) return;
       await _flushCurrentMask();
       if (_disposed) return;
+      final playable = _requireProject().playableFrameIndices;
+      if (playable.isNotEmpty && !playable.contains(_frameIndex)) {
+        final next = playable.first;
+        _stashCurrentHistory();
+        _frameIndex = next;
+        _restoreHistoryFor(next);
+        await _loadFrameAssets(next);
+        if (_disposed) return;
+      }
       _isPlaying = true;
       _publish();
       _schedulePlaybackTick();
@@ -407,23 +423,40 @@ class AnimatedEditorController extends AsyncNotifier<AnimatedEditorSession> {
     _mutateProject((project) {
       final layers = [...project.imageSubjects];
       layers.removeWhere((subject) => subject.id == id);
-      return project.copyWith(imageSubjects: layers);
+      final frames = [
+        for (final frame in project.frames)
+          frame.copyWith(
+            extraPlacements: {
+              for (final entry in frame.extraPlacements.entries)
+                if (entry.key != id) entry.key: entry.value,
+            },
+          ),
+      ];
+      return project.copyWith(imageSubjects: layers, frames: frames);
     });
   }
 
-  /// Writes the selected extra's transform. No-op when no extra is selected
-  /// — the primary frame stays identity-fitted. One history entry.
+  /// Writes the selected extra's transform on the current frame only.
+  /// Does not change [ImageSubject.transform]. No-op when no extra is
+  /// selected. One history entry.
   void setSubjectTransform(LayerTransform transform) {
     final id = _selectedImageSubjectId;
     if (id == null) return;
     _requireImageSubjectIndex(id);
     _mutateProject((project) {
-      return project.copyWith(
-        imageSubjects: [
-          for (final row in project.imageSubjects)
-            row.id == id ? row.copyWith(transform: transform) : row,
-        ],
+      final current = project.frames[_frameIndex];
+      final existing = current.extraPlacements[id];
+      final frames = [...project.frames];
+      frames[_frameIndex] = current.copyWith(
+        extraPlacements: {
+          ...current.extraPlacements,
+          id: ExtraFramePlacement(
+            transform: transform,
+            visible: existing?.visible ?? true,
+          ),
+        },
       );
+      return project.copyWith(frames: frames);
     });
   }
 
@@ -495,16 +528,14 @@ class AnimatedEditorController extends AsyncNotifier<AnimatedEditorSession> {
     });
   }
 
-  /// Slices the live project with [AnimatedEditorProject.trimmedToRange].
-  /// Reloads frame 0, clears undo/redo, marks dirty. Does not re-extract
-  /// the saved WebP. An empty / too-short range sets [AnimatedEditorSession.lastError]
-  /// from the [FormatException] message and does not throw to the UI.
-  Future<void> applyTrim({required int startMs, required int endMs}) {
+  /// Stores a non-destructive in/out window. Does not slice frames, clear
+  /// history, or change [AnimatedEditorSession.frameIndex]. Validates with
+  /// [AnimatedEditorProject.trimmedToRange]; on [FormatException] sets
+  /// [AnimatedEditorSession.lastError] and does not mutate. Full-range
+  /// input is stored as untrimmed (`trimStartMs: 0`, `trimEndMs: null`).
+  /// Not a history entry — [resetTrim] is the undo. Marks dirty.
+  void setTrimRange({required int startMs, required int endMs}) {
     stopPlayback();
-    return _serialize(() => _applyTrim(startMs: startMs, endMs: endMs));
-  }
-
-  Future<void> _applyTrim({required int startMs, required int endMs}) async {
     final project = _requireProject();
     final AnimatedEditorProject trimmed;
     try {
@@ -515,41 +546,60 @@ class AnimatedEditorController extends AsyncNotifier<AnimatedEditorSession> {
       return;
     }
 
-    if (_isFullRangeNoOp(project, trimmed)) {
+    final totalMs = project.totalDurationMs;
+    final clampedStart = _clampTrimMs(startMs, totalMs);
+    final clampedEnd = _clampTrimMs(endMs, totalMs);
+    final isFullRange =
+        trimmed.frames.length == project.frames.length &&
+        _sameDurations(trimmed.durationsMs, project.durationsMs);
+    final nextStart = isFullRange ? 0 : clampedStart;
+    final nextEnd = isFullRange ? null : clampedEnd;
+    if (project.trimStartMs == nextStart && project.trimEndMs == nextEnd) {
       return;
     }
 
-    await _flushCurrentMask();
-    if (_disposed) return;
-    _project = _requireProject().trimmedToRange(
-      startMs: startMs,
-      endMs: endMs,
+    _project = project.copyWith(
+      trimStartMs: nextStart,
+      trimEndMs: () => nextEnd,
     );
-    _frameIndex = 0;
-    _undoStack = [];
-    _redoStack = [];
-    _historyByFrame.clear();
-    await _loadFrameAssets(0);
-    if (_disposed) return;
     _isDirty = true;
     _lastError = null;
     _publish();
   }
 
-  /// True when every frame survives with the same durations — a full-range
-  /// trim that must not wipe history or jump frames.
-  bool _isFullRangeNoOp(
-    AnimatedEditorProject current,
-    AnimatedEditorProject trimmed,
-  ) {
-    if (current.frames.length != trimmed.frames.length) return false;
-    if (current.durationsMs.length != trimmed.durationsMs.length) {
-      return false;
-    }
-    for (var i = 0; i < current.durationsMs.length; i++) {
-      if (current.durationsMs[i] != trimmed.durationsMs[i]) return false;
-    }
-    return true;
+  /// Restores the full timeline (`trimStartMs: 0`, `trimEndMs: null`).
+  /// No-op when [AnimatedEditorProject.isTrimmed] is already false.
+  /// Not a history entry. Marks dirty when it changes the window.
+  void resetTrim() {
+    stopPlayback();
+    final project = _requireProject();
+    if (!project.isTrimmed) return;
+    _project = project.copyWith(trimStartMs: 0, trimEndMs: () => null);
+    _isDirty = true;
+    _publish();
+  }
+
+  /// Sets visibility of the selected extra on the current frame only.
+  /// Remembers the current transform so showing it again keeps position.
+  /// No-op (no history) when no extra is selected or visibility is
+  /// already [visible]. One history entry otherwise.
+  void setExtraVisibleOnCurrentFrame(bool visible) {
+    final id = _selectedImageSubjectId;
+    if (id == null) return;
+    final project = _requireProject();
+    if (project.isExtraVisibleOnFrame(id, _frameIndex) == visible) return;
+    final transform = project.extraTransformOnFrame(id, _frameIndex);
+    _mutateProject((current) {
+      final frames = [...current.frames];
+      final frame = frames[_frameIndex];
+      frames[_frameIndex] = frame.copyWith(
+        extraPlacements: {
+          ...frame.extraPlacements,
+          id: ExtraFramePlacement(transform: transform, visible: visible),
+        },
+      );
+      return current.copyWith(frames: frames);
+    });
   }
 
   void _cancelPlayTimer() {
@@ -560,19 +610,23 @@ class AnimatedEditorController extends AsyncNotifier<AnimatedEditorSession> {
   void _schedulePlaybackTick() {
     if (!_isPlaying || _disposed) return;
     final project = _requireProject();
-    final delayMs = project.durationsMs[_frameIndex];
+    final delayMs = project.playbackDurationMs(_frameIndex);
     _playTimer = Timer(Duration(milliseconds: delayMs), () {
       unawaited(_onPlaybackTick());
     });
   }
 
-  /// Advances to the next live frame without rewriting the outgoing mask PNG.
+  /// Advances to the next playable frame without rewriting the outgoing mask PNG.
   Future<void> _onPlaybackTick() async {
     if (!_isPlaying || _disposed) return;
     await _serialize(() async {
       if (!_isPlaying || _disposed) return;
-      final project = _requireProject();
-      final next = (_frameIndex + 1) % project.frames.length;
+      final playable = _requireProject().playableFrameIndices;
+      if (playable.isEmpty) return;
+      final currentPos = playable.indexOf(_frameIndex);
+      final next = currentPos < 0
+          ? playable.first
+          : playable[(currentPos + 1) % playable.length];
       _stashCurrentHistory();
       _frameIndex = next;
       _restoreHistoryFor(next);
@@ -583,6 +637,20 @@ class AnimatedEditorController extends AsyncNotifier<AnimatedEditorSession> {
     if (_isPlaying && !_disposed) {
       _schedulePlaybackTick();
     }
+  }
+
+  int _clampTrimMs(int ms, int totalMs) {
+    if (ms < 0) return 0;
+    if (ms > totalMs) return totalMs;
+    return ms;
+  }
+
+  bool _sameDurations(List<int> left, List<int> right) {
+    if (left.length != right.length) return false;
+    for (var i = 0; i < left.length; i++) {
+      if (left[i] != right[i]) return false;
+    }
+    return true;
   }
 
   // --- Frame load / switch ------------------------------------------------
@@ -958,7 +1026,10 @@ class AnimatedEditorController extends AsyncNotifier<AnimatedEditorSession> {
       sourceWidth: extra.sourceImage.width,
       sourceHeight: extra.sourceImage.height,
       cropRect: extra.subject.cropRect,
-      transform: extra.subject.transform,
+      transform: _requireProject().extraTransformOnFrame(
+        extra.subject.id,
+        _frameIndex,
+      ),
     );
     final stroke = _strokeThroughGeometry(points, geometry);
     if (stroke == null) return;
@@ -1302,8 +1373,9 @@ class AnimatedEditorController extends AsyncNotifier<AnimatedEditorSession> {
   }
 
   AnimatedEditorSession _snapshot() {
+    final project = _requireProject();
     return AnimatedEditorSession(
-      project: _requireProject(),
+      project: project,
       frameIndex: _frameIndex,
       frameImage: _requireFrameImage(),
       maskImage: _maskImage,
@@ -1317,7 +1389,20 @@ class AnimatedEditorController extends AsyncNotifier<AnimatedEditorSession> {
       isSaving: _isSaving,
       lastError: _lastError,
       isPlaying: _isPlaying,
-      extraSubjects: _extraSubjectViews,
+      extraSubjects: [
+        for (final view in _extraSubjectViews)
+          if (project.isExtraVisibleOnFrame(view.subject.id, _frameIndex))
+            ImageSubjectView(
+              subject: view.subject.copyWith(
+                transform: project.extraTransformOnFrame(
+                  view.subject.id,
+                  _frameIndex,
+                ),
+              ),
+              sourceImage: view.sourceImage,
+              maskImage: view.maskImage,
+            ),
+      ],
       selectedImageSubjectId: _selectedImageSubjectId,
       drawBrushKind: _drawBrushKind,
       drawBrushWidth: _drawBrushWidth,

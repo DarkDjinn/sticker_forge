@@ -32,6 +32,16 @@ const frameEditorTrimBar = Key('frameEditorTrimBar');
 const frameEditorTrimStartSlider = Key('frameEditorTrimStartSlider');
 const frameEditorTrimEndSlider = Key('frameEditorTrimEndSlider');
 const frameEditorTrimApplyButton = Key('frameEditorTrimApplyButton');
+const frameEditorTrimRangeSlider = Key('frameEditorTrimRangeSlider');
+const frameEditorTrimResetButton = Key('frameEditorTrimResetButton');
+const frameEditorHideExtraOnFrameButton = Key(
+  'frameEditorHideExtraOnFrameButton',
+);
+const frameEditorShowExtraOnFrameButton = Key(
+  'frameEditorShowExtraOnFrameButton',
+);
+
+Key frameEditorExtraChip(String id) => Key('frameEditorExtraChip_$id');
 
 Key frameEditorFrameKey(int index) => Key('frameEditorFrame_$index');
 
@@ -133,45 +143,63 @@ class _FrameEditorScaffold extends ConsumerStatefulWidget {
 }
 
 class _FrameEditorScaffoldState extends ConsumerState<_FrameEditorScaffold> {
-  late int _startMs;
-  late int _endMs;
-
-  @override
-  void initState() {
-    super.initState();
-    _startMs = 0;
-    _endMs = widget.session.project.totalDurationMs;
-  }
+  RangeValues? _previewTrim;
 
   @override
   void didUpdateWidget(_FrameEditorScaffold oldWidget) {
     super.didUpdateWidget(oldWidget);
     final previous = oldWidget.session.project;
     final next = widget.session.project;
-    if (previous.frames.length != next.frames.length ||
-        previous.totalDurationMs != next.totalDurationMs) {
-      _startMs = 0;
-      _endMs = next.totalDurationMs;
+    if (previous.trimStartMs != next.trimStartMs ||
+        previous.trimEndMs != next.trimEndMs) {
+      _previewTrim = null;
     }
   }
 
-  void _setStartMs(int ms) {
+  RangeValues get _trimSliderValues {
+    if (_previewTrim != null) return _previewTrim!;
+    final project = widget.session.project;
+    return RangeValues(
+      project.trimStartMs.toDouble(),
+      project.effectiveTrimEndMs.toDouble(),
+    );
+  }
+
+  int get _displayStartMs => _trimSliderValues.start.round();
+
+  int get _displayEndMs => _trimSliderValues.end.round();
+
+  bool get _previewIsNarrowed {
+    final preview = _previewTrim;
+    if (preview == null) return false;
+    final total = widget.session.project.totalDurationMs;
+    return preview.start.round() != 0 || preview.end.round() != total;
+  }
+
+  void _onTrimChanged(RangeValues values) {
     setState(() {
-      _startMs = ms.clamp(0, widget.session.project.totalDurationMs);
+      _previewTrim = values;
     });
   }
 
-  void _setEndMs(int ms) {
+  void _onTrimChangeEnd(
+    RangeValues values,
+    AnimatedEditorController controller,
+  ) {
+    final total = widget.session.project.totalDurationMs;
+    final startMs = values.start.round().clamp(0, total);
+    final endMs = values.end.round().clamp(0, total);
     setState(() {
-      _endMs = ms.clamp(0, widget.session.project.totalDurationMs);
+      _previewTrim = null;
     });
+    controller.setTrimRange(startMs: startMs, endMs: endMs);
   }
 
-  Future<void> _applyTrim(AnimatedEditorController controller) async {
-    if (widget.session.isPlaying) {
-      controller.stopPlayback();
-    }
-    await controller.applyTrim(startMs: _startMs, endMs: _endMs);
+  void _onResetTrim(AnimatedEditorController controller) {
+    setState(() {
+      _previewTrim = null;
+    });
+    controller.resetTrim();
   }
 
   @override
@@ -180,8 +208,7 @@ class _FrameEditorScaffoldState extends ConsumerState<_FrameEditorScaffold> {
     final session = widget.session;
     final controller = ref.read(animatedEditorControllerProvider(args).notifier);
     final lastError = session.lastError;
-    final canApply =
-        _endMs > _startMs && !session.isSaving && !session.isPlaying;
+    final sliderValues = _trimSliderValues;
 
     return Scaffold(
       appBar: AppBar(
@@ -247,17 +274,24 @@ class _FrameEditorScaffoldState extends ConsumerState<_FrameEditorScaffold> {
                     _Timeline(
                       session: session,
                       controller: controller,
-                      trimStartMs: _startMs,
-                      trimEndMs: _endMs,
+                      trimStartMs: _displayStartMs,
+                      trimEndMs: _displayEndMs,
                     ),
                     _TrimBar(
-                      startMs: _startMs,
-                      endMs: _endMs,
+                      startMs: _displayStartMs,
+                      endMs: _displayEndMs,
+                      sliderValues: sliderValues,
                       totalMs: session.project.totalDurationMs,
-                      applyEnabled: canApply,
-                      onStartChanged: _setStartMs,
-                      onEndChanged: _setEndMs,
-                      onApply: () => _applyTrim(controller),
+                      enabled:
+                          session.project.totalDurationMs > 0 &&
+                          !session.isSaving &&
+                          !session.isPlaying,
+                      resetEnabled:
+                          session.isTrimmed || _previewIsNarrowed,
+                      onChanged: _onTrimChanged,
+                      onChangeEnd: (values) =>
+                          _onTrimChangeEnd(values, controller),
+                      onReset: () => _onResetTrim(controller),
                     ),
                     _ImageChrome(session: session, controller: controller),
                     _ToolRail(session: session, controller: controller),
@@ -389,27 +423,30 @@ class _TrimBar extends StatelessWidget {
   const _TrimBar({
     required this.startMs,
     required this.endMs,
+    required this.sliderValues,
     required this.totalMs,
-    required this.applyEnabled,
-    required this.onStartChanged,
-    required this.onEndChanged,
-    required this.onApply,
+    required this.enabled,
+    required this.resetEnabled,
+    required this.onChanged,
+    required this.onChangeEnd,
+    required this.onReset,
   });
 
   final int startMs;
   final int endMs;
+  final RangeValues sliderValues;
   final int totalMs;
-  final bool applyEnabled;
-  final ValueChanged<int> onStartChanged;
-  final ValueChanged<int> onEndChanged;
-  final VoidCallback onApply;
+  final bool enabled;
+  final bool resetEnabled;
+  final ValueChanged<RangeValues> onChanged;
+  final ValueChanged<RangeValues> onChangeEnd;
+  final VoidCallback onReset;
 
   @override
   Widget build(BuildContext context) {
     final sliderMax = totalMs <= 0 ? 1.0 : totalMs.toDouble();
-    final startValue = startMs.toDouble().clamp(0.0, sliderMax);
-    final endValue = endMs.toDouble().clamp(0.0, sliderMax);
-    final slidersEnabled = totalMs > 0;
+    final startValue = sliderValues.start.clamp(0.0, sliderMax);
+    final endValue = sliderValues.end.clamp(startValue, sliderMax);
     return Padding(
       key: frameEditorTrimBar,
       padding: const EdgeInsets.fromLTRB(
@@ -418,57 +455,37 @@ class _TrimBar extends StatelessWidget {
         AppSpacing.x4,
         0,
       ),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
+      child: Row(
         children: [
-          Row(
-            children: [
-              SizedBox(
-                width: AppSpacing.x10,
-                child: Text(
-                  _formatTrimSeconds(startMs),
-                  style: Theme.of(context).textTheme.labelMedium,
-                ),
-              ),
-              Expanded(
-                child: Slider(
-                  key: frameEditorTrimStartSlider,
-                  min: 0,
-                  max: sliderMax,
-                  value: startValue,
-                  onChanged: slidersEnabled
-                      ? (value) => onStartChanged(value.round())
-                      : null,
-                ),
-              ),
-            ],
+          SizedBox(
+            width: AppSpacing.x10,
+            child: Text(
+              _formatTrimSeconds(startMs),
+              style: Theme.of(context).textTheme.labelMedium,
+            ),
           ),
-          Row(
-            children: [
-              SizedBox(
-                width: AppSpacing.x10,
-                child: Text(
-                  _formatTrimSeconds(endMs),
-                  style: Theme.of(context).textTheme.labelMedium,
-                ),
-              ),
-              Expanded(
-                child: Slider(
-                  key: frameEditorTrimEndSlider,
-                  min: 0,
-                  max: sliderMax,
-                  value: endValue,
-                  onChanged: slidersEnabled
-                      ? (value) => onEndChanged(value.round())
-                      : null,
-                ),
-              ),
-              TextButton(
-                key: frameEditorTrimApplyButton,
-                onPressed: applyEnabled ? onApply : null,
-                child: const Text('Apply'),
-              ),
-            ],
+          Expanded(
+            child: RangeSlider(
+              key: frameEditorTrimRangeSlider,
+              min: 0,
+              max: sliderMax,
+              values: RangeValues(startValue, endValue),
+              onChanged: enabled ? onChanged : null,
+              onChangeEnd: enabled ? onChangeEnd : null,
+            ),
+          ),
+          SizedBox(
+            width: AppSpacing.x10,
+            child: Text(
+              _formatTrimSeconds(endMs),
+              textAlign: TextAlign.end,
+              style: Theme.of(context).textTheme.labelMedium,
+            ),
+          ),
+          TextButton(
+            key: frameEditorTrimResetButton,
+            onPressed: resetEnabled ? onReset : null,
+            child: const Text('Reset'),
           ),
         ],
       ),
@@ -569,6 +586,11 @@ class _ImageChrome extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final selected = session.selectedImageSubjectId;
+    final extras = session.project.imageSubjects;
+    final hideShowLocked = session.isPlaying || session.isSaving;
+    final selectedVisible = selected == null
+        ? true
+        : session.isExtraVisibleOnCurrentFrame(selected);
 
     return Padding(
       padding: const EdgeInsets.fromLTRB(
@@ -577,7 +599,10 @@ class _ImageChrome extends ConsumerWidget {
         AppSpacing.x4,
         0,
       ),
-      child: Row(
+      child: Wrap(
+        spacing: AppSpacing.x3,
+        runSpacing: AppSpacing.x2,
+        crossAxisAlignment: WrapCrossAlignment.center,
         children: [
           OutlinedButton.icon(
             key: const Key('editorAddImageButton'),
@@ -587,17 +612,53 @@ class _ImageChrome extends ConsumerWidget {
             icon: const Icon(Icons.add_photo_alternate_outlined),
             label: const Text('Add image'),
           ),
-          if (selected != null) ...[
-            const SizedBox(width: AppSpacing.x3),
+          for (var index = 0; index < extras.length; index++)
+            _extraChip(
+              subject: extras[index],
+              index: index,
+              selected: selected == extras[index].id,
+            ),
+          if (selected != null)
             OutlinedButton(
               key: const Key('editorRemoveImageButton'),
               onPressed: () => controller.removeImageSubject(selected),
               child: const Text('Remove'),
             ),
-          ],
+          if (selected != null && selectedVisible)
+            OutlinedButton(
+              key: frameEditorHideExtraOnFrameButton,
+              onPressed: hideShowLocked
+                  ? null
+                  : () => controller.setExtraVisibleOnCurrentFrame(false),
+              child: const Text('Hide on this frame'),
+            ),
+          if (selected != null && !selectedVisible)
+            OutlinedButton(
+              key: frameEditorShowExtraOnFrameButton,
+              onPressed: hideShowLocked
+                  ? null
+                  : () => controller.setExtraVisibleOnCurrentFrame(true),
+              child: const Text('Show on this frame'),
+            ),
         ],
       ),
     );
+  }
+
+  Widget _extraChip({
+    required ImageSubject subject,
+    required int index,
+    required bool selected,
+  }) {
+    final visible = session.isExtraVisibleOnCurrentFrame(subject.id);
+    final chip = ChoiceChip(
+      key: frameEditorExtraChip(subject.id),
+      label: Text('Image ${index + 1}'),
+      selected: selected,
+      showCheckmark: false,
+      onSelected: (_) => controller.selectImageSubject(subject.id),
+    );
+    return Opacity(opacity: visible ? 1.0 : 0.4, child: chip);
   }
 
   Future<void> _addImage(

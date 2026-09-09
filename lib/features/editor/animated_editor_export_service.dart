@@ -39,9 +39,11 @@ class AnimatedEditorExportService {
   final FileStorageService _storage;
   final PackDao _dao;
 
-  /// Renders each frame via [EditorExportService.renderRgba] on
+  /// Renders [AnimatedEditorProject.slicedForExport] frames via
+  /// [EditorExportService.renderRgba] on
   /// [AnimatedEditorProject.toEditorProject], encodes animated WebP,
-  /// overwrites the same sticker file, upserts [projectJson].
+  /// overwrites the same sticker file, upserts the full [project.encode]
+  /// as [projectJson].
   /// Keeps emojis / a11y / sortOrder. Does not regenerate the tray.
   Future<Sticker> renderAndSave({
     required String packIdentifier,
@@ -65,14 +67,16 @@ class AnimatedEditorExportService {
     }
     final existing = pack.stickers[stickerIndex];
 
+    final encodedProject = project.slicedForExport();
+
     final rgbaList = <Uint8List>[];
     try {
-      for (var i = 0; i < project.frames.length; i++) {
+      for (var i = 0; i < encodedProject.frames.length; i++) {
         rgbaList.add(
           await _staticExport.renderRgba(
             packIdentifier,
             stickerId,
-            project.toEditorProject(i),
+            encodedProject.toEditorProject(i),
           ),
         );
       }
@@ -86,7 +90,7 @@ class AnimatedEditorExportService {
         rgbaList,
         width: StickerSpecs.stickerSidePx,
         height: StickerSpecs.stickerSidePx,
-        durationsMs: project.durationsMs,
+        durationsMs: encodedProject.durationsMs,
         maxBytes: StickerSpecs.maxAnimatedStickerBytes,
       );
     } on AnimatedWebpEncodeException catch (e) {
