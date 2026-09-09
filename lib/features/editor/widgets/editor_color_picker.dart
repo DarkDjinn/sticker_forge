@@ -169,9 +169,31 @@ class _EditorColorPickerDialogState extends State<_EditorColorPickerDialog> {
   @override
   Widget build(BuildContext context) {
     final colors = context.colors;
+    final textTheme = Theme.of(context).textTheme;
     return AlertDialog(
       key: editorColorPickerDialogKey,
-      title: const Text('Pick a color'),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(AppRadii.sheet),
+      ),
+      titlePadding: const EdgeInsets.fromLTRB(
+        AppSpacing.x5,
+        AppSpacing.x5,
+        AppSpacing.x5,
+        AppSpacing.x3,
+      ),
+      contentPadding: const EdgeInsets.fromLTRB(
+        AppSpacing.x5,
+        0,
+        AppSpacing.x5,
+        AppSpacing.x5,
+      ),
+      actionsPadding: const EdgeInsets.fromLTRB(
+        AppSpacing.x5,
+        0,
+        AppSpacing.x5,
+        AppSpacing.x5,
+      ),
+      title: Text('Pick a color', style: textTheme.titleLarge),
       content: SingleChildScrollView(
         child: SizedBox(
           width: double.maxFinite,
@@ -183,7 +205,7 @@ class _EditorColorPickerDialogState extends State<_EditorColorPickerDialog> {
                 height: AppSpacing.x10,
                 decoration: BoxDecoration(
                   color: Color(_argb),
-                  borderRadius: BorderRadius.circular(AppRadii.card / 2),
+                  borderRadius: BorderRadius.circular(AppRadii.chip),
                   border: Border.all(color: colors.inkMuted),
                 ),
               ),
@@ -318,11 +340,11 @@ class _SvPad extends StatelessWidget {
             onPanUpdate: (details) => _apply(details.localPosition, size),
             child: DecoratedBox(
               decoration: BoxDecoration(
-                borderRadius: BorderRadius.circular(AppRadii.card / 2),
+                borderRadius: BorderRadius.circular(AppRadii.chip),
                 border: Border.all(color: borderColor),
               ),
               child: ClipRRect(
-                borderRadius: BorderRadius.circular(AppRadii.card / 2),
+                borderRadius: BorderRadius.circular(AppRadii.chip),
                 child: CustomPaint(
                   size: size,
                   painter: _SvPadPainter(
@@ -371,11 +393,11 @@ class _HueBar extends StatelessWidget {
             onPanUpdate: (details) => _apply(details.localPosition, size),
             child: DecoratedBox(
               decoration: BoxDecoration(
-                borderRadius: BorderRadius.circular(AppRadii.card / 2),
+                borderRadius: BorderRadius.circular(AppRadii.chip),
                 border: Border.all(color: borderColor),
               ),
               child: ClipRRect(
-                borderRadius: BorderRadius.circular(AppRadii.card / 2),
+                borderRadius: BorderRadius.circular(AppRadii.chip),
                 child: CustomPaint(
                   size: size,
                   painter: _HueBarPainter(hue: hue),

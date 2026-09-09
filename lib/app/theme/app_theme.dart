@@ -11,10 +11,10 @@ ThemeData buildAppTheme(Brightness brightness) {
     brightness: brightness,
     primary: colors.accent,
     onPrimary: Colors.white,
-    primaryContainer: colors.accent.withValues(alpha: 0.12),
+    primaryContainer: colors.accent.withValues(alpha: 0.14),
     onPrimaryContainer: colors.accent,
-    secondary: colors.accent,
-    onSecondary: Colors.white,
+    secondary: colors.pop,
+    onSecondary: const Color(0xFF1A1410),
     secondaryContainer: colors.surfaceRaised,
     onSecondaryContainer: colors.ink,
     tertiary: colors.success,
@@ -24,10 +24,10 @@ ThemeData buildAppTheme(Brightness brightness) {
     surface: colors.surface,
     onSurface: colors.ink,
     onSurfaceVariant: colors.inkMuted,
-    outline: colors.inkMuted,
-    outlineVariant: colors.inkMuted.withValues(alpha: 0.4),
-    shadow: colors.ink.withValues(alpha: 0.12),
-    scrim: colors.ink.withValues(alpha: 0.32),
+    outline: colors.inkMuted.withValues(alpha: 0.35),
+    outlineVariant: colors.inkMuted.withValues(alpha: 0.22),
+    shadow: colors.ink.withValues(alpha: 0.10),
+    scrim: colors.ink.withValues(alpha: 0.40),
     inverseSurface: colors.ink,
     onInverseSurface: colors.surface,
     inversePrimary: colors.accent,
@@ -41,10 +41,15 @@ ThemeData buildAppTheme(Brightness brightness) {
   );
 
   final textTheme = _buildTextTheme(colors);
-  final dividerColor = colors.inkMuted.withValues(alpha: 0.24);
+  final dividerColor = colors.inkMuted.withValues(alpha: 0.18);
+  final fieldRadius = BorderRadius.circular(AppRadii.card);
   final inputBorder = OutlineInputBorder(
-    borderRadius: BorderRadius.circular(AppRadii.card),
-    borderSide: BorderSide(color: colors.inkMuted.withValues(alpha: 0.5)),
+    borderRadius: fieldRadius,
+    borderSide: BorderSide.none,
+  );
+
+  final pillShape = RoundedRectangleBorder(
+    borderRadius: BorderRadius.circular(AppRadii.pill),
   );
 
   return ThemeData(
@@ -60,7 +65,8 @@ ThemeData buildAppTheme(Brightness brightness) {
       elevation: 0,
       scrolledUnderElevation: 0,
       surfaceTintColor: Colors.transparent,
-      titleTextStyle: textTheme.titleLarge,
+      centerTitle: false,
+      titleTextStyle: textTheme.headlineSmall,
       iconTheme: IconThemeData(color: colors.ink),
       actionsIconTheme: IconThemeData(color: colors.ink),
     ),
@@ -70,27 +76,39 @@ ThemeData buildAppTheme(Brightness brightness) {
       surfaceTintColor: Colors.transparent,
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(AppRadii.card),
+        side: BorderSide(color: colors.ink.withValues(alpha: 0.06)),
       ),
     ),
     dialogTheme: DialogThemeData(
       backgroundColor: colors.surfaceRaised,
       surfaceTintColor: Colors.transparent,
       shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(AppRadii.card),
+        borderRadius: BorderRadius.circular(AppRadii.sheet),
       ),
     ),
     bottomSheetTheme: BottomSheetThemeData(
       backgroundColor: colors.surfaceRaised,
       surfaceTintColor: Colors.transparent,
-      shape: RoundedRectangleBorder(
+      dragHandleColor: colors.inkMuted.withValues(alpha: 0.4),
+      showDragHandle: true,
+      shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(
-          top: Radius.circular(AppRadii.card),
+          top: Radius.circular(AppRadii.sheet),
         ),
+      ),
+    ),
+    popupMenuTheme: PopupMenuThemeData(
+      color: colors.surfaceRaised,
+      surfaceTintColor: Colors.transparent,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(AppRadii.card),
       ),
     ),
     floatingActionButtonTheme: FloatingActionButtonThemeData(
       backgroundColor: colors.accent,
       foregroundColor: Colors.white,
+      elevation: 0,
+      highlightElevation: 0,
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(AppRadii.fab),
       ),
@@ -100,9 +118,11 @@ ThemeData buildAppTheme(Brightness brightness) {
         backgroundColor: colors.accent,
         foregroundColor: Colors.white,
         minimumSize: const Size(0, AppSizes.minTouchTarget),
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(AppRadii.card),
+        padding: const EdgeInsets.symmetric(
+          horizontal: AppSpacing.x5,
+          vertical: AppSpacing.x3,
         ),
+        shape: pillShape,
         textStyle: textTheme.labelLarge,
       ),
     ),
@@ -112,9 +132,20 @@ ThemeData buildAppTheme(Brightness brightness) {
         foregroundColor: Colors.white,
         minimumSize: const Size(0, AppSizes.minTouchTarget),
         elevation: 0,
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(AppRadii.card),
+        shape: pillShape,
+        textStyle: textTheme.labelLarge,
+      ),
+    ),
+    outlinedButtonTheme: OutlinedButtonThemeData(
+      style: OutlinedButton.styleFrom(
+        foregroundColor: colors.ink,
+        minimumSize: const Size(0, AppSizes.minTouchTarget),
+        padding: const EdgeInsets.symmetric(
+          horizontal: AppSpacing.x5,
+          vertical: AppSpacing.x3,
         ),
+        side: BorderSide(color: colors.ink.withValues(alpha: 0.16), width: 1.5),
+        shape: pillShape,
         textStyle: textTheme.labelLarge,
       ),
     ),
@@ -125,45 +156,81 @@ ThemeData buildAppTheme(Brightness brightness) {
         textStyle: textTheme.labelLarge,
       ),
     ),
+    segmentedButtonTheme: SegmentedButtonThemeData(
+      style: ButtonStyle(
+        visualDensity: VisualDensity.compact,
+        foregroundColor: WidgetStateProperty.resolveWith((states) {
+          if (states.contains(WidgetState.selected)) return Colors.white;
+          return colors.ink;
+        }),
+        backgroundColor: WidgetStateProperty.resolveWith((states) {
+          if (states.contains(WidgetState.selected)) return colors.accent;
+          return colors.surfaceRaised;
+        }),
+        side: WidgetStatePropertyAll(
+          BorderSide(color: colors.ink.withValues(alpha: 0.10)),
+        ),
+        shape: WidgetStatePropertyAll(
+          RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(AppRadii.pill),
+          ),
+        ),
+        textStyle: WidgetStatePropertyAll(textTheme.labelMedium),
+      ),
+    ),
     inputDecorationTheme: InputDecorationTheme(
       filled: true,
       fillColor: colors.surfaceRaised,
       hintStyle: textTheme.bodyMedium?.copyWith(color: colors.inkMuted),
       labelStyle: textTheme.bodyMedium?.copyWith(color: colors.inkMuted),
       enabledBorder: inputBorder,
-      focusedBorder: inputBorder.copyWith(
+      focusedBorder: OutlineInputBorder(
+        borderRadius: fieldRadius,
         borderSide: BorderSide(color: colors.accent, width: 2),
       ),
-      errorBorder: inputBorder.copyWith(
+      errorBorder: OutlineInputBorder(
+        borderRadius: fieldRadius,
         borderSide: BorderSide(color: colors.danger),
       ),
-      focusedErrorBorder: inputBorder.copyWith(
+      focusedErrorBorder: OutlineInputBorder(
+        borderRadius: fieldRadius,
         borderSide: BorderSide(color: colors.danger, width: 2),
       ),
       contentPadding: const EdgeInsets.symmetric(
         horizontal: AppSpacing.x4,
-        vertical: AppSpacing.x3,
+        vertical: AppSpacing.x4,
       ),
     ),
     chipTheme: ChipThemeData(
       backgroundColor: colors.surfaceRaised,
       disabledColor: colors.surfaceRaised,
-      selectedColor: colors.accent.withValues(alpha: 0.12),
+      selectedColor: colors.accent.withValues(alpha: 0.14),
       labelStyle: textTheme.labelMedium!,
       secondaryLabelStyle: textTheme.labelMedium!,
-      side: BorderSide(color: colors.inkMuted.withValues(alpha: 0.4)),
+      side: BorderSide(color: colors.ink.withValues(alpha: 0.10)),
       shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(AppRadii.card),
+        borderRadius: BorderRadius.circular(AppRadii.pill),
       ),
+      padding: const EdgeInsets.symmetric(horizontal: AppSpacing.x3),
     ),
     snackBarTheme: SnackBarThemeData(
-      backgroundColor: colors.surfaceRaised,
-      contentTextStyle: textTheme.bodyMedium,
-      actionTextColor: colors.accent,
+      backgroundColor: colors.ink,
+      contentTextStyle: textTheme.bodyMedium?.copyWith(color: colors.surface),
+      actionTextColor: colors.pop,
       behavior: SnackBarBehavior.floating,
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(AppRadii.card),
       ),
+    ),
+    switchTheme: SwitchThemeData(
+      thumbColor: WidgetStateProperty.resolveWith((states) {
+        if (states.contains(WidgetState.selected)) return Colors.white;
+        return colors.surfaceRaised;
+      }),
+      trackColor: WidgetStateProperty.resolveWith((states) {
+        if (states.contains(WidgetState.selected)) return colors.accent;
+        return colors.inkMuted.withValues(alpha: 0.35);
+      }),
     ),
     dividerTheme: DividerThemeData(
       color: dividerColor,
@@ -173,48 +240,53 @@ ThemeData buildAppTheme(Brightness brightness) {
     dividerColor: dividerColor,
     iconTheme: IconThemeData(color: colors.ink),
     listTileTheme: ListTileThemeData(
-      iconColor: colors.inkMuted,
+      iconColor: colors.ink,
       textColor: colors.ink,
-      minVerticalPadding: AppSpacing.x2,
+      minVerticalPadding: AppSpacing.x3,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(AppRadii.chip),
+      ),
     ),
   );
 }
 
 TextTheme _buildTextTheme(AppColors colors) {
-  TextStyle bricolage({
+  TextStyle display({
     required double fontSize,
     required FontWeight fontWeight,
   }) =>
       GoogleFonts.bricolageGrotesque(
         fontSize: fontSize,
         fontWeight: fontWeight,
+        height: 1.15,
       );
 
-  TextStyle schibsted({
+  TextStyle ui({
     required double fontSize,
     required FontWeight fontWeight,
   }) =>
       GoogleFonts.schibstedGrotesk(
         fontSize: fontSize,
         fontWeight: fontWeight,
+        height: 1.25,
       );
 
   return TextTheme(
-    displayLarge: bricolage(fontSize: 28, fontWeight: FontWeight.w600),
-    displayMedium: bricolage(fontSize: 22, fontWeight: FontWeight.w600),
-    displaySmall: schibsted(fontSize: 17, fontWeight: FontWeight.w400),
-    headlineLarge: bricolage(fontSize: 28, fontWeight: FontWeight.w600),
-    headlineMedium: bricolage(fontSize: 22, fontWeight: FontWeight.w600),
-    headlineSmall: schibsted(fontSize: 17, fontWeight: FontWeight.w600),
-    titleLarge: schibsted(fontSize: 17, fontWeight: FontWeight.w600),
-    titleMedium: schibsted(fontSize: 17, fontWeight: FontWeight.w600),
-    titleSmall: schibsted(fontSize: 15, fontWeight: FontWeight.w600),
-    bodyLarge: schibsted(fontSize: 17, fontWeight: FontWeight.w400),
-    bodyMedium: schibsted(fontSize: 15, fontWeight: FontWeight.w400),
-    bodySmall: schibsted(fontSize: 13, fontWeight: FontWeight.w400),
-    labelLarge: schibsted(fontSize: 15, fontWeight: FontWeight.w600),
-    labelMedium: schibsted(fontSize: 13, fontWeight: FontWeight.w600),
-    labelSmall: schibsted(fontSize: 13, fontWeight: FontWeight.w400),
+    displayLarge: display(fontSize: 32, fontWeight: FontWeight.w600),
+    displayMedium: display(fontSize: 24, fontWeight: FontWeight.w600),
+    displaySmall: display(fontSize: 20, fontWeight: FontWeight.w600),
+    headlineLarge: display(fontSize: 32, fontWeight: FontWeight.w600),
+    headlineMedium: display(fontSize: 24, fontWeight: FontWeight.w600),
+    headlineSmall: display(fontSize: 20, fontWeight: FontWeight.w600),
+    titleLarge: ui(fontSize: 18, fontWeight: FontWeight.w700),
+    titleMedium: ui(fontSize: 16, fontWeight: FontWeight.w700),
+    titleSmall: ui(fontSize: 14, fontWeight: FontWeight.w700),
+    bodyLarge: ui(fontSize: 16, fontWeight: FontWeight.w400),
+    bodyMedium: ui(fontSize: 15, fontWeight: FontWeight.w400),
+    bodySmall: ui(fontSize: 13, fontWeight: FontWeight.w400),
+    labelLarge: ui(fontSize: 15, fontWeight: FontWeight.w700),
+    labelMedium: ui(fontSize: 13, fontWeight: FontWeight.w700),
+    labelSmall: ui(fontSize: 12, fontWeight: FontWeight.w600),
   ).apply(
     bodyColor: colors.ink,
     displayColor: colors.ink,

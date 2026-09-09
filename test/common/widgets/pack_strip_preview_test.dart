@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:google_fonts/google_fonts.dart';
 
+import 'package:sticker_forge/app/theme/app_theme.dart';
 import 'package:sticker_forge/common/widgets/pack_strip_preview.dart';
 
 Future<void> _endTest(WidgetTester tester) async {
@@ -15,7 +17,7 @@ Future<void> _pumpStrip(
 }) async {
   await tester.pumpWidget(
     MaterialApp(
-      theme: ThemeData(brightness: brightness),
+      theme: buildAppTheme(brightness),
       home: Scaffold(body: strip),
     ),
   );
@@ -42,6 +44,10 @@ Widget _tile(String id) {
 }
 
 void main() {
+  setUpAll(() {
+    GoogleFonts.config.allowRuntimeFetching = false;
+  });
+
   testWidgets('tray plus three tiles lay out in pack order', (tester) async {
     final tray = _tile('tray');
     final tiles = [_tile('tile-0'), _tile('tile-1'), _tile('tile-2')];

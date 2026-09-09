@@ -4,6 +4,8 @@ library;
 
 import 'package:flutter/material.dart';
 
+import '../../../app/theme/tokens.dart';
+
 const animatedTrimSheet = Key('animatedTrimSheet');
 const animatedTrimStartSlider = Key('animatedTrimStartSlider');
 const animatedTrimEndSlider = Key('animatedTrimEndSlider');
@@ -60,9 +62,31 @@ class _AnimatedTrimDialogState extends State<_AnimatedTrimDialog> {
 
   @override
   Widget build(BuildContext context) {
+    final textTheme = Theme.of(context).textTheme;
     return AlertDialog(
       key: animatedTrimSheet,
-      title: const Text('Trim animation'),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(AppRadii.sheet),
+      ),
+      titlePadding: const EdgeInsets.fromLTRB(
+        AppSpacing.x5,
+        AppSpacing.x5,
+        AppSpacing.x5,
+        AppSpacing.x3,
+      ),
+      contentPadding: const EdgeInsets.fromLTRB(
+        AppSpacing.x5,
+        0,
+        AppSpacing.x5,
+        AppSpacing.x5,
+      ),
+      actionsPadding: const EdgeInsets.fromLTRB(
+        AppSpacing.x5,
+        0,
+        AppSpacing.x5,
+        AppSpacing.x5,
+      ),
+      title: Text('Trim animation', style: textTheme.titleLarge),
       content: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -109,7 +133,7 @@ class _AnimatedTrimDialogState extends State<_AnimatedTrimDialog> {
           onPressed: () => Navigator.of(context).pop(null),
           child: const Text('Cancel'),
         ),
-        TextButton(
+        FilledButton(
           key: animatedTrimConfirm,
           onPressed: _canConfirm
               ? () => Navigator.of(context).pop(

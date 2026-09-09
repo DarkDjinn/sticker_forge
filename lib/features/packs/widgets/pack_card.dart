@@ -44,7 +44,16 @@ class PackCard extends ConsumerWidget {
       excludeSemantics: true,
       child: Material(
         color: colors.surfaceRaised,
-        borderRadius: BorderRadius.circular(AppRadii.card),
+        elevation: 0,
+        shadowColor: Colors.transparent,
+        surfaceTintColor: Colors.transparent,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(AppRadii.card),
+          side: BorderSide(
+            color: colors.ink.withValues(alpha: 0.08),
+            width: 1,
+          ),
+        ),
         clipBehavior: Clip.antiAlias,
         child: InkWell(
           onTap: () => context.pushNamed(
@@ -263,11 +272,12 @@ class _InstallBadgeRow extends ConsumerWidget {
       )),
     );
 
+    final colors = context.colors;
     final badges = <Widget>[
       if (whatsapp.value == PackInstallState.installed)
-        const _InstallBadge(label: 'In WhatsApp'),
+        _InstallBadge(label: 'In WhatsApp', tint: colors.pop),
       if (whatsappBusiness.value == PackInstallState.installed)
-        const _InstallBadge(label: 'In WA Business'),
+        _InstallBadge(label: 'In WA Business', tint: colors.accent),
     ];
 
     if (badges.isEmpty) return const SizedBox.shrink();
@@ -284,26 +294,27 @@ class _InstallBadgeRow extends ConsumerWidget {
 }
 
 class _InstallBadge extends StatelessWidget {
-  const _InstallBadge({required this.label});
+  const _InstallBadge({required this.label, required this.tint});
 
   final String label;
+  final Color tint;
 
   @override
   Widget build(BuildContext context) {
-    final colors = context.colors;
     return Container(
       padding: const EdgeInsets.symmetric(
         horizontal: AppSpacing.x2,
         vertical: AppSpacing.x1,
       ),
       decoration: BoxDecoration(
-        color: colors.success.withValues(alpha: 0.12),
+        color: tint.withValues(alpha: 0.12),
         borderRadius: BorderRadius.circular(AppRadii.card),
       ),
       child: Text(
         label,
-        style: Theme.of(context).textTheme.labelSmall
-            ?.copyWith(color: colors.success),
+        style: Theme.of(context).textTheme.labelSmall?.copyWith(
+          color: context.colors.ink,
+        ),
       ),
     );
   }

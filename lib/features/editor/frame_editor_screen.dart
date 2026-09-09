@@ -302,41 +302,57 @@ class _FrameEditorScaffoldState extends ConsumerState<_FrameEditorScaffold> {
               ),
               SafeArea(
                 top: false,
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    _Timeline(
-                      session: session,
-                      controller: controller,
-                      trimStartMs: _displayStartMs,
-                      trimEndMs: _displayEndMs,
-                    ),
-                    _TrimBar(
-                      startMs: _displayStartMs,
-                      endMs: _displayEndMs,
-                      sliderValues: sliderValues,
-                      totalMs: session.project.totalDurationMs,
-                      enabled:
-                          session.project.totalDurationMs > 0 &&
-                          !session.isSaving &&
-                          !session.isPlaying,
-                      resetEnabled:
-                          session.isTrimmed || _previewIsNarrowed,
-                      onChanged: _onTrimChanged,
-                      onChangeEnd: (values) =>
-                          _onTrimChangeEnd(values, controller),
-                      onReset: () => _onResetTrim(controller),
-                    ),
-                    _ImageChrome(session: session, controller: controller),
-                    _ToolRail(session: session, controller: controller),
-                    SizedBox(
-                      height: panelHeight,
-                      child: _ToolPanel(
-                        session: session,
-                        controller: controller,
+                child: Material(
+                  color: context.colors.surfaceRaised,
+                  borderRadius: const BorderRadius.vertical(
+                    top: Radius.circular(AppRadii.sheet),
+                  ),
+                  clipBehavior: Clip.antiAlias,
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      border: Border(
+                        top: BorderSide(
+                          color: context.colors.ink.withValues(alpha: 0.06),
+                        ),
                       ),
                     ),
-                  ],
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        _Timeline(
+                          session: session,
+                          controller: controller,
+                          trimStartMs: _displayStartMs,
+                          trimEndMs: _displayEndMs,
+                        ),
+                        _TrimBar(
+                          startMs: _displayStartMs,
+                          endMs: _displayEndMs,
+                          sliderValues: sliderValues,
+                          totalMs: session.project.totalDurationMs,
+                          enabled:
+                              session.project.totalDurationMs > 0 &&
+                              !session.isSaving &&
+                              !session.isPlaying,
+                          resetEnabled:
+                              session.isTrimmed || _previewIsNarrowed,
+                          onChanged: _onTrimChanged,
+                          onChangeEnd: (values) =>
+                              _onTrimChangeEnd(values, controller),
+                          onReset: () => _onResetTrim(controller),
+                        ),
+                        _ImageChrome(session: session, controller: controller),
+                        _ToolRail(session: session, controller: controller),
+                        SizedBox(
+                          height: panelHeight,
+                          child: _ToolPanel(
+                            session: session,
+                            controller: controller,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
                 ),
               ),
             ],
@@ -415,7 +431,6 @@ class _Timeline extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final colors = context.colors;
     final frameCount = session.project.frames.length;
     final durationsMs = session.project.durationsMs;
     return SizedBox(
@@ -423,7 +438,10 @@ class _Timeline extends StatelessWidget {
       height: AppSizes.minTouchTarget + AppSpacing.x2,
       child: ListView.separated(
         scrollDirection: Axis.horizontal,
-        padding: const EdgeInsets.symmetric(horizontal: AppSpacing.x4),
+        padding: const EdgeInsets.symmetric(
+          horizontal: AppSpacing.x4,
+          vertical: AppSpacing.x1,
+        ),
         itemCount: frameCount,
         separatorBuilder: (context, index) =>
             const SizedBox(width: AppSpacing.x2),
@@ -437,16 +455,10 @@ class _Timeline extends StatelessWidget {
           );
           return Opacity(
             opacity: overlaps ? 1.0 : 0.4,
-            child: ChoiceChip(
-              key: frameEditorFrameKey(index),
-              label: Text('${index + 1}'),
+            child: _FrameWell(
+              index: index,
               selected: selected,
-              showCheckmark: false,
-              side: BorderSide(
-                color: selected ? colors.accent : colors.inkMuted,
-                width: selected ? 2 : 1,
-              ),
-              onSelected: (_) {
+              onTap: () {
                 if (session.isPlaying) controller.stopPlayback();
                 controller.selectFrame(index);
               },
@@ -603,47 +615,167 @@ class _ToolRail extends StatelessWidget {
     EditorTool.draw,
   };
 
+  static const _railItems = <({
+    EditorTool tool,
+    IconData icon,
+    String label,
+    Key key,
+  })>[
+    (
+      tool: EditorTool.transform,
+      icon: Icons.open_with,
+      label: 'Transform',
+      key: frameEditorTransformTool,
+    ),
+    (
+      tool: EditorTool.cutout,
+      icon: Icons.content_cut,
+      label: 'Cutout',
+      key: frameEditorCutoutTool,
+    ),
+    (
+      tool: EditorTool.outline,
+      icon: Icons.border_all,
+      label: 'Outline',
+      key: frameEditorOutlineTool,
+    ),
+    (
+      tool: EditorTool.draw,
+      icon: Icons.brush,
+      label: 'Draw',
+      key: frameEditorDrawTool,
+    ),
+  ];
+
   @override
   Widget build(BuildContext context) {
     final selected = _railTools.contains(session.tool)
         ? session.tool
         : EditorTool.cutout;
-    return Padding(
-      padding: const EdgeInsets.symmetric(
-        horizontal: AppSpacing.x4,
-        vertical: AppSpacing.x3,
+    return Material(
+      color: context.colors.surfaceRaised,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(
+          horizontal: AppSpacing.x4,
+          vertical: AppSpacing.x3,
+        ),
+        child: SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          child: Row(
+            children: [
+              for (var i = 0; i < _railItems.length; i++) ...[
+                if (i > 0) const SizedBox(width: AppSpacing.x2),
+                _ToolChip(
+                  toolKey: _railItems[i].key,
+                  icon: _railItems[i].icon,
+                  label: _railItems[i].label,
+                  selected: selected == _railItems[i].tool,
+                  onTap: () {
+                    if (session.isPlaying) controller.stopPlayback();
+                    controller.selectTool(_railItems[i].tool);
+                  },
+                ),
+              ],
+            ],
+          ),
+        ),
       ),
-      child: SingleChildScrollView(
-        scrollDirection: Axis.horizontal,
-        child: SegmentedButton<EditorTool>(
-          showSelectedIcon: false,
-          segments: const [
-            ButtonSegment(
-              value: EditorTool.transform,
-              label: Text('Transform', key: frameEditorTransformTool),
-              icon: Icon(Icons.open_with),
+    );
+  }
+}
+
+class _ToolChip extends StatelessWidget {
+  const _ToolChip({
+    required this.toolKey,
+    required this.icon,
+    required this.label,
+    required this.selected,
+    required this.onTap,
+  });
+
+  final Key toolKey;
+  final IconData icon;
+  final String label;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.colors;
+    final foreground = selected ? Colors.white : colors.ink;
+    return Material(
+      color: selected ? colors.accent : colors.surfaceRaised,
+      shape: StadiumBorder(
+        side: BorderSide(
+          color: selected ? colors.accent : colors.ink.withValues(alpha: 0.10),
+        ),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(
+            horizontal: AppSpacing.x3,
+            vertical: AppSpacing.x2,
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(icon, size: AppSpacing.x5, color: foreground),
+              const SizedBox(width: AppSpacing.x1),
+              Text(
+                label,
+                key: toolKey,
+                style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                  color: foreground,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _FrameWell extends StatelessWidget {
+  const _FrameWell({
+    required this.index,
+    required this.selected,
+    required this.onTap,
+  });
+
+  final int index;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.colors;
+    final foreground = selected ? Colors.white : colors.ink;
+    return Material(
+      color: selected ? colors.accent : colors.surface,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(AppRadii.chip),
+        side: BorderSide(
+          color: selected ? colors.accent : colors.ink.withValues(alpha: 0.10),
+        ),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        key: frameEditorFrameKey(index),
+        onTap: onTap,
+        child: SizedBox(
+          width: AppSizes.minTouchTarget,
+          height: AppSizes.minTouchTarget,
+          child: Center(
+            child: Text(
+              '${index + 1}',
+              style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                color: foreground,
+              ),
             ),
-            ButtonSegment(
-              value: EditorTool.cutout,
-              label: Text('Cutout', key: frameEditorCutoutTool),
-              icon: Icon(Icons.content_cut),
-            ),
-            ButtonSegment(
-              value: EditorTool.outline,
-              label: Text('Outline', key: frameEditorOutlineTool),
-              icon: Icon(Icons.border_all),
-            ),
-            ButtonSegment(
-              value: EditorTool.draw,
-              label: Text('Draw', key: frameEditorDrawTool),
-              icon: Icon(Icons.brush),
-            ),
-          ],
-          selected: {selected},
-          onSelectionChanged: (selection) {
-            if (session.isPlaying) controller.stopPlayback();
-            controller.selectTool(selection.first);
-          },
+          ),
         ),
       ),
     );

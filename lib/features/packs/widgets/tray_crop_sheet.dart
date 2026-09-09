@@ -109,9 +109,31 @@ class _TrayCropDialogState extends State<_TrayCropDialog> {
   @override
   Widget build(BuildContext context) {
     final colors = context.colors;
+    final textTheme = Theme.of(context).textTheme;
     return AlertDialog(
       key: packMetadataTrayCropSheet,
-      title: const Text('Crop tray icon'),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(AppRadii.sheet),
+      ),
+      titlePadding: const EdgeInsets.fromLTRB(
+        AppSpacing.x5,
+        AppSpacing.x5,
+        AppSpacing.x5,
+        AppSpacing.x3,
+      ),
+      contentPadding: const EdgeInsets.fromLTRB(
+        AppSpacing.x5,
+        0,
+        AppSpacing.x5,
+        AppSpacing.x5,
+      ),
+      actionsPadding: const EdgeInsets.fromLTRB(
+        AppSpacing.x5,
+        0,
+        AppSpacing.x5,
+        AppSpacing.x5,
+      ),
+      title: Text('Crop tray icon', style: textTheme.titleLarge),
       content: SizedBox(
         width: AppSpacing.x12 * 6,
         height: AppSpacing.x12 * 6,

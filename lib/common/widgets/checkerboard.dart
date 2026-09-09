@@ -4,7 +4,7 @@ import '../../app/theme/tokens.dart';
 
 /// Transparency checkerboard using the theme's checkerboardA/B tokens.
 class Checkerboard extends StatelessWidget {
-  const Checkerboard({super.key, this.cellSize = 8, this.child});
+  const Checkerboard({super.key, this.cellSize = AppSpacing.x2, this.child});
 
   final double cellSize;
   final Widget? child;

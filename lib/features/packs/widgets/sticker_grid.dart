@@ -13,7 +13,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../../../app/theme/tokens.dart';
-import '../../../common/widgets/checkerboard.dart';
 import '../../../common/widgets/die_cut_thumbnail.dart';
 import '../../../domain/models.dart';
 
@@ -24,6 +23,8 @@ const double _dragFeedbackScale = 1.06;
 const double _dragFeedbackOpacity = 0.9;
 const double _draggingOpacity = 0.3;
 const double _highlightBorderWidth = 2;
+const double _hairlineWidth = 1;
+const double _inkHairlineAlpha = 0.10;
 const String _addTileKeyValue = 'add-sticker-tile';
 const String _emptyHint = 'Add your first sticker — pick a photo';
 
@@ -202,11 +203,12 @@ class _StickerCell extends StatelessWidget {
                       ? Matrix4.translationValues(0, -AppSpacing.x1, 0)
                       : Matrix4.identity(),
                   decoration: BoxDecoration(
+                    color: colors.surfaceRaised,
                     borderRadius: BorderRadius.circular(AppRadii.card),
                     border: Border.all(
                       color: isTargeted
                           ? colors.accent
-                          : colors.accent.withValues(alpha: 0),
+                          : colors.ink.withValues(alpha: _inkHairlineAlpha),
                       width: _highlightBorderWidth,
                     ),
                   ),
@@ -373,9 +375,12 @@ class _AddStickerTile extends StatelessWidget {
           ),
           child: ClipRRect(
             borderRadius: BorderRadius.circular(AppRadii.card),
-            child: Checkerboard(
+            child: ColoredBox(
+              color: colors.surfaceRaised,
               child: CustomPaint(
-                painter: _DashedBorderPainter(color: colors.accent),
+                painter: _DashedBorderPainter(
+                  color: colors.ink.withValues(alpha: _inkHairlineAlpha),
+                ),
                 child: Center(
                   child: Icon(
                     Icons.add,
@@ -399,7 +404,7 @@ class _DashedBorderPainter extends CustomPainter {
 
   final Color color;
 
-  static const double strokeWidth = 2;
+  static const double strokeWidth = _hairlineWidth;
   static const double radius = AppRadii.card;
   static const double dashLength = AppSpacing.x2;
   static const double gapLength = AppSpacing.x1;

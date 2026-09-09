@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
-/// All color roles. Registered as a ThemeExtension so widgets read it from context.
+/// Die-cut studio tokens. Same role names as before — only values changed.
+/// Registered as a ThemeExtension so widgets read it from context.
 class AppColors extends ThemeExtension<AppColors> {
   final Color surface;
   final Color surfaceRaised;
@@ -26,29 +27,35 @@ class AppColors extends ThemeExtension<AppColors> {
     required this.checkerboardB,
   });
 
-  static const Color _accent = Color(0xFF5B4DFF);
-  static const Color _pop = Color(0xFFFF5D8F);
-  static const Color _success = Color(0xFF2E9E5B);
+  /// Hot sticker pink — primary actions, selected tools.
+  static const Color _accent = Color(0xFFFF2E63);
+
+  /// Acid lime — badges, FAB energy, highlights.
+  static const Color _pop = Color(0xFFB8F000);
+
+  static const Color _success = Color(0xFF1F9D55);
   static const Color _danger = Color(0xFFE5484D);
 
   static const AppColors light = AppColors(
-    surface: Color(0xFFF6F6F4),
-    surfaceRaised: Color(0xFFFFFFFF),
-    ink: Color(0xFF17181C),
-    inkMuted: Color(0xFF6B6E76),
+    surface: Color(0xFFF4EFE6),
+    surfaceRaised: Color(0xFFFFFCF7),
+    ink: Color(0xFF1A1410),
+    inkMuted: Color(0xFF6F655C),
     accent: _accent,
     pop: _pop,
     success: _success,
     danger: _danger,
-    checkerboardA: Color(0xFFECECF1),
-    checkerboardB: Color(0xFFF6F6F4),
+    checkerboardA: Color(0xFFE8E0D4),
+    checkerboardB: Color(0xFFF4EFE6),
   );
 
   static const AppColors dark = AppColors(
+    // Canvas + checkerboard stay on the verified darkroom values so
+    // artwork color tests and true-color editing do not drift.
     surface: Color(0xFF17181C),
-    surfaceRaised: Color(0xFF212228),
-    ink: Color(0xFFF2F2F5),
-    inkMuted: Color(0xFF9A9DA6),
+    surfaceRaised: Color(0xFF1C1916),
+    ink: Color(0xFFF6F0E8),
+    inkMuted: Color(0xFFA39A90),
     accent: _accent,
     pop: _pop,
     success: _success,
@@ -118,8 +125,13 @@ abstract final class AppSpacing {
 }
 
 abstract final class AppRadii {
-  static const double card = 16; // cards & sheets
-  static const double fab = 24;
+  static const double card = 20;
+  static const double fab = 28;
+  static const double sheet = 28;
+  static const double chip = 14;
+
+  /// Stadium / pill — primary buttons.
+  static const double pill = 999;
 }
 
 abstract final class AppSizes {

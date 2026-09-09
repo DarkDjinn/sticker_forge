@@ -200,9 +200,9 @@ class _TypographySamples extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final rows = <(String, TextStyle?, String)>[
-      ('28', textTheme.headlineLarge, 'Bricolage'),
-      ('22', textTheme.headlineMedium, 'Bricolage'),
-      ('17', textTheme.titleLarge, 'Schibsted'),
+      ('32', textTheme.headlineLarge, 'Bricolage'),
+      ('24', textTheme.headlineMedium, 'Bricolage'),
+      ('18', textTheme.titleLarge, 'Schibsted'),
       ('15', textTheme.bodyMedium, 'Schibsted'),
       ('13', textTheme.bodySmall, 'Schibsted'),
     ];
@@ -289,7 +289,9 @@ class _RadiiSamples extends StatelessWidget {
   Widget build(BuildContext context) {
     final textTheme = Theme.of(context).textTheme;
 
-    return Row(
+    return Wrap(
+      spacing: AppSpacing.x4,
+      runSpacing: AppSpacing.x4,
       children: [
         _RadiusBox(
           label: 'Card · ${AppRadii.card.toInt()}',
@@ -297,12 +299,33 @@ class _RadiiSamples extends StatelessWidget {
           color: colors.pop,
           textTheme: textTheme,
         ),
-        const SizedBox(width: AppSpacing.x4),
         _RadiusBox(
           label: 'FAB · ${AppRadii.fab.toInt()}',
           radius: AppRadii.fab,
           color: colors.success,
           textTheme: textTheme,
+        ),
+        _RadiusBox(
+          label: 'Sheet · ${AppRadii.sheet.toInt()}',
+          radius: AppRadii.sheet,
+          color: colors.accent,
+          textTheme: textTheme,
+        ),
+        _RadiusBox(
+          label: 'Chip · ${AppRadii.chip.toInt()}',
+          radius: AppRadii.chip,
+          color: colors.pop,
+          textTheme: textTheme,
+          width: AppSpacing.x10,
+          height: AppSpacing.x6,
+        ),
+        _RadiusBox(
+          label: 'Pill · stadium',
+          radius: AppRadii.pill,
+          color: colors.accent,
+          textTheme: textTheme,
+          width: AppSpacing.x12 * 1.5,
+          height: AppSpacing.x6,
         ),
       ],
     );
@@ -315,20 +338,24 @@ class _RadiusBox extends StatelessWidget {
     required this.radius,
     required this.color,
     required this.textTheme,
+    this.width = AppSpacing.x12,
+    this.height = AppSpacing.x12,
   });
 
   final String label;
   final double radius;
   final Color color;
   final TextTheme textTheme;
+  final double width;
+  final double height;
 
   @override
   Widget build(BuildContext context) {
     return Column(
       children: [
         Container(
-          width: AppSpacing.x12,
-          height: AppSpacing.x12,
+          width: width,
+          height: height,
           decoration: BoxDecoration(
             color: color,
             borderRadius: BorderRadius.circular(radius),
@@ -352,13 +379,13 @@ class _ButtonShowcase extends StatelessWidget {
       crossAxisAlignment: WrapCrossAlignment.center,
       children: [
         FilledButton(onPressed: () {}, child: const Text('Create pack')),
+        OutlinedButton(onPressed: () {}, child: const Text('Export pack')),
         TextButton(onPressed: () {}, child: const Text('Learn more')),
         FloatingActionButton(
           onPressed: () {},
           tooltip: 'Add sticker',
           child: const Icon(Icons.add),
         ),
-        const FilledButton(onPressed: null, child: Text('Unavailable')),
       ],
     );
   }

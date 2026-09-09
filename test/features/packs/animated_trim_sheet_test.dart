@@ -88,7 +88,7 @@ void main() {
       final session = await _openSheet(tester, totalMs);
 
       expect(
-        tester.widget<TextButton>(find.byKey(animatedTrimConfirm)).onPressed,
+        tester.widget<FilledButton>(find.byKey(animatedTrimConfirm)).onPressed,
         isNotNull,
       );
 
@@ -130,7 +130,7 @@ void main() {
       expect(find.text('799 ms'), findsOneWidget);
       expect(find.text('800 ms'), findsOneWidget);
       expect(
-        tester.widget<TextButton>(find.byKey(animatedTrimConfirm)).onPressed,
+        tester.widget<FilledButton>(find.byKey(animatedTrimConfirm)).onPressed,
         isNotNull,
       );
 
@@ -152,7 +152,7 @@ void main() {
       expect(find.text('0 ms'), findsOneWidget);
       expect(find.text('1 ms'), findsOneWidget);
       expect(
-        tester.widget<TextButton>(find.byKey(animatedTrimConfirm)).onPressed,
+        tester.widget<FilledButton>(find.byKey(animatedTrimConfirm)).onPressed,
         isNotNull,
       );
 

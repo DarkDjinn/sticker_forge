@@ -251,14 +251,38 @@ class _EditorScaffoldState extends ConsumerState<_EditorScaffold> {
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     _ImageChrome(args: args, session: session),
-                    _ToolRail(
-                      tool: session.tool,
-                      onSelect: controller.selectTool,
-                    ),
-                    SizedBox(
-                      key: const Key('editorToolPanelHeightBox'),
-                      height: panelHeight,
-                      child: _ToolPanel(args: args, session: session),
+                    ClipRRect(
+                      borderRadius: const BorderRadius.vertical(
+                        top: Radius.circular(AppRadii.sheet),
+                      ),
+                      child: ColoredBox(
+                        color: context.colors.surfaceRaised,
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            _ToolRail(
+                              tool: session.tool,
+                              onSelect: controller.selectTool,
+                            ),
+                            DecoratedBox(
+                              decoration: BoxDecoration(
+                                border: Border(
+                                  top: BorderSide(
+                                    color: context.colors.ink.withValues(
+                                      alpha: 0.06,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                              child: SizedBox(
+                                key: const Key('editorToolPanelHeightBox'),
+                                height: panelHeight,
+                                child: _ToolPanel(args: args, session: session),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
                     ),
                   ],
                 ),
@@ -285,10 +309,7 @@ class _EditorScaffoldState extends ConsumerState<_EditorScaffold> {
     );
   }
 
-  Future<void> _handleClose(
-    BuildContext context,
-    EditorSession session,
-  ) async {
+  Future<void> _handleClose(BuildContext context, EditorSession session) async {
     if (!session.isDirty) {
       context.pop();
       return;
@@ -341,52 +362,84 @@ class _ToolRail extends StatelessWidget {
   final EditorTool tool;
   final ValueChanged<EditorTool> onSelect;
 
+  static const _tools = <({EditorTool tool, String label, IconData icon})>[
+    (tool: EditorTool.transform, label: 'Transform', icon: Icons.open_with),
+    (tool: EditorTool.cutout, label: 'Cutout', icon: Icons.content_cut),
+    (tool: EditorTool.crop, label: 'Crop', icon: Icons.crop),
+    (tool: EditorTool.outline, label: 'Outline', icon: Icons.border_all),
+    (tool: EditorTool.text, label: 'Text', icon: Icons.text_fields),
+    (tool: EditorTool.draw, label: 'Draw', icon: Icons.brush),
+  ];
+
   @override
   Widget build(BuildContext context) {
-    return Padding(
+    return SingleChildScrollView(
+      key: const Key('editorToolRail'),
+      scrollDirection: Axis.horizontal,
       padding: const EdgeInsets.symmetric(
-        horizontal: AppSpacing.x4,
-        vertical: AppSpacing.x3,
+        horizontal: AppSpacing.x3,
+        vertical: AppSpacing.x1,
       ),
-      child: SingleChildScrollView(
-        scrollDirection: Axis.horizontal,
-        child: SegmentedButton<EditorTool>(
-          key: const Key('editorToolRail'),
-          showSelectedIcon: false,
-          segments: const [
-            ButtonSegment(
-              value: EditorTool.transform,
-              label: Text('Transform'),
-              icon: Icon(Icons.open_with),
-            ),
-            ButtonSegment(
-              value: EditorTool.cutout,
-              label: Text('Cutout'),
-              icon: Icon(Icons.content_cut),
-            ),
-            ButtonSegment(
-              value: EditorTool.crop,
-              label: Text('Crop'),
-              icon: Icon(Icons.crop),
-            ),
-            ButtonSegment(
-              value: EditorTool.outline,
-              label: Text('Outline'),
-              icon: Icon(Icons.border_all),
-            ),
-            ButtonSegment(
-              value: EditorTool.text,
-              label: Text('Text'),
-              icon: Icon(Icons.text_fields),
-            ),
-            ButtonSegment(
-              value: EditorTool.draw,
-              label: Text('Draw'),
-              icon: Icon(Icons.brush),
+      child: Row(
+        children: [
+          for (var i = 0; i < _tools.length; i++) ...[
+            if (i > 0) const SizedBox(width: AppSpacing.x1),
+            _ToolChip(
+              label: _tools[i].label,
+              icon: _tools[i].icon,
+              selected: tool == _tools[i].tool,
+              onTap: () {
+                if (tool != _tools[i].tool) onSelect(_tools[i].tool);
+              },
             ),
           ],
-          selected: {tool},
-          onSelectionChanged: (selection) => onSelect(selection.first),
+        ],
+      ),
+    );
+  }
+}
+
+/// Pill chip for one editor tool. Selected = accent fill + white icon/label.
+class _ToolChip extends StatelessWidget {
+  const _ToolChip({
+    required this.label,
+    required this.icon,
+    required this.selected,
+    required this.onTap,
+  });
+
+  final String label;
+  final IconData icon;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.colors;
+    final foreground = selected ? Colors.white : colors.ink;
+    return Material(
+      color: selected ? colors.accent : Colors.transparent,
+      borderRadius: BorderRadius.circular(AppRadii.pill),
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(AppRadii.pill),
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(minHeight: AppSizes.minTouchTarget),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: AppSpacing.x3),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(icon, size: AppSpacing.x5, color: foreground),
+                const SizedBox(width: AppSpacing.x2),
+                Text(
+                  label,
+                  style: Theme.of(context).textTheme.labelMedium
+                      ?.copyWith(color: foreground),
+                ),
+              ],
+            ),
+          ),
         ),
       ),
     );
@@ -570,14 +623,11 @@ class _CutoutPanelState extends ConsumerState<_CutoutPanel> {
           const SizedBox(height: AppSpacing.x3),
           OutlinedButton.icon(
             key: editorKeepComponentButton,
-            onPressed: () => controller.setKeepComponentArmed(
-              !session.keepComponentArmed,
-            ),
+            onPressed: () =>
+                controller.setKeepComponentArmed(!session.keepComponentArmed),
             icon: const Icon(Icons.filter_center_focus),
             label: Text(
-              session.keepComponentArmed
-                  ? 'Tap the part to keep'
-                  : 'Keep area',
+              session.keepComponentArmed ? 'Tap the part to keep' : 'Keep area',
             ),
           ),
         ],
@@ -764,9 +814,8 @@ class _TransformPanel extends ConsumerWidget {
             min: -1,
             max: 1,
             value: adjust.brightness.clamp(-1, 1),
-            onChanged: (value) => controller.setSubjectAdjust(
-              adjust.copyWith(brightness: value),
-            ),
+            onChanged: (value) =>
+                controller.setSubjectAdjust(adjust.copyWith(brightness: value)),
           ),
           Text('Contrast', style: Theme.of(context).textTheme.labelMedium),
           Slider(
@@ -783,9 +832,8 @@ class _TransformPanel extends ConsumerWidget {
             min: 0,
             max: 2,
             value: adjust.saturation.clamp(0, 2),
-            onChanged: (value) => controller.setSubjectAdjust(
-              adjust.copyWith(saturation: value),
-            ),
+            onChanged: (value) =>
+                controller.setSubjectAdjust(adjust.copyWith(saturation: value)),
           ),
           const SizedBox(height: AppSpacing.x2),
           OutlinedButton.icon(
@@ -1663,11 +1711,7 @@ class _PeelToSaveOverlayState extends State<_PeelToSaveOverlay>
 }
 
 class _LayersSheet extends ConsumerWidget {
-  const _LayersSheet({
-    super.key,
-    required this.args,
-    required this.controller,
-  });
+  const _LayersSheet({super.key, required this.args, required this.controller});
 
   final EditorArgs args;
   final EditorController controller;
@@ -1758,15 +1802,21 @@ class _SheetShell extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    // Drag handle + sheet radius come from bottomSheetTheme — no custom handle.
     return SafeArea(
       top: false,
       child: SingleChildScrollView(
-        padding: const EdgeInsets.all(AppSpacing.x5),
+        padding: const EdgeInsets.fromLTRB(
+          AppSpacing.x5,
+          AppSpacing.x4,
+          AppSpacing.x5,
+          AppSpacing.x5,
+        ),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           mainAxisSize: MainAxisSize.min,
           children: [
-            Text(title, style: Theme.of(context).textTheme.titleMedium),
+            Text(title, style: Theme.of(context).textTheme.titleLarge),
             const SizedBox(height: AppSpacing.x4),
             ...children,
           ],

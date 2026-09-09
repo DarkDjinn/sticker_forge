@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 
+import '../../app/theme/tokens.dart';
+
 const chatStickerPreview = Key('chatStickerPreview');
 const chatStickerPreviewToggle = Key('chatStickerPreviewToggle');
 
@@ -38,15 +40,20 @@ class ChatStickerPreview extends StatelessWidget {
           Align(
             alignment: Alignment.centerLeft,
             child: Container(
-              margin: const EdgeInsets.fromLTRB(12, 16, 48, 16),
-              padding: const EdgeInsets.all(8),
+              margin: const EdgeInsets.fromLTRB(
+                AppSpacing.x3,
+                AppSpacing.x4,
+                AppSpacing.x12,
+                AppSpacing.x4,
+              ),
+              padding: const EdgeInsets.all(AppSpacing.x2),
               decoration: BoxDecoration(
                 color: bubble,
                 borderRadius: const BorderRadius.only(
-                  topLeft: Radius.circular(16),
-                  topRight: Radius.circular(16),
-                  bottomLeft: Radius.circular(4),
-                  bottomRight: Radius.circular(16),
+                  topLeft: Radius.circular(AppSpacing.x4),
+                  topRight: Radius.circular(AppSpacing.x4),
+                  bottomLeft: Radius.circular(AppSpacing.x1),
+                  bottomRight: Radius.circular(AppSpacing.x4),
                 ),
               ),
               child: child,

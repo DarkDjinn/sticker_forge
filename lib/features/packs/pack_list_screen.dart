@@ -29,7 +29,10 @@ class PackListScreen extends ConsumerWidget {
 
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Stickers'),
+        title: Text(
+          'Stickers',
+          style: Theme.of(context).textTheme.headlineMedium,
+        ),
         actions: [
           IconButton(
             key: packListThemeToggle,
@@ -90,26 +93,38 @@ class _PackGrid extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final showLimitBanner = packs.length >= StickerSpecs.softMaxPacksPerApp;
+    final colors = context.colors;
+    final textTheme = Theme.of(context).textTheme;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         if (showLimitBanner)
-          const Padding(
+          Padding(
             key: packListPackLimitBanner,
-            padding: EdgeInsets.fromLTRB(
-              AppSpacing.x4,
-              AppSpacing.x4,
-              AppSpacing.x4,
+            padding: const EdgeInsets.fromLTRB(
+              AppSpacing.x5,
+              AppSpacing.x5,
+              AppSpacing.x5,
               0,
             ),
-            child: Text(
-              'WhatsApp suggests at most 10 packs in one app — you can still add more.',
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                color: colors.surfaceRaised,
+                borderRadius: BorderRadius.circular(AppRadii.card),
+              ),
+              child: Padding(
+                padding: const EdgeInsets.all(AppRadii.card),
+                child: Text(
+                  'WhatsApp suggests at most 10 packs in one app — you can still add more.',
+                  style: textTheme.bodyMedium?.copyWith(color: colors.inkMuted),
+                ),
+              ),
             ),
           ),
         Expanded(
           child: GridView.builder(
-            padding: const EdgeInsets.all(AppSpacing.x4),
+            padding: const EdgeInsets.all(AppSpacing.x5),
             gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
               maxCrossAxisExtent: 220,
               mainAxisSpacing: AppSpacing.x4,
@@ -155,14 +170,14 @@ class _EmptyState extends StatelessWidget {
           mainAxisSize: MainAxisSize.min,
           children: [
             SizedBox(
-              width: AppSpacing.x12 * 2,
-              height: AppSpacing.x12 * 2,
+              width: AppSpacing.x12 * 3,
+              height: AppSpacing.x12 * 3,
               child: DieCutThumbnail(
                 seedId: 'empty-state-illustration',
                 child: Center(
                   child: Icon(
                     Icons.auto_awesome,
-                    size: AppSpacing.x10,
+                    size: AppSpacing.x12,
                     color: colors.accent,
                   ),
                 ),
@@ -172,6 +187,12 @@ class _EmptyState extends StatelessWidget {
             Text(
               'Make your first sticker',
               style: textTheme.headlineMedium,
+              textAlign: TextAlign.center,
+            ),
+            const SizedBox(height: AppSpacing.x3),
+            Text(
+              'Cut from photos. Send the pack to WhatsApp.',
+              style: textTheme.bodyLarge?.copyWith(color: colors.inkMuted),
               textAlign: TextAlign.center,
             ),
             const SizedBox(height: AppSpacing.x6),

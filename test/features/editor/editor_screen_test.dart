@@ -526,17 +526,31 @@ void main() {
           sourcePng: sourcePng,
         );
 
-        final rail = tester.widget<SegmentedButton<EditorTool>>(
-          find.byKey(const Key('editorToolRail')),
-        );
-        expect(rail.segments.map((segment) => segment.value), [
-          EditorTool.transform,
-          EditorTool.cutout,
-          EditorTool.crop,
-          EditorTool.outline,
-          EditorTool.text,
-          EditorTool.draw,
-        ]);
+        final rail = find.byKey(const Key('editorToolRail'));
+        expect(rail, findsOneWidget);
+        const labels = [
+          'Transform',
+          'Cutout',
+          'Crop',
+          'Outline',
+          'Text',
+          'Draw',
+        ];
+        final labelXs = [
+          for (final label in labels)
+            tester
+                .getTopLeft(
+                  find.descendant(of: rail, matching: find.text(label)),
+                )
+                .dx,
+        ];
+        for (var i = 1; i < labelXs.length; i++) {
+          expect(
+            labelXs[i],
+            greaterThan(labelXs[i - 1]),
+            reason: '${labels[i]} should sit to the right of ${labels[i - 1]}',
+          );
+        }
 
         await tester.tap(find.text('Crop'));
         await tester.pump();
@@ -815,31 +829,25 @@ void main() {
   });
 
   group('editor chrome', () {
-    testWidgets(
-      'tapping Chat preview wraps the canvas in ChatStickerPreview',
-      (tester) async {
-        await _pumpEditor(
-          tester,
-          tempDir: tempDir,
-          db: db,
-          sourcePng: sourcePng,
-        );
+    testWidgets('tapping Chat preview wraps the canvas in ChatStickerPreview', (
+      tester,
+    ) async {
+      await _pumpEditor(tester, tempDir: tempDir, db: db, sourcePng: sourcePng);
 
-        expect(find.byKey(editorChatPreviewButton), findsOneWidget);
-        expect(find.byKey(chatStickerPreview), findsNothing);
-        expect(find.byKey(editorLayersButton), findsOneWidget);
-        expect(find.byKey(const Key('editorUndoButton')), findsOneWidget);
-        expect(find.byKey(const Key('editorSaveButton')), findsOneWidget);
+      expect(find.byKey(editorChatPreviewButton), findsOneWidget);
+      expect(find.byKey(chatStickerPreview), findsNothing);
+      expect(find.byKey(editorLayersButton), findsOneWidget);
+      expect(find.byKey(const Key('editorUndoButton')), findsOneWidget);
+      expect(find.byKey(const Key('editorSaveButton')), findsOneWidget);
 
-        await tester.tap(find.byKey(editorChatPreviewButton));
-        await tester.pump();
+      await tester.tap(find.byKey(editorChatPreviewButton));
+      await tester.pump();
 
-        expect(find.byKey(chatStickerPreview), findsOneWidget);
-        expect(find.byType(EditorCanvas), findsOneWidget);
+      expect(find.byKey(chatStickerPreview), findsOneWidget);
+      expect(find.byType(EditorCanvas), findsOneWidget);
 
-        await _endTest(tester);
-      },
-    );
+      await _endTest(tester);
+    });
 
     testWidgets(
       'the Transform panel exposes align-center and the three adjust sliders',
@@ -860,7 +868,10 @@ void main() {
         expect(find.byKey(editorAdjustContrastSlider), findsOneWidget);
         expect(find.byKey(editorAdjustSaturationSlider), findsOneWidget);
         expect(find.text('Flip horizontal'), findsOneWidget);
-        expect(find.byKey(const Key('editorResetTransformButton')), findsOneWidget);
+        expect(
+          find.byKey(const Key('editorResetTransformButton')),
+          findsOneWidget,
+        );
 
         await _endTest(tester);
       },
@@ -907,7 +918,10 @@ void main() {
       await tester.pump(const Duration(milliseconds: 50));
 
       expect(find.byType(EditorColorPickerButton), findsOneWidget);
-      expect(find.byKey(const Key('editorOutlineEnabledSwitch')), findsOneWidget);
+      expect(
+        find.byKey(const Key('editorOutlineEnabledSwitch')),
+        findsOneWidget,
+      );
 
       await _endTest(tester);
     });
@@ -1144,10 +1158,7 @@ void main() {
 
         await tester.tap(find.byKey(const Key('editorSaveButton')));
         await tester.pump();
-        await _settle(
-          tester,
-          () => harness.session().lastEncodedBytes != null,
-        );
+        await _settle(tester, () => harness.session().lastEncodedBytes != null);
         await tester.pump();
 
         expect(harness.session().lastEncodedBytes, greaterThan(0));

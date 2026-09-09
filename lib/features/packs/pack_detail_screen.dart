@@ -899,9 +899,11 @@ class _StickerSheetState extends ConsumerState<_StickerSheet> {
         TextField(
           key: stickerSheetEmojisField,
           controller: _emojisController,
-          decoration: const InputDecoration(
+          decoration: InputDecoration(
             labelText: 'Emoji',
             hintText: 'Up to 3 emoji',
+            fillColor: colors.surface,
+            filled: true,
           ),
           textInputAction: TextInputAction.next,
         ),
@@ -909,7 +911,11 @@ class _StickerSheetState extends ConsumerState<_StickerSheet> {
         TextField(
           key: stickerSheetAccessibilityField,
           controller: _accessibilityController,
-          decoration: const InputDecoration(labelText: 'Accessibility text'),
+          decoration: InputDecoration(
+            labelText: 'Accessibility text',
+            fillColor: colors.surface,
+            filled: true,
+          ),
           maxLength: accessibilityMaxLength,
           textInputAction: TextInputAction.done,
         ),
@@ -1121,20 +1127,34 @@ class _AddStickerOption extends StatelessWidget {
     return Semantics(
       button: true,
       label: label,
-      child: InkWell(
-        onTap: onTap,
+      child: Material(
+        color: colors.surface,
         borderRadius: BorderRadius.circular(AppRadii.card),
-        child: Padding(
-          padding: const EdgeInsets.symmetric(
-            vertical: AppSpacing.x3,
-            horizontal: AppSpacing.x1,
-          ),
-          child: Row(
-            children: [
-              Icon(icon, color: colors.accent),
-              const SizedBox(width: AppSpacing.x3),
-              Text(label, style: Theme.of(context).textTheme.bodyLarge),
-            ],
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: onTap,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(
+              vertical: AppSpacing.x3,
+              horizontal: AppSpacing.x3,
+            ),
+            child: Row(
+              children: [
+                DecoratedBox(
+                  decoration: BoxDecoration(
+                    color: colors.accent.withValues(alpha: 0.14),
+                    shape: BoxShape.circle,
+                  ),
+                  child: SizedBox(
+                    width: AppSpacing.x10,
+                    height: AppSpacing.x10,
+                    child: Center(child: Icon(icon, color: colors.accent)),
+                  ),
+                ),
+                const SizedBox(width: AppSpacing.x3),
+                Text(label, style: Theme.of(context).textTheme.bodyLarge),
+              ],
+            ),
           ),
         ),
       ),
@@ -1325,6 +1345,10 @@ class _TargetButtonState extends ConsumerState<_TargetButton> {
               ? () => _handleTap(isUpdate: true)
               : null,
           style: OutlinedButton.styleFrom(
+            minimumSize: const Size(
+              double.infinity,
+              AppSizes.minTouchTarget,
+            ),
             foregroundColor: colors.success,
             disabledForegroundColor: colors.inkMuted,
             side: BorderSide(
@@ -1342,6 +1366,7 @@ class _TargetButtonState extends ConsumerState<_TargetButton> {
       child: FilledButton(
         onPressed: widget.installable ? () => _handleTap() : null,
         style: FilledButton.styleFrom(
+          minimumSize: const Size(double.infinity, AppSizes.minTouchTarget),
           disabledBackgroundColor: colors.surfaceRaised,
           disabledForegroundColor: colors.inkMuted,
         ),
@@ -1515,7 +1540,8 @@ class _SheetShell extends StatelessWidget {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           mainAxisSize: MainAxisSize.min,
           children: [
-            Text(title, style: Theme.of(context).textTheme.titleMedium),
+            const SizedBox(height: AppSpacing.x2),
+            Text(title, style: Theme.of(context).textTheme.titleLarge),
             const SizedBox(height: AppSpacing.x4),
             ...children,
           ],

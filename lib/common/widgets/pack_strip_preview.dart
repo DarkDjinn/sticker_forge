@@ -1,9 +1,12 @@
 import 'package:flutter/material.dart';
 
+import '../../app/theme/tokens.dart';
+
 const packStripPreview = Key('packStripPreview');
 
-const _lightStripBackground = Color(0xFFF0F0F0);
-const _darkStripBackground = Color(0xFF1F2C34);
+const double _stripHeight = 80;
+const double _hairlineWidth = 1;
+const double _inkHairlineAlpha = 0.10;
 
 /// Horizontal WhatsApp-like sticker-picker strip: optional tray, then tiles.
 ///
@@ -16,16 +19,25 @@ class PackStripPreview extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-    final background = isDark ? _darkStripBackground : _lightStripBackground;
+    final colors = context.colors;
+    final hairline = BorderSide(
+      color: colors.ink.withValues(alpha: _inkHairlineAlpha),
+      width: _hairlineWidth,
+    );
 
     return Container(
       key: packStripPreview,
-      height: 80,
-      color: background,
+      height: _stripHeight,
+      decoration: BoxDecoration(
+        color: colors.surfaceRaised,
+        border: Border(top: hairline, bottom: hairline),
+      ),
       child: ListView(
         scrollDirection: Axis.horizontal,
-        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+        padding: const EdgeInsets.symmetric(
+          horizontal: AppSpacing.x2,
+          vertical: AppSpacing.x2,
+        ),
         children: [?tray, ...tiles],
       ),
     );
