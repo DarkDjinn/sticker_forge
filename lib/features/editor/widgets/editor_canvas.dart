@@ -511,14 +511,21 @@ class _EditorCanvasSurfaceState extends State<_EditorCanvasSurface> {
                           _handleScaleStart(details, viewport),
                       onScaleUpdate: (details) =>
                           _handleScaleUpdate(details, viewport),
-                      // Only the text tool registers a tap recogniser.
-                      // Image resolves taps on pointer-up (see
-                      // [_imageTapCandidate]) so a drag's [onScaleStart]
-                      // is not delayed. Draw and cutout leave the
-                      // recogniser out so a tap-dab is a real stroke.
+                    // Only text and armed cutout register a tap
+                    // recogniser. Image resolves taps on pointer-up
+                    // (see [_imageTapCandidate]) so a drag's
+                    // [onScaleStart] is not delayed. Draw and unarmed
+                    // cutout leave the recogniser out so a tap-dab is
+                    // a real stroke.
                       onTapUp: widget.session.tool == EditorTool.text
                           ? (details) =>
                                 _handleTextTap(details.localPosition, viewport)
+                          : widget.session.tool == EditorTool.cutout &&
+                                widget.session.keepComponentArmed
+                          ? (details) => _handleKeepComponentTap(
+                              details.localPosition,
+                              viewport,
+                            )
                           : null,
                       child: CustomPaint(
                         size: viewport,
@@ -598,10 +605,13 @@ class _EditorCanvasSurfaceState extends State<_EditorCanvasSurface> {
   void _handlePointerDown(PointerDownEvent event) {
     _activePointers++;
     // Draw has the same extra-tap exemption as text: a tap-dab must not
-    // be stolen by [_imageTapCandidate].
+    // be stolen by [_imageTapCandidate]. Armed keep-area taps map onto
+    // the already-selected subject, so they skip extra hit-testing too.
     if (_activePointers == 1 &&
         widget.session.tool != EditorTool.text &&
-        widget.session.tool != EditorTool.draw) {
+        widget.session.tool != EditorTool.draw &&
+        !(widget.session.keepComponentArmed &&
+            widget.session.tool == EditorTool.cutout)) {
       _imageTapCandidate = event.localPosition;
     } else {
       _imageTapCandidate = null;
@@ -838,6 +848,9 @@ class _EditorCanvasSurfaceState extends State<_EditorCanvasSurface> {
   ) {
     switch (widget.session.tool) {
       case EditorTool.cutout:
+        if (widget.session.keepComponentArmed) {
+          return pointerCount > 1 ? _GestureMode.viewport : _GestureMode.none;
+        }
         return pointerCount > 1 ? _GestureMode.viewport : _GestureMode.brush;
       case EditorTool.transform:
         if (onRotateHandle) return _GestureMode.rotateSubject;
@@ -1414,6 +1427,30 @@ class _EditorCanvasSurfaceState extends State<_EditorCanvasSurface> {
       _rotateStartRotation = null;
       _clearRotationSnap();
     });
+  }
+
+  void _handleKeepComponentTap(Offset localPoint, Size viewport) {
+    if (widget.session.tool != EditorTool.cutout ||
+        !widget.session.keepComponentArmed) {
+      return;
+    }
+    final extra = _selectedExtra();
+    final geometry = extra == null
+        ? SubjectGeometry.of(widget.session.project, widget.session.sourceImage)
+        : SubjectGeometry(
+            sourceWidth: extra.sourceImage.width,
+            sourceHeight: extra.sourceImage.height,
+            cropRect: extra.subject.cropRect,
+            transform: extra.subject.transform,
+          );
+    if (!geometry.isInvertible) return;
+    final source = geometry.canvasToSource(_toCanvas(localPoint, viewport));
+    unawaited(
+      widget.controller.keepSelectedMaskComponent(
+        source.dx.round(),
+        source.dy.round(),
+      ),
+    );
   }
 
   void _handleTextTap(Offset localPoint, Size viewport) {

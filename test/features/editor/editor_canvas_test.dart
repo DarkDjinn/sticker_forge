@@ -2017,6 +2017,67 @@ void main() {
     await _endTest(tester);
   });
 
+  testWidgets(
+    'an armed cutout tap keeps a mask island and does not bake a stroke',
+    (tester) async {
+      final harness = await pumpCanvas(tester, autoMask: _blockMask());
+      harness.controller.selectTool(EditorTool.cutout);
+      harness.controller.setKeepComponentArmed(true);
+      await tester.pump();
+
+      expect(harness.session.tool, EditorTool.cutout);
+      expect(harness.session.keepComponentArmed, isTrue);
+      expect(harness.session.maskImage, isNotNull);
+
+      final before = await _maskBytesOf(tester, harness.session.maskImage!);
+      expect(before[_pixel(4, 4)], 255);
+      expect(before[_pixel(0, 0)], 0);
+
+      await tester.tapAt(const Offset(256, 256));
+      await tester.pump();
+      await settle(tester, () => !harness.session.keepComponentArmed);
+
+      expect(harness.session.keepComponentArmed, isFalse);
+      expect(harness.session.canUndo, isTrue);
+
+      final after = await _maskBytesOf(tester, harness.session.maskImage!);
+      // A brush dab at the canvas centre would erase source (4,4). Keep
+      // of the middle island leaves that pixel kept.
+      expect(after[_pixel(4, 4)], 255);
+      expect(after[_pixel(3, 3)], 255);
+      expect(after[_pixel(0, 0)], 0);
+
+      await _endTest(tester);
+    },
+  );
+
+  testWidgets(
+    'an armed cutout drag does not bake a stroke or keep an island',
+    (tester) async {
+      final harness = await pumpCanvas(tester, autoMask: _blockMask());
+      harness.controller.selectTool(EditorTool.cutout);
+      harness.controller.setKeepComponentArmed(true);
+      await tester.pump();
+
+      final before = await _maskBytesOf(tester, harness.session.maskImage!);
+
+      final gesture = await tester.startGesture(const Offset(128, 256));
+      await tester.pump();
+      await gesture.moveTo(const Offset(384, 256));
+      await tester.pump();
+      await gesture.up();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 16));
+
+      expect(harness.session.keepComponentArmed, isTrue);
+      expect(harness.session.canUndo, isFalse);
+      final after = await _maskBytesOf(tester, harness.session.maskImage!);
+      expect(after, before);
+
+      await _endTest(tester);
+    },
+  );
+
   testWidgets('a restore stroke with no cutout stays a no-op', (tester) async {
     final harness = await pumpCanvas(tester);
     harness.controller.setBrushMode(BrushMode.restore);

@@ -1535,6 +1535,57 @@ void main() {
       },
     );
 
+    test('setKeepComponentArmed publishes without a history entry', () async {
+      final container = buildContainer(_FakeSegmentationService());
+      final args = newStickerArgs();
+      final controller = await openEditor(container, args);
+
+      expect(sessionOf(container, args).keepComponentArmed, isFalse);
+      expect(sessionOf(container, args).canUndo, isFalse);
+
+      controller.setKeepComponentArmed(true);
+      var session = sessionOf(container, args);
+      expect(session.keepComponentArmed, isTrue);
+      expect(session.canUndo, isFalse);
+
+      controller.setKeepComponentArmed(false);
+      session = sessionOf(container, args);
+      expect(session.keepComponentArmed, isFalse);
+      expect(session.canUndo, isFalse);
+    });
+
+    test('rememberEncodedBytes publishes without a history entry', () async {
+      final container = buildContainer(_FakeSegmentationService());
+      final args = newStickerArgs();
+      final controller = await openEditor(container, args);
+
+      expect(sessionOf(container, args).lastEncodedBytes, isNull);
+
+      controller.rememberEncodedBytes(1420);
+      final session = sessionOf(container, args);
+      expect(session.lastEncodedBytes, 1420);
+      expect(session.canUndo, isFalse);
+    });
+
+    test('keepSelectedMaskComponent disarms keep-component', () async {
+      final baseMask = _patternMask(_sourceSide * _sourceSide);
+      final segmentation = _FakeSegmentationService(
+        available: true,
+        onSegment: (rgba, width, height) async =>
+            SegmentationResult(mask: baseMask, width: width, height: height),
+      );
+      final container = buildContainer(segmentation);
+      final args = newStickerArgs();
+      final controller = await openEditor(container, args);
+      await settle(container, args);
+
+      controller.setKeepComponentArmed(true);
+      expect(sessionOf(container, args).keepComponentArmed, isTrue);
+
+      await controller.keepSelectedMaskComponent(0, 0);
+      expect(sessionOf(container, args).keepComponentArmed, isFalse);
+    });
+
     test(
       'duplicateSelectedLayer throws when only the primary is selected',
       () async {

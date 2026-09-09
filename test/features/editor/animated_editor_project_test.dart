@@ -1,6 +1,7 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sticker_forge/features/editor/animated_editor_project.dart';
 import 'package:sticker_forge/features/editor/editor_project.dart';
+import 'package:sticker_forge/features/editor/playback_mode.dart';
 
 void main() {
   test('asset names are zero-padded', () {
@@ -478,5 +479,78 @@ void main() {
       ),
       throwsFormatException,
     );
+  });
+
+  test('encode/decode round-trips playback mode and speed', () {
+    final original = AnimatedEditorProject(
+      durationsMs: const [80, 120],
+      frames: [
+        FrameEditState(sourceImageName: animatedFrameAssetName(0)),
+        FrameEditState(sourceImageName: animatedFrameAssetName(1)),
+      ],
+      playbackMode: PlaybackMode.reverse,
+      playbackSpeed: 2.0,
+    );
+    final decoded = AnimatedEditorProject.decode(original.encode());
+    expect(decoded.playbackMode, PlaybackMode.reverse);
+    expect(decoded.playbackSpeed, 2.0);
+    expect(decoded.schemaVersion, 1);
+  });
+
+  test('legacy JSON without playback keys decodes as forward at 1.0', () {
+    const encoded = '''
+{
+  "kind": "animated_frames",
+  "schema_version": 1,
+  "durations_ms": [100, 100],
+  "frames": [
+    {"source_image_name": "frame_000.png"},
+    {"source_image_name": "frame_001.png"}
+  ]
+}''';
+    final decoded = AnimatedEditorProject.decode(encoded);
+    expect(decoded.playbackMode, PlaybackMode.forward);
+    expect(decoded.playbackSpeed, 1.0);
+  });
+
+  test('reverse slicedForExport reverses frames but encode keeps original order', () {
+    final project = AnimatedEditorProject(
+      durationsMs: const [100, 100, 100, 100],
+      frames: [
+        FrameEditState(sourceImageName: animatedFrameAssetName(0)),
+        FrameEditState(sourceImageName: animatedFrameAssetName(1)),
+        FrameEditState(sourceImageName: animatedFrameAssetName(2)),
+        FrameEditState(sourceImageName: animatedFrameAssetName(3)),
+      ],
+      playbackMode: PlaybackMode.reverse,
+    );
+    expect(project.isTrimmed, isFalse);
+    expect(identical(project.slicedForExport(), project), isFalse);
+
+    final sliced = project.slicedForExport();
+    expect(
+      sliced.frames.map((f) => f.sourceImageName),
+      [
+        'frame_003.png',
+        'frame_002.png',
+        'frame_001.png',
+        'frame_000.png',
+      ],
+    );
+    expect(sliced.playbackMode, PlaybackMode.forward);
+    expect(sliced.playbackSpeed, 1.0);
+    expect(sliced.isTrimmed, isFalse);
+
+    final encoded = AnimatedEditorProject.decode(project.encode());
+    expect(
+      encoded.frames.map((f) => f.sourceImageName),
+      [
+        'frame_000.png',
+        'frame_001.png',
+        'frame_002.png',
+        'frame_003.png',
+      ],
+    );
+    expect(encoded.playbackMode, PlaybackMode.reverse);
   });
 }

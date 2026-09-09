@@ -25,6 +25,8 @@ import 'package:sticker_forge/features/editor/editor_screen.dart'
 import 'package:sticker_forge/features/editor/editor_state.dart';
 import 'package:sticker_forge/features/editor/frame_editor_screen.dart';
 import 'package:sticker_forge/features/editor/mask_ops.dart';
+import 'package:sticker_forge/features/editor/playback_mode.dart';
+import 'package:sticker_forge/features/editor/widgets/export_size_meter.dart';
 import 'package:sticker_forge/features/editor/widgets/frame_editor_canvas.dart';
 
 const String _packId = 'pack-1';
@@ -60,6 +62,11 @@ AnimatedEditorSession _session({
   int? trimEndMs,
   List<ImageSubject> imageSubjects = const [],
   String? selectedImageSubjectId,
+  int? lastEncodedBytes,
+  bool onionSkinEnabled = false,
+  bool keepComponentArmed = false,
+  PlaybackMode playbackMode = PlaybackMode.forward,
+  double playbackSpeed = 1.0,
 }) {
   return AnimatedEditorSession(
     project: AnimatedEditorProject(
@@ -75,6 +82,8 @@ AnimatedEditorSession _session({
       trimStartMs: trimStartMs,
       trimEndMs: trimEndMs,
       imageSubjects: imageSubjects,
+      playbackMode: playbackMode,
+      playbackSpeed: playbackSpeed,
     ),
     frameIndex: 0,
     frameImage: frameImage,
@@ -88,6 +97,9 @@ AnimatedEditorSession _session({
     isDirty: isDirty,
     isSaving: false,
     selectedImageSubjectId: selectedImageSubjectId,
+    lastEncodedBytes: lastEncodedBytes,
+    onionSkinEnabled: onionSkinEnabled,
+    keepComponentArmed: keepComponentArmed,
   );
 }
 
@@ -120,6 +132,10 @@ class _FakeAnimatedEditorController extends AnimatedEditorController {
   final setTrimRangeCalls = <({int startMs, int endMs})>[];
   int resetTrimCalls = 0;
   final extraVisibleOnCurrentFrameCalls = <bool>[];
+  final playbackModes = <PlaybackMode>[];
+  final playbackSpeeds = <double>[];
+  final onionSkinEnabledCalls = <bool>[];
+  final keepComponentArmedCalls = <bool>[];
 
   void _emit(AnimatedEditorSession next) {
     _session = next;
@@ -144,6 +160,10 @@ class _FakeAnimatedEditorController extends AnimatedEditorController {
     DrawBrushKind? drawBrushKind,
     double? drawBrushWidth,
     int? drawColorArgb,
+    int? lastEncodedBytes,
+    bool updateLastEncodedBytes = false,
+    bool? onionSkinEnabled,
+    bool? keepComponentArmed,
   }) {
     return AnimatedEditorSession(
       project: project ?? _session.project,
@@ -167,6 +187,11 @@ class _FakeAnimatedEditorController extends AnimatedEditorController {
       drawBrushKind: drawBrushKind ?? _session.drawBrushKind,
       drawBrushWidth: drawBrushWidth ?? _session.drawBrushWidth,
       drawColorArgb: drawColorArgb ?? _session.drawColorArgb,
+      lastEncodedBytes: updateLastEncodedBytes
+          ? lastEncodedBytes
+          : _session.lastEncodedBytes,
+      onionSkinEnabled: onionSkinEnabled ?? _session.onionSkinEnabled,
+      keepComponentArmed: keepComponentArmed ?? _session.keepComponentArmed,
     );
   }
 
@@ -344,6 +369,30 @@ class _FakeAnimatedEditorController extends AnimatedEditorController {
         isDirty: true,
       ),
     );
+  }
+
+  @override
+  void setPlaybackMode(PlaybackMode mode) {
+    playbackModes.add(mode);
+    _emit(_copy(project: _session.project.copyWith(playbackMode: mode)));
+  }
+
+  @override
+  void setPlaybackSpeed(double speed) {
+    playbackSpeeds.add(speed);
+    _emit(_copy(project: _session.project.copyWith(playbackSpeed: speed)));
+  }
+
+  @override
+  void setOnionSkinEnabled(bool enabled) {
+    onionSkinEnabledCalls.add(enabled);
+    _emit(_copy(onionSkinEnabled: enabled));
+  }
+
+  @override
+  void setKeepComponentArmed(bool armed) {
+    keepComponentArmedCalls.add(armed);
+    _emit(_copy(keepComponentArmed: armed));
   }
 
   @override
@@ -818,6 +867,75 @@ void main() {
       await tester.pump();
 
       expect(harness.controller.selectedImageSubjectIds, ['extra-b']);
+
+      await _endTest(tester);
+    },
+  );
+
+  testWidgets(
+    'playback mode, speed, onion, and keep keys are in a loaded session',
+    (tester) async {
+      await _pumpFrameEditor(tester, frameImage: frameImage);
+
+      expect(find.byKey(frameEditorPlaybackMode), findsOneWidget);
+      expect(find.byKey(frameEditorPlaybackSpeed), findsOneWidget);
+      expect(find.byKey(frameEditorOnionSkinToggle), findsOneWidget);
+      expect(find.byKey(frameEditorKeepComponentButton), findsOneWidget);
+      expect(find.text('Forward'), findsOneWidget);
+      expect(find.text('Reverse'), findsOneWidget);
+      expect(find.text('Boomerang'), findsOneWidget);
+      expect(find.text('0.5×'), findsOneWidget);
+      expect(find.text('1×'), findsOneWidget);
+      expect(find.text('1.5×'), findsOneWidget);
+      expect(find.text('2×'), findsOneWidget);
+      expect(find.text('Keep area'), findsOneWidget);
+
+      await _endTest(tester);
+    },
+  );
+
+  testWidgets(
+    'export size meter shows 142 / 500 KB when lastEncodedBytes is set',
+    (tester) async {
+      await _pumpFrameEditor(
+        tester,
+        frameImage: frameImage,
+        session: _session(
+          frameImage: frameImage,
+          lastEncodedBytes: 142 * 1024,
+        ),
+      );
+
+      expect(find.byKey(exportSizeMeterKey), findsOneWidget);
+      expect(find.text('142 / 500 KB'), findsOneWidget);
+
+      await _endTest(tester);
+    },
+  );
+
+  testWidgets(
+    'playback, onion, and keep controls record controller calls',
+    (tester) async {
+      final harness = await _pumpFrameEditor(tester, frameImage: frameImage);
+
+      await tester.tap(find.text('Reverse'));
+      await tester.pump();
+      expect(harness.controller.playbackModes, [PlaybackMode.reverse]);
+
+      await tester.ensureVisible(find.text('2×'));
+      await tester.tap(find.text('2×'));
+      await tester.pump();
+      expect(harness.controller.playbackSpeeds, [2.0]);
+
+      await tester.tap(find.byKey(frameEditorOnionSkinToggle));
+      await tester.pump();
+      expect(harness.controller.onionSkinEnabledCalls, [true]);
+
+      await tester.ensureVisible(find.byKey(frameEditorKeepComponentButton));
+      await tester.tap(find.byKey(frameEditorKeepComponentButton));
+      await tester.pump();
+      expect(harness.controller.keepComponentArmedCalls, [true]);
+      expect(find.text('Tap the part to keep'), findsOneWidget);
 
       await _endTest(tester);
     },

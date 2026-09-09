@@ -96,6 +96,8 @@ class EditorSession {
     this.drawBrushWidth = defaultDrawBrushWidth,
     this.drawColorArgb = 0xFFFFFFFF,
     required this.isDirty,
+    this.lastEncodedBytes,
+    this.keepComponentArmed = false,
   });
 
   final EditorProject project;
@@ -132,6 +134,12 @@ class EditorSession {
 
   /// Unsaved changes exist (drives the save button / leave confirmation).
   final bool isDirty;
+
+  /// Last successful encode size, or the on-disk sticker size after load.
+  final int? lastEncodedBytes;
+
+  /// Next cutout tap keeps that mask island. Session-only.
+  final bool keepComponentArmed;
 
   /// The extra [selectedImageSubjectId] refers to, or null when editing
   /// the primary.
@@ -218,6 +226,8 @@ class EditorController extends AsyncNotifier<EditorSession> {
   bool _isDirty = false;
   String? _lastError;
   bool _disposed = false;
+  int? _lastEncodedBytes;
+  bool _keepComponentArmed = false;
 
   /// Undo entries hold the state BEFORE each mutation, so an empty stack is
   /// exactly "nothing to undo past the state [build] produced".
@@ -630,14 +640,31 @@ class EditorController extends AsyncNotifier<EditorSession> {
   );
 
   /// [keepConnectedComponent] at source pixel ([seedX], [seedY]). No-op if
-  /// no mask.
+  /// no mask. Disarms tap-to-keep whether the keep wrote or no-op'd.
   Future<void> keepSelectedMaskComponent(int seedX, int seedY) => _serialize(
-    () => _mutateSelectedMask(
-      createIfMissing: false,
-      mutate: (mask, width, height) =>
-          keepConnectedComponent(mask, width, height, seedX, seedY),
-    ),
+    () async {
+      await _mutateSelectedMask(
+        createIfMissing: false,
+        mutate: (mask, width, height) =>
+            keepConnectedComponent(mask, width, height, seedX, seedY),
+      );
+      setKeepComponentArmed(false);
+    },
   );
+
+  /// Session-only; no history.
+  void setKeepComponentArmed(bool armed) {
+    if (_keepComponentArmed == armed) return;
+    _keepComponentArmed = armed;
+    _publish();
+  }
+
+  /// Session-only; no history.
+  void rememberEncodedBytes(int bytes) {
+    if (_lastEncodedBytes == bytes) return;
+    _lastEncodedBytes = bytes;
+    _publish();
+  }
 
   // --- History (bounded at 20 entries; oldest dropped) ---
   Future<void> undo() => _serialize(_undo);
@@ -1648,6 +1675,8 @@ class EditorController extends AsyncNotifier<EditorSession> {
       drawBrushWidth: _drawBrushWidth,
       drawColorArgb: _drawColorArgb,
       isDirty: _isDirty,
+      lastEncodedBytes: _lastEncodedBytes,
+      keepComponentArmed: _keepComponentArmed,
     );
   }
 
@@ -1694,6 +1723,8 @@ class EditorController extends AsyncNotifier<EditorSession> {
     _isSegmenting = false;
     _isDirty = false;
     _lastError = null;
+    _lastEncodedBytes = null;
+    _keepComponentArmed = false;
     _mutations = Future<void>.value();
   }
 

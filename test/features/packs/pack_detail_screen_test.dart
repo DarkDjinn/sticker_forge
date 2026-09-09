@@ -695,8 +695,35 @@ void main() {
 
   group('add sticker for an animated pack', () {
     testWidgets(
-      "'Add sticker' skips the source sheet and picks straight from the "
-      'gallery, then imports through the animated pipeline',
+      "'Add sticker' opens a sheet offering GIF, video from photos, and record",
+      (tester) async {
+        final pack = buildPack(
+          identifier: 'p1',
+          name: 'Gifs',
+          isAnimated: true,
+          stickerCount: 0,
+        );
+        await _pumpDetail(tester, pack: pack);
+
+        await tester.tap(find.byIcon(Icons.add));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 400));
+
+        expect(find.text('Add a sticker'), findsOneWidget);
+        expect(find.byKey(packAddAnimatedGifButton), findsOneWidget);
+        expect(find.byKey(packAddAnimatedVideoButton), findsOneWidget);
+        expect(find.byKey(packAddAnimatedVideoCameraButton), findsOneWidget);
+        expect(find.text('GIF or animated image'), findsOneWidget);
+        expect(find.text('Video from photos'), findsOneWidget);
+        expect(find.text('Record a video'), findsOneWidget);
+
+        await _endTest(tester);
+      },
+    );
+
+    testWidgets(
+      'GIF from the sheet imports through the animated pipeline and opens '
+      'the frame editor',
       (tester) async {
         final pack = buildPack(
           identifier: 'p1',
@@ -725,7 +752,9 @@ void main() {
 
         await tester.tap(find.byIcon(Icons.add));
         await tester.pump();
-        expect(find.text('Add a sticker'), findsNothing);
+        await tester.pump(const Duration(milliseconds: 400));
+        await tester.tap(find.byKey(packAddAnimatedGifButton));
+        await tester.pump();
         expect(find.text('Making your sticker'), findsOneWidget);
 
         await tester.pump(const Duration(milliseconds: 400));
@@ -733,6 +762,57 @@ void main() {
         expect(find.textContaining('did not become a sticker'), findsNothing);
         expect(imagePick.pickCount, 1);
         expect(animatedImportService.importCalls, hasLength(1));
+
+        expect(find.byType(FrameEditorScreen), findsOneWidget);
+        final editor = tester.widget<FrameEditorScreen>(
+          find.byType(FrameEditorScreen),
+        );
+        expect(editor.packIdentifier, pack.identifier);
+        expect(editor.stickerId, newSticker.id);
+
+        await _resetGlobalRouterToRoot(tester);
+        await _endTest(tester);
+      },
+    );
+
+    testWidgets(
+      'video from photos with a path imports and opens the frame editor',
+      (tester) async {
+        final pack = buildPack(
+          identifier: 'p1',
+          name: 'Gifs',
+          isAnimated: true,
+          stickerCount: 0,
+        );
+        final newSticker = buildSticker(id: 'new-sticker', sortOrder: 0);
+        final animatedImportService = FakeAnimatedStickerImportService(
+          importResult: newSticker,
+          importDelay: const Duration(milliseconds: 50),
+        );
+        final imagePick = FakeImagePickService(
+          videoPathToReturn: '/tmp/clip.mp4',
+        );
+
+        await _pumpDetailWithRouter(
+          tester,
+          pack: pack,
+          imagePick: imagePick,
+          animatedImportService: animatedImportService,
+        );
+
+        await tester.tap(find.byIcon(Icons.add));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 400));
+        await tester.tap(find.byKey(packAddAnimatedVideoButton));
+        await tester.pump();
+        expect(find.text('Making your sticker'), findsOneWidget);
+
+        await tester.pump(const Duration(milliseconds: 400));
+        expect(find.text('Making your sticker'), findsNothing);
+        expect(find.textContaining('did not become a sticker'), findsNothing);
+        expect(imagePick.videoPickCount, 1);
+        expect(animatedImportService.videoImportCalls, ['/tmp/clip.mp4']);
+        expect(animatedImportService.importCalls, isEmpty);
 
         expect(find.byType(FrameEditorScreen), findsOneWidget);
         final editor = tester.widget<FrameEditorScreen>(
@@ -766,9 +846,45 @@ void main() {
       await tester.tap(find.byIcon(Icons.add));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 400));
+      await tester.tap(find.byKey(packAddAnimatedGifButton));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
 
       expect(imagePick.pickCount, 1);
       expect(animatedImportService.importCalls, isEmpty);
+      expect(find.text('Making your sticker'), findsNothing);
+      expect(find.byType(PackDetailScreen), findsOneWidget);
+      expect(find.byType(FrameEditorScreen), findsNothing);
+
+      await _endTest(tester);
+    });
+
+    testWidgets('a cancelled video pick does nothing', (tester) async {
+      final pack = buildPack(
+        identifier: 'p1',
+        name: 'Gifs',
+        isAnimated: true,
+        stickerCount: 0,
+      );
+      final imagePick = FakeImagePickService();
+      final animatedImportService = FakeAnimatedStickerImportService();
+
+      await _pumpDetail(
+        tester,
+        pack: pack,
+        imagePick: imagePick,
+        animatedImportService: animatedImportService,
+      );
+
+      await tester.tap(find.byIcon(Icons.add));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      await tester.tap(find.byKey(packAddAnimatedVideoButton));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+
+      expect(imagePick.videoPickCount, 1);
+      expect(animatedImportService.videoImportCalls, isEmpty);
       expect(find.text('Making your sticker'), findsNothing);
       expect(find.byType(PackDetailScreen), findsOneWidget);
       expect(find.byType(FrameEditorScreen), findsNothing);
@@ -806,6 +922,9 @@ void main() {
         );
 
         await tester.tap(find.byIcon(Icons.add));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 400));
+        await tester.tap(find.byKey(packAddAnimatedGifButton));
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 400));
 

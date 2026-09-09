@@ -11,6 +11,7 @@ class MainActivity : FlutterActivity() {
         super.configureFlutterEngine(flutterEngine)
         WebPEncoderChannel.registerWith(flutterEngine.dartExecutor.binaryMessenger)
         AnimatedWebPEncoderChannel.registerWith(flutterEngine.dartExecutor.binaryMessenger)
+        VideoFrameExtractorChannel.registerWith(flutterEngine.dartExecutor.binaryMessenger)
         whatsAppBridge = WhatsAppBridge(this, flutterEngine.dartExecutor.binaryMessenger)
     }
 

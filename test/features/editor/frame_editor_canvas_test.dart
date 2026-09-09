@@ -1,4 +1,5 @@
-// Widget tests for FrameEditorCanvas transform-release and cutout tap-dab.
+// Widget tests for FrameEditorCanvas transform-release, cutout tap-dab,
+// onion-skin session wiring, and armed keep-component taps.
 // A handwritten fake AnimatedEditorController seeds AsyncData so no dart:ui
 // decode happens under the widget-test clock.
 //
@@ -16,6 +17,7 @@ import 'package:sticker_forge/features/editor/animated_editor_state.dart';
 import 'package:sticker_forge/features/editor/editor_project.dart';
 import 'package:sticker_forge/features/editor/editor_state.dart';
 import 'package:sticker_forge/features/editor/mask_ops.dart';
+import 'package:sticker_forge/features/editor/subject_geometry.dart';
 import 'package:sticker_forge/features/editor/widgets/frame_editor_canvas.dart';
 
 const String _packId = 'pack-1';
@@ -77,6 +79,10 @@ AnimatedEditorSession _session({
   required List<ImageSubjectView> extraSubjects,
   required String? selectedImageSubjectId,
   required EditorTool tool,
+  bool keepComponentArmed = false,
+  bool onionSkinEnabled = false,
+  ui.Image? onionPreviousImage,
+  ui.Image? onionNextImage,
 }) {
   return AnimatedEditorSession(
     project: AnimatedEditorProject(
@@ -102,6 +108,10 @@ AnimatedEditorSession _session({
     isSaving: false,
     extraSubjects: extraSubjects,
     selectedImageSubjectId: selectedImageSubjectId,
+    keepComponentArmed: keepComponentArmed,
+    onionSkinEnabled: onionSkinEnabled,
+    onionPreviousImage: onionPreviousImage,
+    onionNextImage: onionNextImage,
   );
 }
 
@@ -112,6 +122,7 @@ class _FakeAnimatedEditorController extends AnimatedEditorController {
   final selectedImageSubjectIds = <String?>[];
   final subjectTransforms = <LayerTransform>[];
   final committedStrokes = <List<double>>[];
+  final keptSeeds = <List<int>>[];
 
   void _emit(AnimatedEditorSession next) {
     _session = next;
@@ -148,6 +159,10 @@ class _FakeAnimatedEditorController extends AnimatedEditorController {
         drawBrushKind: _session.drawBrushKind,
         drawBrushWidth: _session.drawBrushWidth,
         drawColorArgb: _session.drawColorArgb,
+        onionSkinEnabled: _session.onionSkinEnabled,
+        keepComponentArmed: _session.keepComponentArmed,
+        onionPreviousImage: _session.onionPreviousImage,
+        onionNextImage: _session.onionNextImage,
       ),
     );
   }
@@ -160,6 +175,11 @@ class _FakeAnimatedEditorController extends AnimatedEditorController {
   @override
   Future<void> commitStroke(List<double> points) async {
     committedStrokes.add(List<double>.from(points));
+  }
+
+  @override
+  Future<void> keepSelectedMaskComponent(int seedX, int seedY) async {
+    keptSeeds.add([seedX, seedY]);
   }
 
   @override
@@ -178,6 +198,10 @@ Future<_Harness> _pumpCanvas(
   required List<ImageSubjectView> extraSubjects,
   required String? selectedImageSubjectId,
   required EditorTool tool,
+  bool keepComponentArmed = false,
+  bool onionSkinEnabled = false,
+  ui.Image? onionPreviousImage,
+  ui.Image? onionNextImage,
 }) async {
   tester.view.physicalSize = _viewport;
   tester.view.devicePixelRatio = 1.0;
@@ -190,6 +214,10 @@ Future<_Harness> _pumpCanvas(
       extraSubjects: extraSubjects,
       selectedImageSubjectId: selectedImageSubjectId,
       tool: tool,
+      keepComponentArmed: keepComponentArmed,
+      onionSkinEnabled: onionSkinEnabled,
+      onionPreviousImage: onionPreviousImage,
+      onionNextImage: onionNextImage,
     ),
   );
   final container = ProviderContainer(
@@ -346,6 +374,126 @@ void main() {
       expect(harness.controller.committedStrokes, hasLength(1));
       expect(harness.controller.committedStrokes.single, hasLength(2));
       expect(harness.controller.selectedImageSubjectIds, isEmpty);
+      expect(harness.controller.keptSeeds, isEmpty);
+
+      await _endTest(tester);
+    },
+  );
+
+  testWidgets(
+    'unarmed cutout drag still commits a stroke',
+    (tester) async {
+      final harness = await _pumpCanvas(
+        tester,
+        frameImage: frameImage,
+        extraSubjects: twoExtras(),
+        selectedImageSubjectId: 'extra-a',
+        tool: EditorTool.cutout,
+      );
+
+      final gesture = await tester.startGesture(_onExtraA);
+      await tester.pump();
+      await gesture.moveBy(const Offset(40, 0));
+      await tester.pump();
+      await gesture.up();
+      await tester.pump();
+
+      expect(harness.controller.committedStrokes, hasLength(1));
+      expect(harness.controller.committedStrokes.single.length, greaterThan(2));
+      expect(harness.controller.keptSeeds, isEmpty);
+
+      await _endTest(tester);
+    },
+  );
+
+  testWidgets(
+    'armed cutout tap keeps the mask component and does not commit a stroke',
+    (tester) async {
+      final harness = await _pumpCanvas(
+        tester,
+        frameImage: frameImage,
+        extraSubjects: twoExtras(),
+        selectedImageSubjectId: null,
+        tool: EditorTool.cutout,
+        keepComponentArmed: true,
+        onionSkinEnabled: true,
+        onionPreviousImage: extraImage,
+        onionNextImage: extraImage,
+      );
+
+      const tap = Offset(256, 256);
+      await tester.tapAt(tap);
+      await tester.pump();
+
+      final source = SubjectGeometry(
+        sourceWidth: frameImage.width,
+        sourceHeight: frameImage.height,
+        cropRect: null,
+        transform: const LayerTransform(),
+      ).canvasToSource(tap);
+      expect(harness.controller.keptSeeds, [
+        [source.dx.round(), source.dy.round()],
+      ]);
+      expect(harness.controller.committedStrokes, isEmpty);
+      expect(harness.controller.selectedImageSubjectIds, isEmpty);
+
+      await _endTest(tester);
+    },
+  );
+
+  testWidgets(
+    'armed cutout tap on a selected extra maps through extra geometry',
+    (tester) async {
+      final harness = await _pumpCanvas(
+        tester,
+        frameImage: frameImage,
+        extraSubjects: twoExtras(),
+        selectedImageSubjectId: 'extra-a',
+        tool: EditorTool.cutout,
+        keepComponentArmed: true,
+      );
+
+      await tester.tapAt(_onExtraA);
+      await tester.pump();
+
+      final extra = twoExtras().first;
+      final source = SubjectGeometry(
+        sourceWidth: extra.sourceImage.width,
+        sourceHeight: extra.sourceImage.height,
+        cropRect: extra.subject.cropRect,
+        transform: extra.subject.transform,
+      ).canvasToSource(_onExtraA);
+      expect(harness.controller.keptSeeds, [
+        [source.dx.round(), source.dy.round()],
+      ]);
+      expect(harness.controller.committedStrokes, isEmpty);
+      expect(harness.controller.selectedImageSubjectIds, isEmpty);
+
+      await _endTest(tester);
+    },
+  );
+
+  testWidgets(
+    'armed cutout drag does not keep or commit a stroke',
+    (tester) async {
+      final harness = await _pumpCanvas(
+        tester,
+        frameImage: frameImage,
+        extraSubjects: twoExtras(),
+        selectedImageSubjectId: null,
+        tool: EditorTool.cutout,
+        keepComponentArmed: true,
+      );
+
+      final gesture = await tester.startGesture(const Offset(256, 256));
+      await tester.pump();
+      await gesture.moveBy(const Offset(40, 0));
+      await tester.pump();
+      await gesture.up();
+      await tester.pump();
+
+      expect(harness.controller.keptSeeds, isEmpty);
+      expect(harness.controller.committedStrokes, isEmpty);
 
       await _endTest(tester);
     },

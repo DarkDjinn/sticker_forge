@@ -21,6 +21,8 @@ import 'animated_editor_project.dart';
 import 'editor_project.dart';
 import 'editor_state.dart';
 import 'mask_ops.dart';
+import 'onion_skin.dart';
+import 'playback_mode.dart';
 import 'segmentation_service.dart';
 import 'subject_geometry.dart';
 
@@ -85,6 +87,11 @@ class AnimatedEditorSession {
     this.drawBrushKind = DrawBrushKind.pen,
     this.drawBrushWidth = defaultDrawBrushWidth,
     this.drawColorArgb = 0xFFFFFFFF,
+    this.lastEncodedBytes,
+    this.onionSkinEnabled = false,
+    this.keepComponentArmed = false,
+    this.onionPreviousImage,
+    this.onionNextImage,
   });
 
   final AnimatedEditorProject project;
@@ -106,6 +113,11 @@ class AnimatedEditorSession {
   final DrawBrushKind drawBrushKind;
   final double drawBrushWidth;
   final int drawColorArgb;
+  final int? lastEncodedBytes;
+  final bool onionSkinEnabled;
+  final bool keepComponentArmed;
+  final ui.Image? onionPreviousImage;
+  final ui.Image? onionNextImage;
 
   SubjectAdjust get editingAdjust => project.frames[frameIndex].adjust;
 
@@ -155,6 +167,11 @@ class AnimatedEditorController extends AsyncNotifier<AnimatedEditorSession> {
   DrawBrushKind _drawBrushKind = DrawBrushKind.pen;
   double _drawBrushWidth = defaultDrawBrushWidth;
   int _drawColorArgb = 0xFFFFFFFF;
+  int? _lastEncodedBytes;
+  bool _onionSkinEnabled = false;
+  bool _keepComponentArmed = false;
+  ui.Image? _onionPreviousImage;
+  ui.Image? _onionNextImage;
 
   /// Live undo/redo for [_frameIndex]. Switching frames stashes these
   /// lists in [_historyByFrame] and swaps in the destination frame's
@@ -203,6 +220,7 @@ class AnimatedEditorController extends AsyncNotifier<AnimatedEditorSession> {
     _frameIndex = 0;
     await _loadFrameAssets(0);
     await _loadExistingExtraViews();
+    _lastEncodedBytes = bytes.length;
 
     final projectJson = sticker.projectJson;
     _isDirty = projectJson == null || projectJson.isEmpty;
@@ -355,10 +373,60 @@ class AnimatedEditorController extends AsyncNotifier<AnimatedEditorSession> {
     return _serialize(_save);
   }
 
-  /// Starts cycling [AnimatedEditorProject.playableFrameIndices] using
-  /// [AnimatedEditorProject.playbackDurationMs] when stopped; stops when
-  /// already playing. Jumps to the first playable frame when the current
-  /// index is outside the trim window. Does not decode the saved WebP.
+  /// Project-wide playback direction. One history entry.
+  void setPlaybackMode(PlaybackMode mode) {
+    if (_requireProject().playbackMode == mode) return;
+    _mutateProject((project) => project.copyWith(playbackMode: mode));
+  }
+
+  /// Snaps to [kAllowedPlaybackSpeeds]. One history entry.
+  void setPlaybackSpeed(double speed) {
+    final snapped = normalizePlaybackSpeed(speed);
+    if (_requireProject().playbackSpeed == snapped) return;
+    _mutateProject((project) => project.copyWith(playbackSpeed: snapped));
+  }
+
+  /// Session-only; no history. Reloads onion neighbor images when enabled.
+  void setOnionSkinEnabled(bool enabled) {
+    if (_onionSkinEnabled == enabled) return;
+    _onionSkinEnabled = enabled;
+    if (!enabled) {
+      _disposeOnionImages();
+      _publish();
+      return;
+    }
+    _publish();
+    if (_isPlaying) return;
+    unawaited(_serialize(_loadOnionNeighbors));
+  }
+
+  /// Session-only; no history.
+  void setKeepComponentArmed(bool armed) {
+    if (_keepComponentArmed == armed) return;
+    _keepComponentArmed = armed;
+    _publish();
+  }
+
+  /// [keepConnectedComponent] at source pixel ([seedX], [seedY]). No-op if
+  /// no mask. Disarm keep after.
+  Future<void> keepSelectedMaskComponent(int seedX, int seedY) {
+    stopPlayback();
+    return _serialize(() async {
+      await _mutateSelectedMask(
+        createIfMissing: false,
+        mutate: (mask, width, height) =>
+            keepConnectedComponent(mask, width, height, seedX, seedY),
+      );
+      if (!_keepComponentArmed) return;
+      _keepComponentArmed = false;
+      _publish();
+    });
+  }
+
+  /// Starts cycling [AnimatedEditorProject.playbackSequenceIndices] using
+  /// [AnimatedEditorProject.scaledPlaybackDurationMs] when stopped; stops
+  /// when already playing. Jumps to the first sequence index when the
+  /// current index is outside the sequence. Does not decode the saved WebP.
   Future<void> togglePlayback() {
     if (_isPlaying) {
       stopPlayback();
@@ -369,9 +437,9 @@ class AnimatedEditorController extends AsyncNotifier<AnimatedEditorSession> {
       await _flushCurrentMask();
       await _flushExtraMasks();
       if (_disposed) return;
-      final playable = _requireProject().playableFrameIndices;
-      if (playable.isNotEmpty && !playable.contains(_frameIndex)) {
-        final next = playable.first;
+      final sequence = _requireProject().playbackSequenceIndices;
+      if (sequence.isNotEmpty && !sequence.contains(_frameIndex)) {
+        final next = sequence.first;
         _stashCurrentHistory();
         _frameIndex = next;
         _restoreHistoryFor(next);
@@ -642,29 +710,31 @@ class AnimatedEditorController extends AsyncNotifier<AnimatedEditorSession> {
   void _schedulePlaybackTick() {
     if (!_isPlaying || _disposed) return;
     final project = _requireProject();
-    final delayMs = project.playbackDurationMs(_frameIndex);
+    final delayMs = project.scaledPlaybackDurationMs(_frameIndex);
     _playTimer = Timer(Duration(milliseconds: delayMs), () {
       unawaited(_onPlaybackTick());
     });
   }
 
-  /// Advances to the next playable frame without rewriting the outgoing mask PNG.
+  /// Advances to the next sequence frame without rewriting the outgoing mask PNG.
   Future<void> _onPlaybackTick() async {
     if (!_isPlaying || _disposed) return;
     await _serialize(() async {
       if (!_isPlaying || _disposed) return;
-      final playable = _requireProject().playableFrameIndices;
-      if (playable.isEmpty) return;
-      final currentPos = playable.indexOf(_frameIndex);
+      final sequence = _requireProject().playbackSequenceIndices;
+      if (sequence.isEmpty) return;
+      final currentPos = sequence.indexOf(_frameIndex);
       final next = currentPos < 0
-          ? playable.first
-          : playable[(currentPos + 1) % playable.length];
+          ? sequence.first
+          : sequence[(currentPos + 1) % sequence.length];
       _stashCurrentHistory();
       _frameIndex = next;
       _restoreHistoryFor(next);
       await _loadFrameAssets(next);
       if (_disposed) return;
       await _loadExtraMasksForCurrentFrame();
+      if (_disposed) return;
+      await _loadOnionNeighbors();
       if (_disposed) return;
       _publish();
     });
@@ -704,6 +774,8 @@ class AnimatedEditorController extends AsyncNotifier<AnimatedEditorSession> {
     await _loadFrameAssets(index);
     if (_disposed) return;
     await _loadExtraMasksForCurrentFrame();
+    if (_disposed) return;
+    await _loadOnionNeighbors();
     if (_disposed) return;
     _publish();
   }
@@ -1423,6 +1495,8 @@ class AnimatedEditorController extends AsyncNotifier<AnimatedEditorSession> {
     return _HistorySnapshot(
       frame: project.frames[_frameIndex],
       outline: project.outline,
+      playbackMode: project.playbackMode,
+      playbackSpeed: project.playbackSpeed,
       mask: mask == null ? null : Uint8List.fromList(mask),
       imageSubjects: List<ImageSubject>.from(project.imageSubjects),
       extraMasks: {
@@ -1442,6 +1516,8 @@ class AnimatedEditorController extends AsyncNotifier<AnimatedEditorSession> {
       frames: frames,
       outline: entry.outline,
       imageSubjects: entry.imageSubjects,
+      playbackMode: entry.playbackMode,
+      playbackSpeed: entry.playbackSpeed,
     );
     final mask = entry.mask;
     _mask = mask == null ? null : Uint8List.fromList(mask);
@@ -1477,11 +1553,13 @@ class AnimatedEditorController extends AsyncNotifier<AnimatedEditorSession> {
     try {
       await _flushCurrentMask();
       await _flushExtraMasks();
-      await _export.renderAndSave(
+      final sticker = await _export.renderAndSave(
         packIdentifier: arg.packIdentifier,
         stickerId: arg.stickerId,
         project: _requireProject(),
       );
+      final encoded = await _storage.readBytes(sticker.filePath);
+      _lastEncodedBytes = encoded.length;
       _isDirty = false;
     } finally {
       _isSaving = false;
@@ -1542,6 +1620,11 @@ class AnimatedEditorController extends AsyncNotifier<AnimatedEditorSession> {
       drawBrushKind: _drawBrushKind,
       drawBrushWidth: _drawBrushWidth,
       drawColorArgb: _drawColorArgb,
+      lastEncodedBytes: _lastEncodedBytes,
+      onionSkinEnabled: _onionSkinEnabled,
+      keepComponentArmed: _keepComponentArmed,
+      onionPreviousImage: _onionPreviousImage,
+      onionNextImage: _onionNextImage,
     );
   }
 
@@ -1730,6 +1813,10 @@ class AnimatedEditorController extends AsyncNotifier<AnimatedEditorSession> {
     _drawBrushKind = DrawBrushKind.pen;
     _drawBrushWidth = defaultDrawBrushWidth;
     _drawColorArgb = 0xFFFFFFFF;
+    _lastEncodedBytes = null;
+    _onionSkinEnabled = false;
+    _keepComponentArmed = false;
+    _disposeOnionImages();
     _mutations = Future<void>.value();
   }
 
@@ -1741,6 +1828,59 @@ class AnimatedEditorController extends AsyncNotifier<AnimatedEditorSession> {
     _extraSubjectViews = [];
   }
 
+  void _disposeOnionImages() {
+    _onionPreviousImage?.dispose();
+    _onionPreviousImage = null;
+    _onionNextImage?.dispose();
+    _onionNextImage = null;
+  }
+
+  /// Loads previous/next **timeline** neighbors. No-op while playing or
+  /// when onion skin is off. Callers already inside [_serialize] await
+  /// this directly — do not re-enter [_serialize] from here.
+  Future<void> _loadOnionNeighbors() async {
+    if (!_onionSkinEnabled || _isPlaying || _disposed) return;
+    final project = _requireProject();
+    final playable = project.playableFrameIndices;
+    final previousIndex = onionPreviousIndex(playable, _frameIndex);
+    final nextIndex = onionNextIndex(playable, _frameIndex);
+
+    final previous = previousIndex == null
+        ? null
+        : await _tryDecodeFrameSource(project, previousIndex);
+    if (_disposed || !_onionSkinEnabled || _isPlaying) {
+      previous?.dispose();
+      return;
+    }
+    final next = nextIndex == null
+        ? null
+        : await _tryDecodeFrameSource(project, nextIndex);
+    if (_disposed || !_onionSkinEnabled || _isPlaying) {
+      previous?.dispose();
+      next?.dispose();
+      return;
+    }
+
+    _onionPreviousImage?.dispose();
+    _onionNextImage?.dispose();
+    _onionPreviousImage = previous;
+    _onionNextImage = next;
+    _publish();
+  }
+
+  Future<ui.Image?> _tryDecodeFrameSource(
+    AnimatedEditorProject project,
+    int index,
+  ) async {
+    try {
+      return await _decodeImage(
+        await _readEditorAsset(project.frames[index].sourceImageName),
+      );
+    } catch (_) {
+      return null;
+    }
+  }
+
   void _handleDispose() {
     _cancelPlayTimer();
     _disposed = true;
@@ -1749,6 +1889,7 @@ class AnimatedEditorController extends AsyncNotifier<AnimatedEditorSession> {
     _frameImage = null;
     _maskImage?.dispose();
     _maskImage = null;
+    _disposeOnionImages();
     _disposeExtraViews();
     _extraMasks.clear();
   }
@@ -1782,6 +1923,8 @@ class _HistorySnapshot {
   const _HistorySnapshot({
     required this.frame,
     required this.outline,
+    required this.playbackMode,
+    required this.playbackSpeed,
     required this.mask,
     required this.imageSubjects,
     required this.extraMasks,
@@ -1789,6 +1932,8 @@ class _HistorySnapshot {
 
   final FrameEditState frame;
   final OutlineSettings outline;
+  final PlaybackMode playbackMode;
+  final double playbackSpeed;
   final Uint8List? mask;
   final List<ImageSubject> imageSubjects;
   final Map<String, Uint8List?> extraMasks;

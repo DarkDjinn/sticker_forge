@@ -25,6 +25,7 @@ import '../../domain/sticker_specs.dart';
 import 'animated_frame_extractor.dart';
 import 'animated_webp_encoder.dart';
 import 'sticker_import_service.dart';
+import 'video_frame_extractor.dart';
 
 /// Raised when an animated import cannot produce a valid sticker. Codes:
 /// - 'pack_missing'      no pack with that identifier.
@@ -50,6 +51,7 @@ class AnimatedStickerImportService {
   final FileStorageService _storage;
   final PackDao _dao;
   final StickerImportService _staticImport;
+  final VideoFrameExtractor? _videoExtractor;
 
   AnimatedStickerImportService({
     required AnimatedFrameExtractor extractor,
@@ -57,11 +59,13 @@ class AnimatedStickerImportService {
     required FileStorageService storage,
     required PackDao dao,
     required StickerImportService staticImport,
+    VideoFrameExtractor? videoExtractor,
   })  : _extractor = extractor,
         _encoder = encoder,
         _storage = storage,
         _dao = dao,
-        _staticImport = staticImport;
+        _staticImport = staticImport,
+        _videoExtractor = videoExtractor;
 
   /// Imports [imageBytes] into the animated pack as a new sticker appended
   /// at the end.
@@ -100,6 +104,43 @@ class AnimatedStickerImportService {
     return sticker;
   }
 
+  /// Imports a local video file into the animated pack as a new sticker
+  /// appended at the end.
+  ///
+  /// Same pack rules as [importAnimatedImageAsSticker]. Frames come from
+  /// [VideoFrameExtractor.extractFromPath]; tray, when missing, is rendered
+  /// from [VideoExtractResult.traySourceBytes].
+  ///
+  /// Throws [AnimatedStickerImportException] on any failure. When no
+  /// video extractor is wired, the code is `unsupported`.
+  Future<Sticker> importVideoAsSticker({
+    required String packIdentifier,
+    required String videoPath,
+    List<String> emojis = const ['🙂'],
+    bool autoGenerateTrayIfMissing = true,
+  }) async {
+    if (_videoExtractor == null) {
+      throw const AnimatedStickerImportException(
+        'unsupported',
+        "Video stickers aren't available on this device",
+      );
+    }
+    final pack = await _loadAnimatedPackWithRoom(packIdentifier);
+    final extracted = await _extractVideo(videoPath);
+    final encoded = await _encode(extracted.animation);
+    final sticker = await _saveSticker(
+      pack: pack,
+      bytes: encoded.bytes,
+      emojis: emojis,
+    );
+
+    if (autoGenerateTrayIfMissing && pack.trayImagePath.isEmpty) {
+      await _generateAndPersistTray(pack.identifier, extracted.traySourceBytes);
+    }
+
+    return sticker;
+  }
+
   // --- Pack lookup ------------------------------------------------------
 
   Future<StickerPack> _loadAnimatedPackWithRoom(String packIdentifier) async {
@@ -131,6 +172,14 @@ class AnimatedStickerImportService {
     try {
       return await _extractor.extract(imageBytes);
     } on AnimatedExtractException catch (e) {
+      throw AnimatedStickerImportException(e.code, e.message);
+    }
+  }
+
+  Future<VideoExtractResult> _extractVideo(String videoPath) async {
+    try {
+      return await _videoExtractor!.extractFromPath(videoPath);
+    } on VideoExtractException catch (e) {
       throw AnimatedStickerImportException(e.code, e.message);
     }
   }

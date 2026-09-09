@@ -69,6 +69,7 @@ import 'package:sticker_forge/features/editor/editor_state.dart';
 import 'package:sticker_forge/features/editor/segmentation_service.dart';
 import 'package:sticker_forge/features/editor/widgets/editor_canvas.dart';
 import 'package:sticker_forge/features/editor/widgets/editor_color_picker.dart';
+import 'package:sticker_forge/features/editor/widgets/export_size_meter.dart';
 import 'package:sticker_forge/features/export/webp_encoder.dart';
 
 import '../packs/fakes.dart';
@@ -138,9 +139,14 @@ class _FakeEditorExportService extends EditorExportService {
     }
     final error = exceptionToThrow;
     if (error != null) throw error;
+    final file = File(
+      '${Directory.systemTemp.path}/sticker_forge_test/$stickerId.webp',
+    );
+    await file.parent.create(recursive: true);
+    await file.writeAsBytes(Uint8List.fromList(List<int>.filled(64, 1)));
     return Sticker(
       id: stickerId,
-      filePath: '/tmp/sticker_forge_test/$stickerId.webp',
+      filePath: file.path,
       emojis: const [],
       sortOrder: 0,
     );
@@ -916,6 +922,41 @@ void main() {
 
       await _endTest(tester);
     });
+
+    testWidgets(
+      'Keep area arms tap-to-keep without a history entry and relabels',
+      (tester) async {
+        final harness = await _pumpEditor(
+          tester,
+          tempDir: tempDir,
+          db: db,
+          sourcePng: sourcePng,
+        );
+
+        final keepButton = find.byKey(editorKeepComponentButton);
+        await tester.ensureVisible(keepButton);
+        expect(keepButton, findsOneWidget);
+        expect(find.text('Keep area'), findsOneWidget);
+        expect(harness.session().keepComponentArmed, isFalse);
+        expect(harness.session().canUndo, isFalse);
+
+        await tester.tap(keepButton);
+        await tester.pump();
+
+        expect(harness.session().keepComponentArmed, isTrue);
+        expect(harness.session().canUndo, isFalse);
+        expect(find.text('Tap the part to keep'), findsOneWidget);
+
+        await tester.tap(keepButton);
+        await tester.pump();
+
+        expect(harness.session().keepComponentArmed, isFalse);
+        expect(harness.session().canUndo, isFalse);
+        expect(find.text('Keep area'), findsOneWidget);
+
+        await _endTest(tester);
+      },
+    );
   });
 
   group('image chrome', () {
@@ -1083,6 +1124,38 @@ void main() {
           'HapticFeedbackType.lightImpact',
         ]);
         expect(await harness.pushResult, isTrue);
+
+        await _endTest(tester);
+      },
+    );
+
+    testWidgets(
+      'after a successful save the export size meter is present with bytes',
+      (tester) async {
+        final harness = await _pumpEditor(
+          tester,
+          tempDir: tempDir,
+          db: db,
+          sourcePng: sourcePng,
+          renderDelay: const Duration(milliseconds: 30),
+        );
+        expect(find.byKey(exportSizeMeterKey), findsNothing);
+        expect(harness.session().lastEncodedBytes, isNull);
+
+        await tester.tap(find.byKey(const Key('editorSaveButton')));
+        await tester.pump();
+        await _settle(
+          tester,
+          () => harness.session().lastEncodedBytes != null,
+        );
+        await tester.pump();
+
+        expect(harness.session().lastEncodedBytes, greaterThan(0));
+        expect(find.byKey(exportSizeMeterKey), findsOneWidget);
+
+        await tester.pump(const Duration(milliseconds: 180));
+        await tester.pump(const Duration(milliseconds: 270));
+        await tester.pump();
 
         await _endTest(tester);
       },

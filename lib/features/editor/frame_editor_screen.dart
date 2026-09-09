@@ -20,6 +20,8 @@ import 'editor_screen.dart'
         editorInvertMaskButton;
 import 'editor_state.dart';
 import 'mask_ops.dart' show BrushMode;
+import 'playback_mode.dart';
+import 'widgets/export_size_meter.dart';
 import 'widgets/frame_editor_canvas.dart';
 
 const frameEditorTimeline = Key('frameEditorTimeline');
@@ -41,6 +43,10 @@ const frameEditorHideExtraOnFrameButton = Key(
 const frameEditorShowExtraOnFrameButton = Key(
   'frameEditorShowExtraOnFrameButton',
 );
+const frameEditorPlaybackMode = Key('frameEditorPlaybackMode');
+const frameEditorPlaybackSpeed = Key('frameEditorPlaybackSpeed');
+const frameEditorOnionSkinToggle = Key('frameEditorOnionSkinToggle');
+const frameEditorKeepComponentButton = Key('frameEditorKeepComponentButton');
 
 Key frameEditorExtraChip(String id) => Key('frameEditorExtraChip_$id');
 
@@ -232,6 +238,15 @@ class _FrameEditorScaffoldState extends ConsumerState<_FrameEditorScaffold> {
             onPressed: controller.togglePlayback,
           ),
           IconButton(
+            key: frameEditorOnionSkinToggle,
+            tooltip: 'Onion skin',
+            isSelected: session.onionSkinEnabled,
+            icon: const Icon(Icons.layers_outlined),
+            selectedIcon: const Icon(Icons.layers),
+            onPressed: () =>
+                controller.setOnionSkinEnabled(!session.onionSkinEnabled),
+          ),
+          IconButton(
             icon: const Icon(Icons.undo),
             tooltip: 'Undo',
             onPressed: session.canUndo ? controller.undo : null,
@@ -240,6 +255,10 @@ class _FrameEditorScaffoldState extends ConsumerState<_FrameEditorScaffold> {
             icon: const Icon(Icons.redo),
             tooltip: 'Redo',
             onPressed: session.canRedo ? controller.redo : null,
+          ),
+          ExportSizeMeter(
+            encodedBytes: session.lastEncodedBytes,
+            maxBytes: ExportSizeMeter.animatedCap(),
           ),
           Padding(
             padding: const EdgeInsets.only(right: AppSpacing.x2),
@@ -252,6 +271,10 @@ class _FrameEditorScaffoldState extends ConsumerState<_FrameEditorScaffold> {
             ),
           ),
         ],
+        bottom: PreferredSize(
+          preferredSize: const Size.fromHeight(AppSizes.minTouchTarget),
+          child: _PlaybackChrome(session: session, controller: controller),
+        ),
       ),
       body: LayoutBuilder(
         builder: (context, constraints) {
@@ -356,6 +379,11 @@ class _SegmentingOverlay extends StatelessWidget {
 }
 
 String _formatTrimSeconds(int ms) => '${(ms / 1000).toStringAsFixed(1)}s';
+
+String _playbackSpeedLabel(double speed) {
+  if (speed == speed.roundToDouble()) return '${speed.toInt()}×';
+  return '$speed×';
+}
 
 bool _frameOverlapsPendingTrim({
   required List<int> durationsMs,
@@ -499,6 +527,64 @@ class _TrimBar extends StatelessWidget {
             child: const Text('Reset'),
           ),
         ],
+      ),
+    );
+  }
+}
+
+class _PlaybackChrome extends StatelessWidget {
+  const _PlaybackChrome({required this.session, required this.controller});
+
+  final AnimatedEditorSession session;
+  final AnimatedEditorController controller;
+
+  @override
+  Widget build(BuildContext context) {
+    return SizedBox(
+      height: AppSizes.minTouchTarget,
+      child: SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        padding: const EdgeInsets.symmetric(horizontal: AppSpacing.x4),
+        child: Row(
+          children: [
+            SegmentedButton<PlaybackMode>(
+              key: frameEditorPlaybackMode,
+              showSelectedIcon: false,
+              segments: const [
+                ButtonSegment(
+                  value: PlaybackMode.forward,
+                  label: Text('Forward'),
+                ),
+                ButtonSegment(
+                  value: PlaybackMode.reverse,
+                  label: Text('Reverse'),
+                ),
+                ButtonSegment(
+                  value: PlaybackMode.boomerang,
+                  label: Text('Boomerang'),
+                ),
+              ],
+              selected: {session.project.playbackMode},
+              onSelectionChanged: (selection) =>
+                  controller.setPlaybackMode(selection.first),
+            ),
+            const SizedBox(width: AppSpacing.x3),
+            SegmentedButton<double>(
+              key: frameEditorPlaybackSpeed,
+              showSelectedIcon: false,
+              segments: [
+                for (final speed in kAllowedPlaybackSpeeds)
+                  ButtonSegment(
+                    value: speed,
+                    label: Text(_playbackSpeedLabel(speed)),
+                  ),
+              ],
+              selected: {session.project.playbackSpeed},
+              onSelectionChanged: (selection) =>
+                  controller.setPlaybackSpeed(selection.first),
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -929,6 +1015,22 @@ class _CutoutPanel extends StatelessWidget {
                 ),
               ),
             ],
+          ),
+          const SizedBox(height: AppSpacing.x3),
+          SizedBox(
+            width: double.infinity,
+            child: OutlinedButton.icon(
+              key: frameEditorKeepComponentButton,
+              onPressed: () => controller.setKeepComponentArmed(
+                !session.keepComponentArmed,
+              ),
+              icon: const Icon(Icons.filter_center_focus),
+              label: Text(
+                session.keepComponentArmed
+                    ? 'Tap the part to keep'
+                    : 'Keep area',
+              ),
+            ),
           ),
           const SizedBox(height: AppSpacing.x3),
           Text('Brightness', style: Theme.of(context).textTheme.labelMedium),

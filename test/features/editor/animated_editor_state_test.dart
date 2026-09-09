@@ -24,6 +24,7 @@ import 'package:sticker_forge/features/editor/editor_export_service.dart';
 import 'package:sticker_forge/features/editor/editor_project.dart';
 import 'package:sticker_forge/features/editor/editor_state.dart';
 import 'package:sticker_forge/features/editor/mask_ops.dart';
+import 'package:sticker_forge/features/editor/playback_mode.dart';
 import 'package:sticker_forge/features/editor/segmentation_service.dart';
 import 'package:sticker_forge/features/export/animated_frame_extractor.dart';
 import 'package:sticker_forge/features/export/animated_webp_encoder.dart';
@@ -74,16 +75,26 @@ class _FakeExport extends AnimatedEditorExportService {
        );
 
   _FakeExport._({
-    required super.storage,
-    required super.dao,
-    required super.staticExport,
-  }) : super(encoder: AnimatedWebPEncoder());
+    required FileStorageService storage,
+    required PackDao dao,
+    required EditorExportService staticExport,
+  }) : _disk = storage,
+       super(
+         storage: storage,
+         dao: dao,
+         staticExport: staticExport,
+         encoder: AnimatedWebPEncoder(),
+       );
+
+  final FileStorageService _disk;
 
   final calls = <({
     String packIdentifier,
     String stickerId,
     AnimatedEditorProject project,
   })>[];
+
+  static const encodedPayload = [9, 8, 7, 6, 5];
 
   @override
   Future<Sticker> renderAndSave({
@@ -96,9 +107,14 @@ class _FakeExport extends AnimatedEditorExportService {
       stickerId: stickerId,
       project: project,
     ));
+    final filePath = await _disk.saveStickerBytes(
+      packIdentifier,
+      stickerId,
+      Uint8List.fromList(encodedPayload),
+    );
     return Sticker(
       id: stickerId,
-      filePath: '/tmp/$stickerId.webp',
+      filePath: filePath,
       emojis: const [],
       sortOrder: 0,
     );
@@ -267,6 +283,36 @@ void main() {
     );
   }
 
+  Future<void> seedThreeFrameProject() async {
+    await storage.saveEditorAssetBytes(
+      _packId,
+      _stickerId,
+      animatedFrameAssetName(2),
+      framePng,
+    );
+    bootstrap.project = AnimatedEditorProject(
+      durationsMs: const [100, 100, 100],
+      frames: [
+        FrameEditState(sourceImageName: animatedFrameAssetName(0)),
+        FrameEditState(sourceImageName: animatedFrameAssetName(1)),
+        FrameEditState(sourceImageName: animatedFrameAssetName(2)),
+      ],
+    );
+  }
+
+  Future<Uint8List> twoBlobMaskPng() async {
+    final pixelCount = _frameSide * _frameSide;
+    final rgba = Uint8List(pixelCount * 4);
+    for (var i = 0; i < pixelCount; i++) {
+      rgba[i * 4] = 255;
+      rgba[i * 4 + 1] = 255;
+      rgba[i * 4 + 2] = 255;
+    }
+    rgba[3] = 255;
+    rgba[7 * 4 + 3] = 255;
+    return encodeRgbaToPng(rgba, _frameSide, _frameSide);
+  }
+
   test('build with no projectJson calls loadOrCreate at frame 0 cutout', () async {
     final container = buildContainer();
     await openEditor(container);
@@ -281,6 +327,7 @@ void main() {
     expect(session.maskImage, isNull);
     expect(session.isSegmenting, isFalse);
     expect(session.project.frames, hasLength(2));
+    expect(session.lastEncodedBytes, 4);
   });
 
   test('setSubjectAdjust is per-frame, undoable, and restores identity', () async {
@@ -390,6 +437,7 @@ void main() {
     expect(call.project.frames[1].adjust.isIdentity, isTrue);
     expect(sessionOf(container).isDirty, isFalse);
     expect(sessionOf(container).isSaving, isFalse);
+    expect(sessionOf(container).lastEncodedBytes, greaterThan(0));
   });
 
   test('togglePlayback advances after the first duration then stops in place', () async {
@@ -864,5 +912,155 @@ void main() {
     expect(session.extraSubjects.single.subject.id, id);
     expect(session.extraSubjects.single.subject.transform.scale, 1.0);
     expect(session.project.frames[1].extraPlacements, isEmpty);
+  });
+
+  test('reverse playback tick goes to the previous playable index', () async {
+    await seedThreeFrameProject();
+    final container = buildContainer();
+    final controller = await openEditor(container);
+
+    await controller.selectFrame(1);
+    controller.setPlaybackMode(PlaybackMode.reverse);
+    expect(sessionOf(container).frameIndex, 1);
+
+    await controller.togglePlayback();
+    expect(sessionOf(container).isPlaying, isTrue);
+    expect(sessionOf(container).frameIndex, 1);
+
+    await Future<void>.delayed(const Duration(milliseconds: 120));
+    await pumpEventQueue(times: 20);
+
+    expect(sessionOf(container).isPlaying, isTrue);
+    expect(sessionOf(container).frameIndex, 0);
+
+    await controller.togglePlayback();
+  });
+
+  test('playback speed 2.0 uses the scaled frame duration', () async {
+    bootstrap.project = AnimatedEditorProject(
+      durationsMs: const [100, 100],
+      frames: [
+        FrameEditState(sourceImageName: animatedFrameAssetName(0)),
+        FrameEditState(sourceImageName: animatedFrameAssetName(1)),
+      ],
+    );
+    final container = buildContainer();
+    final controller = await openEditor(container);
+
+    controller.setPlaybackSpeed(2.0);
+    expect(sessionOf(container).project.playbackSpeed, 2.0);
+
+    await controller.togglePlayback();
+    expect(sessionOf(container).frameIndex, 0);
+
+    await Future<void>.delayed(const Duration(milliseconds: 25));
+    await pumpEventQueue(times: 5);
+    expect(sessionOf(container).frameIndex, 0);
+
+    await Future<void>.delayed(const Duration(milliseconds: 55));
+    await pumpEventQueue(times: 20);
+    expect(sessionOf(container).isPlaying, isTrue);
+    expect(sessionOf(container).frameIndex, 1);
+
+    await controller.togglePlayback();
+  });
+
+  test('keepSelectedMaskComponent no-ops without a mask; keeps a seeded blob', () async {
+    final container = buildContainer();
+    final controller = await openEditor(container);
+
+    controller.setKeepComponentArmed(true);
+    expect(sessionOf(container).keepComponentArmed, isTrue);
+    expect(sessionOf(container).canUndo, isFalse);
+
+    await controller.keepSelectedMaskComponent(0, 0);
+    var session = sessionOf(container);
+    expect(session.maskImage, isNull);
+    expect(session.canUndo, isFalse);
+    expect(session.keepComponentArmed, isFalse);
+
+    await storage.saveEditorAssetBytes(
+      _packId,
+      _stickerId,
+      animatedFrameMaskAssetName(0),
+      await twoBlobMaskPng(),
+    );
+    bootstrap.project = AnimatedEditorProject(
+      durationsMs: const [100, 100],
+      frames: [
+        FrameEditState(
+          sourceImageName: animatedFrameAssetName(0),
+          maskImageName: animatedFrameMaskAssetName(0),
+        ),
+        FrameEditState(sourceImageName: animatedFrameAssetName(1)),
+      ],
+    );
+    final maskedContainer = buildContainer();
+    final masked = await openEditor(maskedContainer);
+    masked.setKeepComponentArmed(true);
+    expect(sessionOf(maskedContainer).maskImage, isNotNull);
+    expect(sessionOf(maskedContainer).keepComponentArmed, isTrue);
+
+    await masked.keepSelectedMaskComponent(0, 0);
+    session = sessionOf(maskedContainer);
+    expect(session.keepComponentArmed, isFalse);
+    expect(session.canUndo, isTrue);
+    final kept = await _maskBytesOf(session.maskImage!);
+    expect(kept[0], 255);
+    expect(kept[7], 0);
+  });
+
+  test('setOnionSkinEnabled on frame 1 of 3 loads both neighbors', () async {
+    await seedThreeFrameProject();
+    final container = buildContainer();
+    final controller = await openEditor(container);
+
+    await controller.selectFrame(1);
+    expect(sessionOf(container).frameIndex, 1);
+    expect(sessionOf(container).onionSkinEnabled, isFalse);
+    expect(sessionOf(container).canUndo, isFalse);
+
+    controller.setOnionSkinEnabled(true);
+    expect(sessionOf(container).onionSkinEnabled, isTrue);
+    expect(sessionOf(container).canUndo, isFalse);
+
+    await pumpEventQueue(times: 20);
+
+    final session = sessionOf(container);
+    expect(session.onionPreviousImage, isNotNull);
+    expect(session.onionNextImage, isNotNull);
+    expect(session.canUndo, isFalse);
+  });
+
+  test('setPlaybackMode and snapped speed are undoable no-ops when unchanged', () async {
+    final container = buildContainer();
+    final controller = await openEditor(container);
+
+    controller.setPlaybackMode(PlaybackMode.forward);
+    controller.setPlaybackSpeed(1.0);
+    expect(sessionOf(container).canUndo, isFalse);
+
+    controller.setPlaybackMode(PlaybackMode.reverse);
+    expect(sessionOf(container).project.playbackMode, PlaybackMode.reverse);
+    expect(sessionOf(container).canUndo, isTrue);
+
+    controller.setPlaybackSpeed(1.9);
+    expect(sessionOf(container).project.playbackSpeed, 2.0);
+
+    controller.setPlaybackSpeed(2.0);
+    expect(sessionOf(container).project.playbackSpeed, 2.0);
+
+    controller.undo();
+    await pumpEventQueue(times: 5);
+    var session = sessionOf(container);
+    expect(session.project.playbackSpeed, 1.0);
+    expect(session.project.playbackMode, PlaybackMode.reverse);
+
+    controller.undo();
+    await pumpEventQueue(times: 5);
+    session = sessionOf(container);
+    expect(session.project.playbackMode, PlaybackMode.forward);
+    expect(session.project.playbackSpeed, 1.0);
+    expect(session.canUndo, isFalse);
   });
 }

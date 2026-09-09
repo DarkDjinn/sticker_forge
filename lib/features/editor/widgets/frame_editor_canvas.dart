@@ -26,6 +26,7 @@ import '../draw_layer_paint.dart';
 import '../editor_project.dart';
 import '../editor_state.dart';
 import '../mask_ops.dart';
+import '../onion_skin.dart';
 import '../segmentation_service.dart' show maskFromDecodedRgba;
 import '../subject_adjust_filter.dart';
 import '../subject_geometry.dart';
@@ -207,6 +208,12 @@ class _FrameEditorCanvasSurfaceState extends State<_FrameEditorCanvasSurface> {
                             .drawStrokes,
                   liveDrawStroke: _liveDrawStroke,
                   showRotateSnapGuide: _showRotateSnapGuide,
+                  onionPreviousImage: widget.session.onionSkinEnabled
+                      ? widget.session.onionPreviousImage
+                      : null,
+                  onionNextImage: widget.session.onionSkinEnabled
+                      ? widget.session.onionNextImage
+                      : null,
                 ),
                 child: const SizedBox.expand(),
               ),
@@ -285,6 +292,9 @@ class _FrameEditorCanvasSurfaceState extends State<_FrameEditorCanvasSurface> {
 
     final point = _toCanvas(event.localPosition);
     if (tool == EditorTool.cutout) {
+      if (widget.session.keepComponentArmed) {
+        return;
+      }
       setState(() => _liveStroke = [point.dx, point.dy]);
       return;
     }
@@ -336,6 +346,12 @@ class _FrameEditorCanvasSurfaceState extends State<_FrameEditorCanvasSurface> {
     if (_startTransform == null) {
       final tap = _imageTapCandidate;
       _imageTapCandidate = null;
+      if (tap != null &&
+          widget.session.tool == EditorTool.cutout &&
+          widget.session.keepComponentArmed) {
+        unawaited(_keepComponentAt(tap));
+        return;
+      }
       if (tap != null &&
           (widget.session.tool == EditorTool.transform ||
               widget.session.tool == EditorTool.cutout)) {
@@ -728,6 +744,43 @@ class _FrameEditorCanvasSurfaceState extends State<_FrameEditorCanvasSurface> {
     }
   }
 
+  Future<void> _keepComponentAt(Offset tap) async {
+    final canvas = _toCanvas(tap);
+    final extra = _selectedExtra();
+    final geometry = extra == null
+        ? SubjectGeometry(
+            sourceWidth: widget.session.frameImage.width,
+            sourceHeight: widget.session.frameImage.height,
+            cropRect: null,
+            transform: const LayerTransform(),
+          )
+        : SubjectGeometry(
+            sourceWidth: extra.sourceImage.width,
+            sourceHeight: extra.sourceImage.height,
+            cropRect: extra.subject.cropRect,
+            transform: extra.subject.transform,
+          );
+    if (!geometry.isInvertible) return;
+    final source = geometry.canvasToSource(canvas);
+    try {
+      await widget.controller.keepSelectedMaskComponent(
+        source.dx.round(),
+        source.dy.round(),
+      );
+    } catch (error, stackTrace) {
+      if (mounted) {
+        FlutterError.reportError(
+          FlutterErrorDetails(
+            exception: error,
+            stack: stackTrace,
+            library: 'sticker_forge frame editor',
+            context: ErrorDescription('keeping a connected mask component'),
+          ),
+        );
+      }
+    }
+  }
+
   Future<void> _commitStroke(List<double> points) async {
     try {
       await widget.controller.commitStroke(points);
@@ -753,10 +806,11 @@ bool _sameTransform(LayerTransform a, LayerTransform b) =>
     a.flipH == b.flipH &&
     a.flipV == b.flipV;
 
-/// Identity-geometry paint of one frame: checkerboard, then the source
-/// stencilled through [maskImage], then extras, then draw strokes. Live
-/// cutout punches the selected subject (primary when none is selected).
-/// Never puts `colorFilter` and `srcIn` on the same [Paint].
+/// Identity-geometry paint of one frame: checkerboard, onion ghosts,
+/// then the source stencilled through [maskImage], then extras, then
+/// draw strokes. Live cutout punches the selected subject (primary when
+/// none is selected). Never puts `colorFilter` and `srcIn` on the same
+/// [Paint].
 class _FrameEditorPainter extends CustomPainter {
   _FrameEditorPainter({
     required this.frameImage,
@@ -775,6 +829,8 @@ class _FrameEditorPainter extends CustomPainter {
     required this.drawStrokes,
     required this.liveDrawStroke,
     required this.showRotateSnapGuide,
+    required this.onionPreviousImage,
+    required this.onionNextImage,
   });
 
   final ui.Image frameImage;
@@ -793,6 +849,8 @@ class _FrameEditorPainter extends CustomPainter {
   final List<DrawStroke> drawStrokes;
   final DrawStroke? liveDrawStroke;
   final bool showRotateSnapGuide;
+  final ui.Image? onionPreviousImage;
+  final ui.Image? onionNextImage;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -810,6 +868,8 @@ class _FrameEditorPainter extends CustomPainter {
     canvas.clipRect(_canvasFrame);
 
     _paintCheckerboard(canvas);
+    _paintOnionGhost(canvas, onionPreviousImage);
+    _paintOnionGhost(canvas, onionNextImage);
     _paintFrame(canvas);
     for (final extra in extraSubjects) {
       _paintExtraLayer(canvas, extra, fit);
@@ -833,6 +893,24 @@ class _FrameEditorPainter extends CustomPainter {
         ..style = PaintingStyle.stroke
         ..strokeWidth = 1
         ..color = _canvasColors.inkMuted,
+    );
+  }
+
+  void _paintOnionGhost(Canvas canvas, ui.Image? image) {
+    if (image == null) return;
+    final geometry = SubjectGeometry(
+      sourceWidth: image.width,
+      sourceHeight: image.height,
+      cropRect: null,
+      transform: const LayerTransform(),
+    );
+    if (!geometry.isValid) return;
+    canvas.drawImageRect(
+      image,
+      geometry.sourceRect,
+      geometry.destRect,
+      Paint()
+        ..color = const Color.fromRGBO(255, 255, 255, kOnionSkinOpacity),
     );
   }
 
@@ -1202,7 +1280,9 @@ class _FrameEditorPainter extends CustomPainter {
         tool != oldDelegate.tool ||
         !identical(drawStrokes, oldDelegate.drawStrokes) ||
         !identical(liveDrawStroke, oldDelegate.liveDrawStroke) ||
-        showRotateSnapGuide != oldDelegate.showRotateSnapGuide;
+        showRotateSnapGuide != oldDelegate.showRotateSnapGuide ||
+        !identical(onionPreviousImage, oldDelegate.onionPreviousImage) ||
+        !identical(onionNextImage, oldDelegate.onionNextImage);
   }
 
   bool _sameOptionalTransform(LayerTransform? a, LayerTransform? b) {

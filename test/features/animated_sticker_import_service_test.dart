@@ -16,6 +16,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:drift/native.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sticker_forge/data/database.dart';
 import 'package:sticker_forge/data/file_storage_service.dart';
@@ -26,6 +27,7 @@ import 'package:sticker_forge/features/export/animated_frame_extractor.dart';
 import 'package:sticker_forge/features/export/animated_sticker_import_service.dart';
 import 'package:sticker_forge/features/export/animated_webp_encoder.dart';
 import 'package:sticker_forge/features/export/sticker_import_service.dart';
+import 'package:sticker_forge/features/export/video_frame_extractor.dart';
 import 'package:sticker_forge/features/export/webp_encoder.dart';
 
 // --- Fakes -------------------------------------------------------------
@@ -74,6 +76,31 @@ class FakeAnimatedWebPEncoder extends AnimatedWebPEncoder {
       'durationsMs': durationsMs,
       'maxBytes': maxBytes,
     });
+    final failure = error;
+    if (failure != null) throw failure;
+    return result!;
+  }
+}
+
+/// Records every [extractFromPath] call and returns a canned [result] or
+/// throws a canned [error]; the native channel is never touched.
+class FakeVideoFrameExtractor extends VideoFrameExtractor {
+  FakeVideoFrameExtractor()
+    : super(channel: const MethodChannel('fake.video.frames'));
+
+  final List<String> calls = [];
+  VideoExtractResult? result;
+  VideoExtractException? error;
+
+  @override
+  Future<VideoExtractResult> extractFromPath(
+    String path, {
+    int side = StickerSpecs.stickerSidePx,
+    int maxDurationMs = StickerSpecs.maxAnimationTotalMs,
+    int intervalMs = VideoFrameExtractor.defaultIntervalMs,
+    int maxFrames = AnimatedFrameExtractor.defaultMaxFrames,
+  }) async {
+    calls.add(path);
     final failure = error;
     if (failure != null) throw failure;
     return result!;
@@ -143,6 +170,7 @@ void main() {
   late FileStorageService storage;
   late FakeAnimatedFrameExtractor extractor;
   late FakeAnimatedWebPEncoder encoder;
+  late FakeVideoFrameExtractor videoExtractor;
   late FakeStaticImportService staticImport;
   late AnimatedStickerImportService service;
 
@@ -175,6 +203,7 @@ void main() {
     storage = FileStorageService(rootProvider: () async => tempDir);
     extractor = FakeAnimatedFrameExtractor();
     encoder = FakeAnimatedWebPEncoder();
+    videoExtractor = FakeVideoFrameExtractor();
     staticImport = FakeStaticImportService(
       encoder: WebPEncoder(),
       storage: storage,
@@ -186,6 +215,7 @@ void main() {
       storage: storage,
       dao: dao,
       staticImport: staticImport,
+      videoExtractor: videoExtractor,
     );
   });
 
@@ -430,6 +460,127 @@ void main() {
         ),
       );
 
+      final pack = await dao.getPack(packId);
+      expect(pack!.stickers, isEmpty);
+      expect(pack.imageDataVersion, 1);
+      expect(Directory('${tempDir.path}/packs/$packId').existsSync(), isFalse);
+    });
+  });
+
+  group('importVideoAsSticker happy path', () {
+    test('encodes extracted frames, saves the sticker, and trays from traySourceBytes', () async {
+      await createPack();
+      final animation = _sampleAnimation();
+      final encodeResult = _sampleEncodeResult();
+      final trayBytes = Uint8List.fromList([7, 7, 7, 7]);
+      videoExtractor.result = VideoExtractResult(
+        animation: animation,
+        traySourceBytes: trayBytes,
+      );
+      encoder.result = encodeResult;
+      staticImport.trayPath = '${tempDir.path}/tray.webp';
+      const videoPath = '/tmp/clip.mp4';
+
+      final sticker = await service.importVideoAsSticker(
+        packIdentifier: packId,
+        videoPath: videoPath,
+      );
+
+      expect(sticker.sortOrder, 0);
+      expect(sticker.emojis, ['🙂']);
+      expect(await File(sticker.filePath).readAsBytes(), encodeResult.bytes);
+
+      expect(videoExtractor.calls, [videoPath]);
+      expect(encoder.calls, hasLength(1));
+      final encodeCall = encoder.calls.single;
+      expect(encodeCall['frames'], same(animation.frames));
+      expect(encodeCall['durationsMs'], same(animation.durationsMs));
+      expect(encodeCall['width'], StickerSpecs.stickerSidePx);
+      expect(encodeCall['height'], StickerSpecs.stickerSidePx);
+      expect(encodeCall['maxBytes'], 500 * 1024);
+
+      expect(staticImport.trayCalls, hasLength(1));
+      expect(staticImport.trayCalls.single['packIdentifier'], packId);
+      expect(staticImport.trayCalls.single['imageBytes'], same(trayBytes));
+
+      final pack = await dao.getPack(packId);
+      expect(pack!.stickers, hasLength(1));
+      expect(pack.stickers.single.id, sticker.id);
+      expect(pack.trayImagePath, staticImport.trayPath);
+    });
+
+    test('tray is skipped when the pack already has one', () async {
+      await createPack(trayImagePath: '/existing/tray.webp');
+      videoExtractor.result = VideoExtractResult(
+        animation: _sampleAnimation(),
+        traySourceBytes: Uint8List.fromList([7]),
+      );
+      encoder.result = _sampleEncodeResult();
+
+      await service.importVideoAsSticker(
+        packIdentifier: packId,
+        videoPath: '/tmp/clip.mp4',
+      );
+
+      expect(staticImport.trayCalls, isEmpty);
+      final pack = await dao.getPack(packId);
+      expect(pack!.trayImagePath, '/existing/tray.webp');
+    });
+  });
+
+  group('importVideoAsSticker failures', () {
+    test("a missing extractor throws 'unsupported' without touching extract/encode", () async {
+      final noVideo = AnimatedStickerImportService(
+        extractor: extractor,
+        encoder: encoder,
+        storage: storage,
+        dao: dao,
+        staticImport: staticImport,
+      );
+
+      await expectLater(
+        noVideo.importVideoAsSticker(
+          packIdentifier: packId,
+          videoPath: '/tmp/clip.mp4',
+        ),
+        throwsA(
+          isA<AnimatedStickerImportException>()
+              .having((e) => e.code, 'code', 'unsupported')
+              .having(
+                (e) => e.message,
+                'message',
+                "Video stickers aren't available on this device",
+              ),
+        ),
+      );
+      expect(videoExtractor.calls, isEmpty);
+      expect(encoder.calls, isEmpty);
+    });
+
+    test('VideoExtractException becomes AnimatedStickerImportException; nothing persisted', () async {
+      await createPack();
+      videoExtractor.error = const VideoExtractException(
+        'unreadable_video',
+        "Couldn't read that video — try a different clip",
+      );
+
+      await expectLater(
+        service.importVideoAsSticker(
+          packIdentifier: packId,
+          videoPath: '/tmp/clip.mp4',
+        ),
+        throwsA(
+          isA<AnimatedStickerImportException>()
+              .having((e) => e.code, 'code', 'unreadable_video')
+              .having(
+                (e) => e.message,
+                'message',
+                "Couldn't read that video — try a different clip",
+              ),
+        ),
+      );
+
+      expect(encoder.calls, isEmpty);
       final pack = await dao.getPack(packId);
       expect(pack!.stickers, isEmpty);
       expect(pack.imageDataVersion, 1);

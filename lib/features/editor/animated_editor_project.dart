@@ -10,6 +10,7 @@ import 'dart:math' as math;
 
 import '../../domain/sticker_specs.dart';
 import 'editor_project.dart';
+import 'playback_mode.dart';
 
 /// JSON `kind` for [AnimatedEditorProject.encode].
 const animatedEditorKind = 'animated_frames';
@@ -222,6 +223,8 @@ class AnimatedEditorProject {
     this.imageSubjects = const [],
     this.trimStartMs = 0,
     this.trimEndMs,
+    this.playbackMode = PlaybackMode.forward,
+    this.playbackSpeed = 1.0,
   });
 
   final int schemaVersion;
@@ -240,6 +243,12 @@ class AnimatedEditorProject {
 
   /// Exclusive out-point. Null means the end of [totalDurationMs].
   final int? trimEndMs;
+
+  /// Preview + export direction. Default [PlaybackMode.forward].
+  final PlaybackMode playbackMode;
+
+  /// One of [kAllowedPlaybackSpeeds]. Default 1.0.
+  final double playbackSpeed;
 
   /// Sum of [durationsMs]. Used by in-editor trim sliders.
   int get totalDurationMs =>
@@ -335,6 +344,56 @@ class AnimatedEditorProject {
     return overlap > 0 ? overlap : durationsMs[frameIndex];
   }
 
+  /// Play order after [playbackMode] (trim window only; speed is duration).
+  List<int> get playbackSequenceIndices {
+    return buildPlaybackSequence(
+      playable: playableFrameIndices,
+      mode: playbackMode,
+    );
+  }
+
+  /// [playbackDurationMs] scaled by [playbackSpeed].
+  int scaledPlaybackDurationMs(int frameIndex) {
+    return scaleFrameDurationMs(playbackDurationMs(frameIndex), playbackSpeed);
+  }
+
+  /// Materializes reverse / boomerang / speed onto a trim-baked copy.
+  /// Resets mode/speed to defaults so a second apply is identity.
+  AnimatedEditorProject applyPlaybackTransform() {
+    var nextFrames = List<FrameEditState>.of(frames);
+    var nextDurations = scalePlaybackDurations(durationsMs, playbackSpeed);
+    switch (playbackMode) {
+      case PlaybackMode.forward:
+        break;
+      case PlaybackMode.reverse:
+        nextFrames = nextFrames.reversed.toList();
+        nextDurations = nextDurations.reversed.toList();
+      case PlaybackMode.boomerang:
+        if (nextFrames.length >= 2) {
+          nextFrames = [
+            ...nextFrames,
+            ...nextFrames.sublist(1, nextFrames.length - 1).reversed,
+          ];
+          nextDurations = [
+            ...nextDurations,
+            ...nextDurations.sublist(1, nextDurations.length - 1).reversed,
+          ];
+        }
+    }
+    nextDurations = fitDurationsToMaxTotal(nextDurations);
+    if (nextDurations.length < nextFrames.length) {
+      nextFrames = nextFrames.sublist(0, nextDurations.length);
+    }
+    return copyWith(
+      frames: nextFrames,
+      durationsMs: nextDurations,
+      trimStartMs: 0,
+      trimEndMs: () => null,
+      playbackMode: PlaybackMode.forward,
+      playbackSpeed: 1.0,
+    );
+  }
+
   ExtraFramePlacement? extraPlacementOn(String subjectId, int frameIndex) {
     if (frameIndex < 0 || frameIndex >= frames.length) {
       throw RangeError.index(frameIndex, frames, 'frameIndex');
@@ -391,12 +450,18 @@ class AnimatedEditorProject {
   }
 
   /// Slice used for WebP encode. Persisted [encode] stays the full document.
+  /// Default forward @ 1.0 is identity when untrimmed (`identical`).
   AnimatedEditorProject slicedForExport() {
-    if (!isTrimmed) return this;
-    return trimmedToRange(
-      startMs: trimStartMs,
-      endMs: effectiveTrimEndMs,
-    );
+    final trimmed = isTrimmed
+        ? trimmedToRange(
+            startMs: trimStartMs,
+            endMs: effectiveTrimEndMs,
+          )
+        : this;
+    if (isDefaultPlayback(playbackMode, playbackSpeed)) {
+      return trimmed;
+    }
+    return trimmed.applyPlaybackTransform();
   }
 
   AnimatedEditorProject copyWith({
@@ -406,6 +471,8 @@ class AnimatedEditorProject {
     List<ImageSubject>? imageSubjects,
     int? trimStartMs,
     int? Function()? trimEndMs,
+    PlaybackMode? playbackMode,
+    double? playbackSpeed,
   }) {
     return AnimatedEditorProject(
       schemaVersion: schemaVersion,
@@ -415,6 +482,8 @@ class AnimatedEditorProject {
       imageSubjects: imageSubjects ?? this.imageSubjects,
       trimStartMs: trimStartMs ?? this.trimStartMs,
       trimEndMs: trimEndMs != null ? trimEndMs() : this.trimEndMs,
+      playbackMode: playbackMode ?? this.playbackMode,
+      playbackSpeed: playbackSpeed ?? this.playbackSpeed,
     );
   }
 
@@ -445,6 +514,8 @@ class AnimatedEditorProject {
     'image_subjects': imageSubjects.map((s) => s.toJson()).toList(),
     'trim_start_ms': trimStartMs,
     'trim_end_ms': trimEndMs,
+    'playback_mode': playbackMode.toJson(),
+    'playback_speed': playbackSpeed,
   };
 
   String encode() => jsonEncode(toJson());
@@ -535,6 +606,16 @@ class AnimatedEditorProject {
       trimEndMs = rawTrimEnd.toInt();
     }
 
+    final playbackMode = PlaybackMode.fromJson(json['playback_mode']);
+    var playbackSpeed = 1.0;
+    final rawSpeed = json['playback_speed'];
+    if (rawSpeed != null) {
+      if (rawSpeed is! num) {
+        throw const FormatException('invalid value for key: playback_speed');
+      }
+      playbackSpeed = normalizePlaybackSpeed(rawSpeed.toDouble());
+    }
+
     return AnimatedEditorProject(
       schemaVersion: schemaVersion,
       durationsMs: durationsMs,
@@ -543,6 +624,8 @@ class AnimatedEditorProject {
       imageSubjects: imageSubjects,
       trimStartMs: trimStartMs,
       trimEndMs: trimEndMs,
+      playbackMode: playbackMode,
+      playbackSpeed: playbackSpeed,
     );
   }
 }

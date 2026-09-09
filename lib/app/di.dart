@@ -26,6 +26,7 @@ import '../features/export/pack_publisher.dart';
 import '../features/export/pack_report_service.dart';
 import '../features/export/pack_share_service.dart';
 import '../features/export/sticker_import_service.dart';
+import '../features/export/video_frame_extractor.dart';
 import '../features/export/webp_encoder.dart';
 import '../features/whatsapp/whatsapp_service.dart';
 
@@ -72,6 +73,10 @@ final animatedFrameExtractorProvider = Provider<AnimatedFrameExtractor>(
   (ref) => const AnimatedFrameExtractor(),
 );
 
+final videoFrameExtractorProvider = Provider<VideoFrameExtractor>(
+  (ref) => VideoFrameExtractor(),
+);
+
 final animatedStickerImportServiceProvider =
     Provider<AnimatedStickerImportService>(
   (ref) => AnimatedStickerImportService(
@@ -80,6 +85,7 @@ final animatedStickerImportServiceProvider =
     storage: ref.watch(fileStorageServiceProvider),
     dao: ref.watch(packDaoProvider),
     staticImport: ref.watch(stickerImportServiceProvider),
+    videoExtractor: ref.watch(videoFrameExtractorProvider),
   ),
 );
 

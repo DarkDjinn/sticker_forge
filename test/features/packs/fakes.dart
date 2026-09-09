@@ -164,10 +164,12 @@ class FakePackDao extends PackDao {
 /// Never touches the platform image picker; hands back whatever bytes (or
 /// null, for "user cancelled") the test configures.
 class FakeImagePickService extends ImagePickService {
-  FakeImagePickService({this.bytesToReturn});
+  FakeImagePickService({this.bytesToReturn, this.videoPathToReturn});
 
   Uint8List? bytesToReturn;
+  String? videoPathToReturn;
   int pickCount = 0;
+  int videoPickCount = 0;
 
   @override
   Future<Uint8List?> pickImageBytes({
@@ -176,6 +178,14 @@ class FakeImagePickService extends ImagePickService {
   }) async {
     pickCount++;
     return bytesToReturn;
+  }
+
+  @override
+  Future<String?> pickVideoPath({
+    ImageSource source = ImageSource.gallery,
+  }) async {
+    videoPickCount++;
+    return videoPathToReturn;
   }
 }
 
@@ -270,6 +280,7 @@ class FakeAnimatedStickerImportService extends AnimatedStickerImportService {
   Duration importDelay;
 
   final List<Uint8List> importCalls = [];
+  final List<String> videoImportCalls = [];
 
   @override
   Future<Sticker> importAnimatedImageAsSticker({
@@ -279,6 +290,26 @@ class FakeAnimatedStickerImportService extends AnimatedStickerImportService {
     bool autoGenerateTrayIfMissing = true,
   }) async {
     importCalls.add(imageBytes);
+    if (importDelay > Duration.zero) await Future<void>.delayed(importDelay);
+    final error = importError;
+    if (error != null) throw error;
+    final sticker = importResult;
+    if (sticker == null) {
+      throw StateError(
+        'FakeAnimatedStickerImportService.importResult was not set',
+      );
+    }
+    return sticker;
+  }
+
+  @override
+  Future<Sticker> importVideoAsSticker({
+    required String packIdentifier,
+    required String videoPath,
+    List<String> emojis = const ['🙂'],
+    bool autoGenerateTrayIfMissing = true,
+  }) async {
+    videoImportCalls.add(videoPath);
     if (importDelay > Duration.zero) await Future<void>.delayed(importDelay);
     final error = importError;
     if (error != null) throw error;

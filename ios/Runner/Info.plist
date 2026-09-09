@@ -5,9 +5,11 @@
 	<key>CADisableMinimumFrameDurationOnPhone</key>
 	<true/>
 	<key>NSCameraUsageDescription</key>
-	<string>Take a photo to turn into a sticker.</string>
+	<string>Take a photo or video to turn into a sticker.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Record a short video to turn into a sticker.</string>
 	<key>NSPhotoLibraryUsageDescription</key>
-	<string>Pick photos to turn into stickers.</string>
+	<string>Pick photos or videos to turn into stickers.</string>
 	<key>CFBundleDevelopmentRegion</key>
 	<string>$(DEVELOPMENT_LANGUAGE)</string>
 	<key>CFBundleDisplayName</key>

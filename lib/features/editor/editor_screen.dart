@@ -30,6 +30,7 @@ import 'editor_state.dart';
 import 'mask_ops.dart' show BrushMode;
 import 'widgets/editor_canvas.dart';
 import 'widgets/editor_color_picker.dart';
+import 'widgets/export_size_meter.dart';
 
 const editorLayersButton = Key('editorLayersButton');
 const editorLayersSheet = Key('editorLayersSheet');
@@ -41,6 +42,7 @@ const editorAdjustContrastSlider = Key('editorAdjustContrastSlider');
 const editorAdjustSaturationSlider = Key('editorAdjustSaturationSlider');
 const editorInvertMaskButton = Key('editorInvertMaskButton');
 const editorFeatherMaskButton = Key('editorFeatherMaskButton');
+const editorKeepComponentButton = Key('editorKeepComponentButton');
 
 /// Tool panel height as a fraction of the body's available height, clamped
 /// between [_minToolPanelHeight] and [_maxToolPanelHeight]. Tall viewports
@@ -183,7 +185,17 @@ class _EditorScaffoldState extends ConsumerState<_EditorScaffold> {
           tooltip: 'Close editor',
           onPressed: () => _handleClose(context, session),
         ),
-        title: const Text('Edit sticker'),
+        title: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text('Edit sticker'),
+            ExportSizeMeter(
+              encodedBytes: session.lastEncodedBytes,
+              maxBytes: ExportSizeMeter.stillCap(),
+            ),
+          ],
+        ),
         actions: [
           IconButton(
             key: editorLayersButton,
@@ -554,6 +566,19 @@ class _CutoutPanelState extends ConsumerState<_CutoutPanel> {
                 ),
               ),
             ],
+          ),
+          const SizedBox(height: AppSpacing.x3),
+          OutlinedButton.icon(
+            key: editorKeepComponentButton,
+            onPressed: () => controller.setKeepComponentArmed(
+              !session.keepComponentArmed,
+            ),
+            icon: const Icon(Icons.filter_center_focus),
+            label: Text(
+              session.keepComponentArmed
+                  ? 'Tap the part to keep'
+                  : 'Keep area',
+            ),
           ),
         ],
       ),
@@ -1372,7 +1397,12 @@ class _SaveButtonState extends ConsumerState<_SaveButton> {
       return;
     }
 
-    await _playPeelAnimation(saved!);
+    final sticker = saved!;
+    ref
+        .read(editorControllerProvider(widget.args).notifier)
+        .rememberEncodedBytes(await File(sticker.filePath).length());
+
+    await _playPeelAnimation(sticker);
 
     if (!mounted) return;
     context.pop(true);

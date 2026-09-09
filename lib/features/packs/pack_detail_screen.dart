@@ -33,6 +33,9 @@ import 'widgets/sticker_grid.dart';
 const packDetailDuplicatePack = Key('packDetailDuplicatePack');
 const packDetailSharePack = Key('packDetailSharePack');
 const stickerSheetCopyToPack = Key('stickerSheetCopyToPack');
+const packAddAnimatedGifButton = Key('packAddAnimatedGifButton');
+const packAddAnimatedVideoButton = Key('packAddAnimatedVideoButton');
+const packAddAnimatedVideoCameraButton = Key('packAddAnimatedVideoCameraButton');
 
 class PackDetailScreen extends ConsumerWidget {
   const PackDetailScreen({super.key, required this.packIdentifier});
@@ -226,16 +229,12 @@ class _PackDetailView extends ConsumerWidget {
 
   // --- Add a sticker --------------------------------------------------------
 
-  /// 'Add sticker' opens a source sheet first: photos and camera both route
-  /// through the editor (cutout/refine/outline/text before saving); 'Import
-  /// as-is' keeps the direct path for users with ready-made sticker files.
-  ///
-  /// An animated pack skips the sheet entirely: the editor and import-as-is
-  /// flows only handle static images, so there is only one path — pick a
-  /// GIF/animated image and run it through the animated pipeline.
+  /// 'Add sticker' opens a source sheet first. Still packs offer photos,
+  /// camera, and import-as-is. Animated packs offer a GIF/animated image,
+  /// a gallery video, or a camera video.
   Future<void> _addSticker(BuildContext context, WidgetRef ref) async {
     if (pack.isAnimated) {
-      await _pickAndImportAnimated(context, ref);
+      await _addAnimatedSticker(context, ref);
       return;
     }
 
@@ -253,6 +252,24 @@ class _PackDetailView extends ConsumerWidget {
         await _pickAndOpenEditor(context, ref, ImageSource.camera);
       case _AddStickerChoice.importAsIs:
         await _pickAndImport(context, ref);
+    }
+  }
+
+  Future<void> _addAnimatedSticker(BuildContext context, WidgetRef ref) async {
+    final choice = await showModalBottomSheet<_AddAnimatedStickerChoice>(
+      context: context,
+      useSafeArea: true,
+      builder: (sheetContext) => const _AddAnimatedStickerSheet(),
+    );
+    if (choice == null || !context.mounted) return;
+
+    switch (choice) {
+      case _AddAnimatedStickerChoice.gif:
+        await _pickAndImportAnimated(context, ref);
+      case _AddAnimatedStickerChoice.videoPhotos:
+        await _pickAndImportVideo(context, ref, ImageSource.gallery);
+      case _AddAnimatedStickerChoice.videoCamera:
+        await _pickAndImportVideo(context, ref, ImageSource.camera);
     }
   }
 
@@ -368,6 +385,47 @@ class _PackDetailView extends ConsumerWidget {
     WidgetRef ref,
     Uint8List bytes,
   ) async {
+    await _runAnimatedImport(
+      context,
+      ref,
+      import: () => ref
+          .read(animatedStickerImportServiceProvider)
+          .importAnimatedImageAsSticker(
+            packIdentifier: pack.identifier,
+            imageBytes: bytes,
+          ),
+      onRetry: () => _pickAndImportAnimated(context, ref),
+    );
+  }
+
+  Future<void> _pickAndImportVideo(
+    BuildContext context,
+    WidgetRef ref,
+    ImageSource source,
+  ) async {
+    final path = await ref
+        .read(imagePickServiceProvider)
+        .pickVideoPath(source: source);
+    if (path == null || !context.mounted) return;
+    await _runAnimatedImport(
+      context,
+      ref,
+      import: () => ref
+          .read(animatedStickerImportServiceProvider)
+          .importVideoAsSticker(
+            packIdentifier: pack.identifier,
+            videoPath: path,
+          ),
+      onRetry: () => _pickAndImportVideo(context, ref, source),
+    );
+  }
+
+  Future<void> _runAnimatedImport(
+    BuildContext context,
+    WidgetRef ref, {
+    required Future<Sticker> Function() import,
+    required Future<void> Function() onRetry,
+  }) async {
     final navigator = Navigator.of(context, rootNavigator: true);
     unawaited(
       showDialog<void>(
@@ -380,12 +438,7 @@ class _PackDetailView extends ConsumerWidget {
     AnimatedStickerImportException? failure;
     Sticker? sticker;
     try {
-      sticker = await ref
-          .read(animatedStickerImportServiceProvider)
-          .importAnimatedImageAsSticker(
-            packIdentifier: pack.identifier,
-            imageBytes: bytes,
-          );
+      sticker = await import();
     } on AnimatedStickerImportException catch (error) {
       failure = error;
     } finally {
@@ -396,7 +449,7 @@ class _PackDetailView extends ConsumerWidget {
       if (!context.mounted) return;
       final retry = await _showAnimatedImportFailure(context, failure);
       if (retry != true || !context.mounted) return;
-      await _pickAndImportAnimated(context, ref);
+      await onRetry();
       return;
     }
 
@@ -978,6 +1031,8 @@ class _StickerSheetState extends ConsumerState<_StickerSheet> {
 
 enum _AddStickerChoice { photos, camera, importAsIs }
 
+enum _AddAnimatedStickerChoice { gif, videoPhotos, videoCamera }
+
 /// The source sheet behind 'Add sticker': gallery/camera both open the
 /// editor on the picked photo; 'Import as-is' keeps the pre-editor direct
 /// path for ready-made sticker files.
@@ -1011,8 +1066,45 @@ class _AddStickerSheet extends StatelessWidget {
   }
 }
 
+class _AddAnimatedStickerSheet extends StatelessWidget {
+  const _AddAnimatedStickerSheet();
+
+  @override
+  Widget build(BuildContext context) {
+    return _SheetShell(
+      title: 'Add a sticker',
+      children: [
+        _AddStickerOption(
+          key: packAddAnimatedGifButton,
+          icon: Icons.gif_box_outlined,
+          label: 'GIF or animated image',
+          onTap: () =>
+              Navigator.of(context).pop(_AddAnimatedStickerChoice.gif),
+        ),
+        const SizedBox(height: AppSpacing.x2),
+        _AddStickerOption(
+          key: packAddAnimatedVideoButton,
+          icon: Icons.video_library_outlined,
+          label: 'Video from photos',
+          onTap: () =>
+              Navigator.of(context).pop(_AddAnimatedStickerChoice.videoPhotos),
+        ),
+        const SizedBox(height: AppSpacing.x2),
+        _AddStickerOption(
+          key: packAddAnimatedVideoCameraButton,
+          icon: Icons.videocam_outlined,
+          label: 'Record a video',
+          onTap: () =>
+              Navigator.of(context).pop(_AddAnimatedStickerChoice.videoCamera),
+        ),
+      ],
+    );
+  }
+}
+
 class _AddStickerOption extends StatelessWidget {
   const _AddStickerOption({
+    super.key,
     required this.icon,
     required this.label,
     required this.onTap,

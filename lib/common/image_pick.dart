@@ -36,4 +36,14 @@ class ImagePickService {
     if (file == null) return null;
     return file.readAsBytes();
   }
+
+  /// Opens a video picker; returns the file path, or null when cancelled.
+  /// Do not read the file as bytes — videos are decoded via
+  /// [VideoFrameExtractor.extractFromPath].
+  Future<String?> pickVideoPath({
+    ImageSource source = ImageSource.gallery,
+  }) async {
+    final file = await _picker.pickVideo(source: source);
+    return file?.path;
+  }
 }
