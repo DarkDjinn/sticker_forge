@@ -10,6 +10,7 @@ import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:uuid/uuid.dart';
 
 import '../../app/di.dart';
 import '../../data/file_storage_service.dart';
@@ -25,6 +26,9 @@ import 'subject_geometry.dart';
 
 /// Undo depth; the oldest entry is dropped once the stack is full.
 const int _historyLimit = 20;
+
+/// Longest-side cap when decoding a picked extra (same as the static editor).
+const int _maxSourceDimension = 2048;
 
 const double _defaultBrushRadius = 24.0;
 
@@ -75,6 +79,12 @@ class AnimatedEditorSession {
     required this.isDirty,
     required this.isSaving,
     this.lastError,
+    this.isPlaying = false,
+    this.extraSubjects = const [],
+    this.selectedImageSubjectId,
+    this.drawBrushKind = DrawBrushKind.pen,
+    this.drawBrushWidth = defaultDrawBrushWidth,
+    this.drawColorArgb = 0xFFFFFFFF,
   });
 
   final AnimatedEditorProject project;
@@ -90,6 +100,12 @@ class AnimatedEditorSession {
   final bool isDirty;
   final bool isSaving;
   final String? lastError;
+  final bool isPlaying;
+  final List<ImageSubjectView> extraSubjects;
+  final String? selectedImageSubjectId;
+  final DrawBrushKind drawBrushKind;
+  final double drawBrushWidth;
+  final int drawColorArgb;
 
   SubjectAdjust get editingAdjust => project.frames[frameIndex].adjust;
 
@@ -123,6 +139,13 @@ class AnimatedEditorController extends AsyncNotifier<AnimatedEditorSession> {
   bool _isSaving = false;
   String? _lastError;
   bool _disposed = false;
+  bool _isPlaying = false;
+  Timer? _playTimer;
+  List<ImageSubjectView> _extraSubjectViews = [];
+  String? _selectedImageSubjectId;
+  DrawBrushKind _drawBrushKind = DrawBrushKind.pen;
+  double _drawBrushWidth = defaultDrawBrushWidth;
+  int _drawColorArgb = 0xFFFFFFFF;
 
   /// Live undo/redo for [_frameIndex]. Switching frames stashes these
   /// lists in [_historyByFrame] and swaps in the destination frame's
@@ -170,6 +193,7 @@ class AnimatedEditorController extends AsyncNotifier<AnimatedEditorSession> {
     );
     _frameIndex = 0;
     await _loadFrameAssets(0);
+    await _loadExistingExtraViews();
 
     final projectJson = sticker.projectJson;
     _isDirty = projectJson == null || projectJson.isEmpty;
@@ -178,9 +202,13 @@ class AnimatedEditorController extends AsyncNotifier<AnimatedEditorSession> {
 
   /// Writes the current mask PNG (if any), then loads [index]. History is
   /// per frame: stacks are stashed and swapped, not pushed.
-  Future<void> selectFrame(int index) => _serialize(() => _selectFrame(index));
+  Future<void> selectFrame(int index) {
+    stopPlayback();
+    return _serialize(() => _selectFrame(index));
+  }
 
   void selectTool(EditorTool tool) {
+    stopPlayback();
     if (_tool == tool) return;
     _tool = tool;
     _publish();
@@ -230,33 +258,46 @@ class AnimatedEditorController extends AsyncNotifier<AnimatedEditorSession> {
         throw ArgumentError.value(coordinate, 'points', 'must all be finite');
       }
     }
+    stopPlayback();
     return _serialize(() => _commitStroke(points));
   }
 
   /// [invertMask] on the current frame. If there is no mask yet, start
   /// from a full-255 mask the size of the frame image.
-  Future<void> invertSelectedMask() => _serialize(
-    () => _mutateCurrentMask(
-      createIfMissing: true,
-      mutate: (mask, _, _) => invertMask(mask),
-    ),
-  );
+  Future<void> invertSelectedMask() {
+    stopPlayback();
+    return _serialize(
+      () => _mutateCurrentMask(
+        createIfMissing: true,
+        mutate: (mask, _, _) => invertMask(mask),
+      ),
+    );
+  }
 
   /// [featherMask] radius 8 on the current mask. No-op (no history) if
   /// there is no mask.
-  Future<void> featherSelectedMask() => _serialize(
-    () => _mutateCurrentMask(
-      createIfMissing: false,
-      mutate: (mask, width, height) =>
-          featherMask(mask, width, height, radius: 8),
-    ),
-  );
+  Future<void> featherSelectedMask() {
+    stopPlayback();
+    return _serialize(
+      () => _mutateCurrentMask(
+        createIfMissing: false,
+        mutate: (mask, width, height) =>
+            featherMask(mask, width, height, radius: 8),
+      ),
+    );
+  }
 
   /// Re-runs auto segmentation on the current frame only.
-  Future<void> rerunSegmentation() => _serialize(_rerunSegmentation);
+  Future<void> rerunSegmentation() {
+    stopPlayback();
+    return _serialize(_rerunSegmentation);
+  }
 
   /// Clears the current frame's cutout (fully opaque / no mask).
-  Future<void> clearMask() => _serialize(_clearMask);
+  Future<void> clearMask() {
+    stopPlayback();
+    return _serialize(_clearMask);
+  }
 
   /// Restores the previous history entry for the current frame.
   ///
@@ -265,6 +306,7 @@ class AnimatedEditorController extends AsyncNotifier<AnimatedEditorSession> {
   /// awaiting. Other frames are untouched. The mask image regenerates after.
   void undo() {
     if (_undoStack.isEmpty) return;
+    stopPlayback();
     final entry = _undoStack.removeLast();
     _redoStack.add(_captureHistory());
     _applyHistorySnapshot(entry);
@@ -272,6 +314,7 @@ class AnimatedEditorController extends AsyncNotifier<AnimatedEditorSession> {
     _publish();
     unawaited(_serialize(() async {
       await _regenerateMaskImage();
+      await _reloadMissingExtraViews();
       _publish();
     }));
   }
@@ -279,6 +322,7 @@ class AnimatedEditorController extends AsyncNotifier<AnimatedEditorSession> {
   /// Re-applies the next history entry for the current frame. See [undo].
   void redo() {
     if (_redoStack.isEmpty) return;
+    stopPlayback();
     final entry = _redoStack.removeLast();
     _undoStack.add(_captureHistory());
     if (_undoStack.length > _historyLimit) {
@@ -289,12 +333,193 @@ class AnimatedEditorController extends AsyncNotifier<AnimatedEditorSession> {
     _publish();
     unawaited(_serialize(() async {
       await _regenerateMaskImage();
+      await _reloadMissingExtraViews();
       _publish();
     }));
   }
 
   /// Flushes the current mask to disk, then encodes via export.
-  Future<void> save() => _serialize(_save);
+  Future<void> save() {
+    stopPlayback();
+    return _serialize(_save);
+  }
+
+  /// Starts cycling frames using each frame's [AnimatedEditorProject.durationsMs]
+  /// when stopped; stops when already playing. Does not decode the saved WebP.
+  Future<void> togglePlayback() {
+    if (_isPlaying) {
+      stopPlayback();
+      return Future<void>.value();
+    }
+    return _serialize(() async {
+      if (_isPlaying || _disposed) return;
+      await _flushCurrentMask();
+      if (_disposed) return;
+      _isPlaying = true;
+      _publish();
+      _schedulePlaybackTick();
+    });
+  }
+
+  /// Cancels the play timer and sets [AnimatedEditorSession.isPlaying] false.
+  void stopPlayback() {
+    final wasPlaying = _isPlaying;
+    _cancelPlayTimer();
+    if (!wasPlaying) return;
+    _isPlaying = false;
+    _publish();
+  }
+
+  /// Picks bytes become a new extra: decode (max 2048), save
+  /// `subject_{id}.png`, append centered (default [LayerTransform]), select
+  /// it, switch to [EditorTool.transform], run auto-cutout. One history
+  /// entry covers add + cutout.
+  Future<String> addImageSubject(Uint8List bytes) {
+    stopPlayback();
+    return _serialize(() => _addImageSubject(bytes));
+  }
+
+  /// Null selects the primary frame (no extra). No history entry.
+  void selectImageSubject(String? id) {
+    if (id != null) {
+      _requireImageSubjectIndex(id);
+    }
+    if (_selectedImageSubjectId == id) return;
+    _selectedImageSubjectId = id;
+    _publish();
+  }
+
+  /// Removes [id] from [AnimatedEditorProject.imageSubjects]. Assets stay
+  /// on disk so undo can reload. One history entry.
+  void removeImageSubject(String id) {
+    _requireImageSubjectIndex(id);
+    if (_selectedImageSubjectId == id) {
+      _selectedImageSubjectId = null;
+    }
+    _disposeExtraViewById(id);
+    _mutateProject((project) {
+      final layers = [...project.imageSubjects];
+      layers.removeWhere((subject) => subject.id == id);
+      return project.copyWith(imageSubjects: layers);
+    });
+  }
+
+  /// Writes the selected extra's transform. No-op when no extra is selected
+  /// — the primary frame stays identity-fitted. One history entry.
+  void setSubjectTransform(LayerTransform transform) {
+    final id = _selectedImageSubjectId;
+    if (id == null) return;
+    _requireImageSubjectIndex(id);
+    _mutateProject((project) {
+      return project.copyWith(
+        imageSubjects: [
+          for (final row in project.imageSubjects)
+            row.id == id ? row.copyWith(transform: transform) : row,
+        ],
+      );
+    });
+  }
+
+  void setDrawBrushKind(DrawBrushKind kind) {
+    if (_drawBrushKind == kind) return;
+    _drawBrushKind = kind;
+    _publish();
+  }
+
+  void setDrawBrushWidth(double width) {
+    if (!width.isFinite || width <= 0) {
+      throw ArgumentError.value(width, 'width', 'must be finite and > 0');
+    }
+    if (_drawBrushWidth == width) return;
+    _drawBrushWidth = width;
+    _publish();
+  }
+
+  void setDrawColor(int colorArgb) {
+    if (_drawColorArgb == colorArgb) return;
+    _drawColorArgb = colorArgb;
+    _publish();
+  }
+
+  /// Appends [stroke] to the current frame's [FrameEditState.drawStrokes].
+  /// One history entry. Does not touch the cutout mask.
+  void addDrawStroke(DrawStroke stroke) {
+    if (stroke.points.length < 2 || stroke.points.length.isOdd) {
+      throw ArgumentError.value(
+        stroke.points.length,
+        'stroke.points.length',
+        'must be even and >= 2 (flat x,y pairs in 512-space)',
+      );
+    }
+    for (final coordinate in stroke.points) {
+      if (!coordinate.isFinite) {
+        throw ArgumentError.value(
+          coordinate,
+          'stroke.points',
+          'must all be finite',
+        );
+      }
+    }
+    if (!stroke.width.isFinite || stroke.width <= 0) {
+      throw ArgumentError.value(
+        stroke.width,
+        'stroke.width',
+        'must be finite and > 0',
+      );
+    }
+    _mutateProject((project) {
+      final frames = [...project.frames];
+      frames[_frameIndex] = frames[_frameIndex].copyWith(
+        drawStrokes: [...frames[_frameIndex].drawStrokes, stroke],
+      );
+      return project.copyWith(frames: frames);
+    });
+  }
+
+  /// Clears the current frame's draw strokes. No-op (no history) when empty.
+  void clearDrawStrokes() {
+    if (_requireProject().frames[_frameIndex].drawStrokes.isEmpty) return;
+    _mutateProject((project) {
+      final frames = [...project.frames];
+      frames[_frameIndex] = frames[_frameIndex].copyWith(
+        drawStrokes: const [],
+      );
+      return project.copyWith(frames: frames);
+    });
+  }
+
+  void _cancelPlayTimer() {
+    _playTimer?.cancel();
+    _playTimer = null;
+  }
+
+  void _schedulePlaybackTick() {
+    if (!_isPlaying || _disposed) return;
+    final project = _requireProject();
+    final delayMs = project.durationsMs[_frameIndex];
+    _playTimer = Timer(Duration(milliseconds: delayMs), () {
+      unawaited(_onPlaybackTick());
+    });
+  }
+
+  /// Advances to the next live frame without rewriting the outgoing mask PNG.
+  Future<void> _onPlaybackTick() async {
+    if (!_isPlaying || _disposed) return;
+    await _serialize(() async {
+      if (!_isPlaying || _disposed) return;
+      final project = _requireProject();
+      final next = (_frameIndex + 1) % project.frames.length;
+      _stashCurrentHistory();
+      _frameIndex = next;
+      _restoreHistoryFor(next);
+      await _loadFrameAssets(next);
+      if (_disposed) return;
+      _publish();
+    });
+    if (_isPlaying && !_disposed) {
+      _schedulePlaybackTick();
+    }
+  }
 
   // --- Frame load / switch ------------------------------------------------
 
@@ -384,14 +609,41 @@ class AnimatedEditorController extends AsyncNotifier<AnimatedEditorSession> {
     return _storage.readBytes(path);
   }
 
-  Future<ui.Image> _decodeImage(Uint8List bytes) async {
-    final codec = await ui.instantiateImageCodec(bytes);
+  /// Decodes [bytes]; when [maxDimension] is set and the intrinsic size
+  /// exceeds it, decodes straight to a downscaled frame (aspect preserved).
+  Future<ui.Image> _decodeImage(Uint8List bytes, {int? maxDimension}) async {
+    final buffer = await ui.ImmutableBuffer.fromUint8List(bytes);
+    ui.ImageDescriptor? descriptor;
+    ui.Codec? codec;
     try {
+      descriptor = await ui.ImageDescriptor.encoded(buffer);
+      final width = descriptor.width;
+      final height = descriptor.height;
+      final longestSide = math.max(width, height);
+      if (maxDimension != null && longestSide > maxDimension) {
+        final scale = maxDimension / longestSide;
+        codec = await descriptor.instantiateCodec(
+          targetWidth: math.max(1, (width * scale).round()),
+          targetHeight: math.max(1, (height * scale).round()),
+        );
+      } else {
+        codec = await descriptor.instantiateCodec();
+      }
       final frame = await codec.getNextFrame();
       return frame.image;
     } finally {
-      codec.dispose();
+      codec?.dispose();
+      descriptor?.dispose();
+      buffer.dispose();
     }
+  }
+
+  Future<Uint8List> _encodePng(ui.Image image) async {
+    final byteData = await image.toByteData(format: ui.ImageByteFormat.png);
+    if (byteData == null) {
+      throw StateError('Could not re-encode the picked image as PNG');
+    }
+    return byteData.buffer.asUint8List();
   }
 
   // --- Segmentation ------------------------------------------------------
@@ -426,7 +678,10 @@ class AnimatedEditorController extends AsyncNotifier<AnimatedEditorSession> {
   }
 
   Future<Uint8List?> _segmentFrame() async {
-    final source = _requireFrameImage();
+    return _segmentImage(_requireFrameImage());
+  }
+
+  Future<Uint8List?> _segmentImage(ui.Image source) async {
     final byteData = await source.toByteData(
       format: ui.ImageByteFormat.rawStraightRgba,
     );
@@ -451,6 +706,91 @@ class AnimatedEditorController extends AsyncNotifier<AnimatedEditorSession> {
       );
     }
     return Uint8List.fromList(result.mask);
+  }
+
+  Future<String> _addImageSubject(Uint8List bytes) async {
+    if (_isSegmenting) {
+      throw StateError('Cannot add an image while cutout is still running');
+    }
+    _requireProject();
+
+    final id = const Uuid().v4();
+    final sourceName = 'subject_$id.png';
+    final image = await _decodeImage(bytes, maxDimension: _maxSourceDimension);
+    if (_disposed) {
+      image.dispose();
+      throw StateError('The editor session was disposed');
+    }
+    await _storage.saveEditorAssetBytes(
+      arg.packIdentifier,
+      arg.stickerId,
+      sourceName,
+      await _encodePng(image),
+    );
+
+    final subject = ImageSubject(id: id, sourceImageName: sourceName);
+    _pushHistory();
+    _project = _requireProject().copyWith(
+      imageSubjects: [..._requireProject().imageSubjects, subject],
+    );
+    _selectedImageSubjectId = id;
+    _tool = EditorTool.transform;
+    _extraSubjectViews = [
+      ..._extraSubjectViews,
+      ImageSubjectView(subject: subject, sourceImage: image, maskImage: null),
+    ];
+    _isDirty = true;
+    _publish();
+
+    if (await _segmentation.isAvailable) {
+      _isSegmenting = true;
+      _publish();
+      try {
+        final mask = await _segmentImage(image);
+        if (_disposed) return id;
+        if (mask != null) {
+          final maskName = 'subject_${id}_mask.png';
+          await _storage.saveEditorAssetBytes(
+            arg.packIdentifier,
+            arg.stickerId,
+            maskName,
+            await encodeRgbaToPng(_maskToRgba(mask), image.width, image.height),
+          );
+          final masked = subject.copyWith(maskImageName: () => maskName);
+          _project = _requireProject().copyWith(
+            imageSubjects: [
+              for (final row in _requireProject().imageSubjects)
+                row.id == id ? masked : row,
+            ],
+          );
+          final maskImage = await _maskToImage(mask, image.width, image.height);
+          if (_disposed) {
+            maskImage.dispose();
+            return id;
+          }
+          _extraSubjectViews = [
+            for (final view in _extraSubjectViews)
+              view.subject.id == id
+                  ? ImageSubjectView(
+                      subject: masked,
+                      sourceImage: view.sourceImage,
+                      maskImage: maskImage,
+                    )
+                  : view,
+          ];
+        } else {
+          _lastError = _noSubjectFoundMessage;
+        }
+      } on SegmentationException catch (error) {
+        _lastError = error.message;
+      } catch (_) {
+        _lastError = _genericSegmentationFailure;
+      } finally {
+        _isSegmenting = false;
+        _publish();
+      }
+    }
+    return id;
   }
 
   // --- Mask mutations ----------------------------------------------------
@@ -595,11 +935,13 @@ class AnimatedEditorController extends AsyncNotifier<AnimatedEditorSession> {
     final project = _requireProject();
     _pushHistory();
     _project = mutate(project);
+    _syncExtraViewsWithProject();
     _isDirty = true;
     _publish();
   }
 
   void _pushHistory() {
+    stopPlayback();
     _undoStack.add(_captureHistory());
     if (_undoStack.length > _historyLimit) {
       _undoStack.removeAt(0);
@@ -614,6 +956,7 @@ class AnimatedEditorController extends AsyncNotifier<AnimatedEditorSession> {
       frame: project.frames[_frameIndex],
       outline: project.outline,
       mask: mask == null ? null : Uint8List.fromList(mask),
+      imageSubjects: List<ImageSubject>.from(project.imageSubjects),
     );
   }
 
@@ -621,9 +964,14 @@ class AnimatedEditorController extends AsyncNotifier<AnimatedEditorSession> {
     final project = _requireProject();
     final frames = [...project.frames];
     frames[_frameIndex] = entry.frame;
-    _project = project.copyWith(frames: frames, outline: entry.outline);
+    _project = project.copyWith(
+      frames: frames,
+      outline: entry.outline,
+      imageSubjects: entry.imageSubjects,
+    );
     final mask = entry.mask;
     _mask = mask == null ? null : Uint8List.fromList(mask);
+    _syncExtraViewsWithProject();
   }
 
   void _stashCurrentHistory() {
@@ -689,6 +1037,12 @@ class AnimatedEditorController extends AsyncNotifier<AnimatedEditorSession> {
       isDirty: _isDirty,
       isSaving: _isSaving,
       lastError: _lastError,
+      isPlaying: _isPlaying,
+      extraSubjects: _extraSubjectViews,
+      selectedImageSubjectId: _selectedImageSubjectId,
+      drawBrushKind: _drawBrushKind,
+      drawBrushWidth: _drawBrushWidth,
+      drawColorArgb: _drawColorArgb,
     );
   }
 
@@ -708,7 +1062,139 @@ class AnimatedEditorController extends AsyncNotifier<AnimatedEditorSession> {
     return source;
   }
 
+  int _requireImageSubjectIndex(String id) {
+    final index = _requireProject().imageSubjects.indexWhere(
+      (row) => row.id == id,
+    );
+    if (index < 0) {
+      throw StateError('No image subject "$id" in this editor project');
+    }
+    return index;
+  }
+
+  Future<void> _loadExistingExtraViews() async {
+    final next = <ImageSubjectView>[];
+    for (final subject in _requireProject().imageSubjects) {
+      final view = await _tryLoadExtraView(subject);
+      if (view == null) continue;
+      if (_disposed) {
+        view.sourceImage.dispose();
+        view.maskImage?.dispose();
+        for (final loaded in next) {
+          loaded.sourceImage.dispose();
+          loaded.maskImage?.dispose();
+        }
+        return;
+      }
+      next.add(view);
+    }
+    _disposeExtraViews();
+    _extraSubjectViews = next;
+  }
+
+  Future<ImageSubjectView?> _tryLoadExtraView(ImageSubject subject) async {
+    ui.Image? source;
+    ui.Image? maskImage;
+    try {
+      source = await _decodeImage(await _readEditorAsset(subject.sourceImageName));
+      final maskName = subject.maskImageName;
+      if (maskName != null) {
+        try {
+          final mask = await _readMaskAsset(maskName, source);
+          maskImage = await _maskToImage(mask, source.width, source.height);
+        } catch (_) {
+          // Source exists; a missing mask still shows the extra.
+        }
+      }
+      return ImageSubjectView(
+        subject: subject,
+        sourceImage: source,
+        maskImage: maskImage,
+      );
+    } catch (_) {
+      source?.dispose();
+      maskImage?.dispose();
+      return null;
+    }
+  }
+
+  void _syncExtraViewsWithProject() {
+    final subjects = _requireProject().imageSubjects;
+    final byId = <String, ImageSubjectView>{
+      for (final view in _extraSubjectViews) view.subject.id: view,
+    };
+    final next = <ImageSubjectView>[];
+    final kept = <String>{};
+    for (final subject in subjects) {
+      final view = byId[subject.id];
+      if (view == null) continue;
+      kept.add(subject.id);
+      if (identical(view.subject, subject)) {
+        next.add(view);
+      } else {
+        next.add(
+          ImageSubjectView(
+            subject: subject,
+            sourceImage: view.sourceImage,
+            maskImage: view.maskImage,
+          ),
+        );
+      }
+    }
+    for (final view in _extraSubjectViews) {
+      if (!kept.contains(view.subject.id)) {
+        view.sourceImage.dispose();
+        view.maskImage?.dispose();
+      }
+    }
+    _extraSubjectViews = next;
+    final selected = _selectedImageSubjectId;
+    if (selected != null && !subjects.any((row) => row.id == selected)) {
+      _selectedImageSubjectId = null;
+    }
+  }
+
+  Future<void> _reloadMissingExtraViews() async {
+    final subjects = _requireProject().imageSubjects;
+    final have = {for (final view in _extraSubjectViews) view.subject.id};
+    var changed = false;
+    for (final subject in subjects) {
+      if (have.contains(subject.id)) continue;
+      final view = await _tryLoadExtraView(subject);
+      if (view == null) continue;
+      if (_disposed) {
+        view.sourceImage.dispose();
+        view.maskImage?.dispose();
+        return;
+      }
+      if (!_requireProject().imageSubjects.any((row) => row.id == subject.id) ||
+          _extraSubjectViews.any((row) => row.subject.id == subject.id)) {
+        view.sourceImage.dispose();
+        view.maskImage?.dispose();
+        continue;
+      }
+      _extraSubjectViews = [..._extraSubjectViews, view];
+      changed = true;
+    }
+    if (changed) {
+      _syncExtraViewsWithProject();
+    }
+  }
+
+  void _disposeExtraViewById(String id) {
+    final index = _extraSubjectViews.indexWhere((view) => view.subject.id == id);
+    if (index < 0) return;
+    final view = _extraSubjectViews[index];
+    _extraSubjectViews = [
+      for (var i = 0; i < _extraSubjectViews.length; i++)
+        if (i != index) _extraSubjectViews[i],
+    ];
+    view.sourceImage.dispose();
+    view.maskImage?.dispose();
+  }
+
   void _resetSessionState() {
+    _cancelPlayTimer();
     _disposed = false;
     _frameImage?.dispose();
     _frameImage = null;
@@ -727,15 +1213,32 @@ class AnimatedEditorController extends AsyncNotifier<AnimatedEditorSession> {
     _isDirty = false;
     _isSaving = false;
     _lastError = null;
+    _isPlaying = false;
+    _disposeExtraViews();
+    _selectedImageSubjectId = null;
+    _drawBrushKind = DrawBrushKind.pen;
+    _drawBrushWidth = defaultDrawBrushWidth;
+    _drawColorArgb = 0xFFFFFFFF;
     _mutations = Future<void>.value();
   }
 
+  void _disposeExtraViews() {
+    for (final view in _extraSubjectViews) {
+      view.sourceImage.dispose();
+      view.maskImage?.dispose();
+    }
+    _extraSubjectViews = [];
+  }
+
   void _handleDispose() {
+    _cancelPlayTimer();
     _disposed = true;
+    _isPlaying = false;
     _frameImage?.dispose();
     _frameImage = null;
     _maskImage?.dispose();
     _maskImage = null;
+    _disposeExtraViews();
   }
 }
 
@@ -746,11 +1249,13 @@ class _HistorySnapshot {
     required this.frame,
     required this.outline,
     required this.mask,
+    required this.imageSubjects,
   });
 
   final FrameEditState frame;
   final OutlineSettings outline;
   final Uint8List? mask;
+  final List<ImageSubject> imageSubjects;
 }
 
 /// Stashed undo/redo stacks for one frame while another is active.

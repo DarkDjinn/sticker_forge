@@ -380,8 +380,9 @@ class _PackDetailView extends ConsumerWidget {
     );
 
     AnimatedStickerImportException? failure;
+    Sticker? sticker;
     try {
-      await ref
+      sticker = await ref
           .read(animatedStickerImportServiceProvider)
           .importAnimatedImageAsSticker(
             packIdentifier: pack.identifier,
@@ -393,12 +394,25 @@ class _PackDetailView extends ConsumerWidget {
       if (navigator.mounted) navigator.pop();
     }
 
-    // Success needs no toast: the new cell scaling into the grid is the
-    // feedback.
-    if (failure == null || !context.mounted) return;
-    final retry = await _showAnimatedImportFailure(context, failure);
-    if (retry != true || !context.mounted) return;
-    await _pickAndImportAnimated(context, ref);
+    if (failure != null) {
+      if (!context.mounted) return;
+      final retry = await _showAnimatedImportFailure(context, failure);
+      if (retry != true || !context.mounted) return;
+      await _pickAndImportAnimated(context, ref);
+      return;
+    }
+
+    // The sticker is already in the pack, so validation can refresh
+    // before the frame editor returns.
+    if (sticker == null || !context.mounted) return;
+    ref.invalidate(packValidationProvider(pack.identifier));
+    await context.pushNamed(
+      'frameEditor',
+      pathParameters: {
+        'id': pack.identifier,
+        'stickerId': sticker.id,
+      },
+    );
   }
 
   Future<bool?> _showAnimatedImportFailure(

@@ -367,4 +367,121 @@ void main() {
     expect(sessionOf(container).isDirty, isFalse);
     expect(sessionOf(container).isSaving, isFalse);
   });
+
+  test('togglePlayback advances after the first duration then stops in place', () async {
+    const firstDurationMs = 50;
+    bootstrap.project = AnimatedEditorProject(
+      durationsMs: const [firstDurationMs, 50],
+      frames: [
+        FrameEditState(sourceImageName: animatedFrameAssetName(0)),
+        FrameEditState(sourceImageName: animatedFrameAssetName(1)),
+      ],
+    );
+    final container = buildContainer();
+    final controller = await openEditor(container);
+
+    await controller.togglePlayback();
+    expect(sessionOf(container).isPlaying, isTrue);
+    expect(sessionOf(container).frameIndex, 0);
+
+    await Future<void>.delayed(
+      const Duration(milliseconds: firstDurationMs + 20),
+    );
+    await pumpEventQueue(times: 20);
+
+    expect(sessionOf(container).isPlaying, isTrue);
+    expect(sessionOf(container).frameIndex, 1);
+
+    await controller.togglePlayback();
+    expect(sessionOf(container).isPlaying, isFalse);
+    expect(sessionOf(container).frameIndex, 1);
+  });
+
+  test('addImageSubject appends an extra that undo removes', () async {
+    final container = buildContainer();
+    final controller = await openEditor(container);
+    final png = await _buildPngBytes(4, 4);
+
+    final id = await controller.addImageSubject(png);
+    var session = sessionOf(container);
+    expect(session.project.imageSubjects, hasLength(1));
+    expect(session.project.imageSubjects.single.id, id);
+    expect(
+      session.project.imageSubjects.single.sourceImageName,
+      'subject_$id.png',
+    );
+    expect(session.selectedImageSubjectId, id);
+    expect(session.tool, EditorTool.transform);
+    expect(session.isDirty, isTrue);
+    expect(session.extraSubjects, hasLength(1));
+
+    controller.undo();
+    session = sessionOf(container);
+    expect(session.project.imageSubjects, isEmpty);
+    expect(session.extraSubjects, isEmpty);
+    expect(session.selectedImageSubjectId, isNull);
+  });
+
+  test('setSubjectTransform is a no-op without selection and undoable on extra', () async {
+    final container = buildContainer();
+    final controller = await openEditor(container);
+    final png = await _buildPngBytes(4, 4);
+    final id = await controller.addImageSubject(png);
+
+    controller.selectImageSubject(null);
+    final canUndoBefore = sessionOf(container).canUndo;
+    controller.setSubjectTransform(const LayerTransform(scale: 2));
+    var session = sessionOf(container);
+    expect(session.canUndo, canUndoBefore);
+    expect(session.project.imageSubjects.single.transform.scale, 1.0);
+    expect(session.project.imageSubjects.single.id, id);
+
+    controller.selectImageSubject(id);
+    controller.setSubjectTransform(
+      const LayerTransform(scale: 2, offset: ui.Offset(10, 20)),
+    );
+    session = sessionOf(container);
+    expect(session.project.imageSubjects.single.transform.scale, 2);
+    expect(
+      session.project.imageSubjects.single.transform.offset,
+      const ui.Offset(10, 20),
+    );
+
+    controller.undo();
+    session = sessionOf(container);
+    expect(session.project.imageSubjects.single.transform.scale, 1.0);
+    expect(session.project.imageSubjects, hasLength(1));
+  });
+
+  test('addDrawStroke writes onto the current frame only', () async {
+    final container = buildContainer();
+    final controller = await openEditor(container);
+
+    controller.clearDrawStrokes();
+    expect(sessionOf(container).canUndo, isFalse);
+    expect(sessionOf(container).project.frames[0].drawStrokes, isEmpty);
+
+    const stroke = DrawStroke(
+      id: 's1',
+      kind: DrawBrushKind.pen,
+      colorArgb: 0xFFFF0000,
+      width: 4,
+      points: [10.0, 10.0, 20.0, 20.0],
+    );
+    controller.addDrawStroke(stroke);
+
+    var session = sessionOf(container);
+    expect(session.project.frames[0].drawStrokes, hasLength(1));
+    expect(session.project.frames[0].drawStrokes.single.id, 's1');
+    expect(session.project.frames[1].drawStrokes, isEmpty);
+    expect(session.canUndo, isTrue);
+
+    controller.undo();
+    session = sessionOf(container);
+    expect(session.project.frames[0].drawStrokes, isEmpty);
+    expect(session.project.frames[1].drawStrokes, isEmpty);
+
+    controller.clearDrawStrokes();
+    expect(sessionOf(container).canUndo, isFalse);
+  });
 }

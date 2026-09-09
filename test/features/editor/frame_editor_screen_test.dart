@@ -4,6 +4,7 @@
 //
 // Bounded pumps only, never pumpAndSettle. Every test ends with _endTest.
 
+import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
@@ -81,6 +82,18 @@ class _FakeAnimatedEditorController extends AnimatedEditorController {
   AnimatedEditorSession _session;
   final selectedFrames = <int>[];
   int saveCalls = 0;
+  int togglePlaybackCalls = 0;
+  final selectedTools = <EditorTool>[];
+  final addedImageSubjects = <Uint8List>[];
+  final selectedImageSubjectIds = <String?>[];
+  final removedImageSubjectIds = <String>[];
+  final subjectTransforms = <LayerTransform>[];
+  final drawBrushKinds = <DrawBrushKind>[];
+  final drawBrushWidths = <double>[];
+  final drawColors = <int>[];
+  final addedDrawStrokes = <DrawStroke>[];
+  int clearDrawStrokesCalls = 0;
+  int stopPlaybackCalls = 0;
 
   void _emit(AnimatedEditorSession next) {
     _session = next;
@@ -98,6 +111,13 @@ class _FakeAnimatedEditorController extends AnimatedEditorController {
     bool? isSegmenting,
     bool? isDirty,
     bool? isSaving,
+    bool? isPlaying,
+    List<ImageSubjectView>? extraSubjects,
+    String? selectedImageSubjectId,
+    bool updateSelectedImageSubjectId = false,
+    DrawBrushKind? drawBrushKind,
+    double? drawBrushWidth,
+    int? drawColorArgb,
   }) {
     return AnimatedEditorSession(
       project: project ?? _session.project,
@@ -113,6 +133,14 @@ class _FakeAnimatedEditorController extends AnimatedEditorController {
       isDirty: isDirty ?? _session.isDirty,
       isSaving: isSaving ?? _session.isSaving,
       lastError: _session.lastError,
+      isPlaying: isPlaying ?? _session.isPlaying,
+      extraSubjects: extraSubjects ?? _session.extraSubjects,
+      selectedImageSubjectId: updateSelectedImageSubjectId
+          ? selectedImageSubjectId
+          : _session.selectedImageSubjectId,
+      drawBrushKind: drawBrushKind ?? _session.drawBrushKind,
+      drawBrushWidth: drawBrushWidth ?? _session.drawBrushWidth,
+      drawColorArgb: drawColorArgb ?? _session.drawColorArgb,
     );
   }
 
@@ -125,11 +153,96 @@ class _FakeAnimatedEditorController extends AnimatedEditorController {
   @override
   Future<void> selectFrame(int index) async {
     selectedFrames.add(index);
-    _emit(_copy(frameIndex: index));
+    _emit(_copy(frameIndex: index, isPlaying: false));
   }
 
   @override
-  void selectTool(EditorTool tool) => _emit(_copy(tool: tool));
+  void selectTool(EditorTool tool) {
+    selectedTools.add(tool);
+    _emit(_copy(tool: tool, isPlaying: false));
+  }
+
+  @override
+  Future<void> togglePlayback() async {
+    togglePlaybackCalls++;
+    _emit(_copy(isPlaying: !_session.isPlaying));
+  }
+
+  @override
+  void stopPlayback() {
+    stopPlaybackCalls++;
+    _emit(_copy(isPlaying: false));
+  }
+
+  @override
+  Future<String> addImageSubject(Uint8List bytes) async {
+    addedImageSubjects.add(bytes);
+    return 'extra-1';
+  }
+
+  @override
+  void selectImageSubject(String? id) {
+    selectedImageSubjectIds.add(id);
+    _emit(
+      _copy(selectedImageSubjectId: id, updateSelectedImageSubjectId: true),
+    );
+  }
+
+  @override
+  void removeImageSubject(String id) {
+    removedImageSubjectIds.add(id);
+    final clear = _session.selectedImageSubjectId == id;
+    _emit(
+      _copy(
+        selectedImageSubjectId: clear ? null : _session.selectedImageSubjectId,
+        updateSelectedImageSubjectId: clear,
+      ),
+    );
+  }
+
+  @override
+  void setSubjectTransform(LayerTransform transform) {
+    subjectTransforms.add(transform);
+  }
+
+  @override
+  void setDrawBrushKind(DrawBrushKind kind) {
+    drawBrushKinds.add(kind);
+    _emit(_copy(drawBrushKind: kind));
+  }
+
+  @override
+  void setDrawBrushWidth(double width) {
+    drawBrushWidths.add(width);
+    _emit(_copy(drawBrushWidth: width));
+  }
+
+  @override
+  void setDrawColor(int colorArgb) {
+    drawColors.add(colorArgb);
+    _emit(_copy(drawColorArgb: colorArgb));
+  }
+
+  @override
+  void addDrawStroke(DrawStroke stroke) {
+    addedDrawStrokes.add(stroke);
+    final frames = [..._session.project.frames];
+    final current = frames[_session.frameIndex];
+    frames[_session.frameIndex] = current.copyWith(
+      drawStrokes: [...current.drawStrokes, stroke],
+    );
+    _emit(_copy(project: _session.project.copyWith(frames: frames)));
+  }
+
+  @override
+  void clearDrawStrokes() {
+    clearDrawStrokesCalls++;
+    final frames = [..._session.project.frames];
+    frames[_session.frameIndex] = frames[_session.frameIndex].copyWith(
+      drawStrokes: const [],
+    );
+    _emit(_copy(project: _session.project.copyWith(frames: frames)));
+  }
 
   @override
   void setBrushMode(BrushMode mode) => _emit(_copy(brushMode: mode));
@@ -261,18 +374,84 @@ void main() {
     await _endTest(tester);
   });
 
-  testWidgets('Cutout and Outline tools exist; Text and Draw rail labels do not', (
+  testWidgets(
+    'Cutout and Outline tools exist; Text and Crop rail labels do not',
+    (tester) async {
+      await _pumpFrameEditor(tester, frameImage: frameImage);
+
+      expect(find.byKey(frameEditorCutoutTool), findsOneWidget);
+      expect(find.byKey(frameEditorOutlineTool), findsOneWidget);
+      expect(find.text('Cutout'), findsOneWidget);
+      expect(find.text('Outline'), findsWidgets);
+      expect(find.text('Text'), findsNothing);
+      expect(find.text('Crop'), findsNothing);
+
+      await _endTest(tester);
+    },
+  );
+
+  testWidgets('app bar play button toggles playback and shows pause', (
     tester,
   ) async {
+    final harness = await _pumpFrameEditor(tester, frameImage: frameImage);
+
+    final play = find.byKey(frameEditorPlayButton);
+    expect(play, findsOneWidget);
+    expect(
+      find.descendant(of: play, matching: find.byIcon(Icons.play_arrow)),
+      findsOneWidget,
+    );
+
+    await tester.tap(play);
+    await tester.pump();
+
+    expect(harness.controller.togglePlaybackCalls, 1);
+    expect(
+      find.descendant(
+        of: find.byKey(frameEditorPlayButton),
+        matching: find.byIcon(Icons.pause),
+      ),
+      findsOneWidget,
+    );
+
+    await _endTest(tester);
+  });
+
+  testWidgets(
+    'rail finds Transform Cutout Outline Draw; Draw shows slider, Transform shows hint',
+    (tester) async {
+      final harness = await _pumpFrameEditor(tester, frameImage: frameImage);
+
+      expect(find.byKey(frameEditorTransformTool), findsOneWidget);
+      expect(find.byKey(frameEditorCutoutTool), findsOneWidget);
+      expect(find.byKey(frameEditorOutlineTool), findsOneWidget);
+      expect(find.byKey(frameEditorDrawTool), findsOneWidget);
+
+      await tester.ensureVisible(find.byKey(frameEditorDrawTool));
+      await tester.tap(find.byKey(frameEditorDrawTool));
+      await tester.pump();
+
+      expect(harness.controller.selectedTools, [EditorTool.draw]);
+      expect(find.byKey(const Key('editorDrawWidthSlider')), findsOneWidget);
+
+      await tester.ensureVisible(find.byKey(frameEditorTransformTool));
+      await tester.tap(find.byKey(frameEditorTransformTool));
+      await tester.pump();
+
+      expect(harness.controller.selectedTools, [
+        EditorTool.draw,
+        EditorTool.transform,
+      ]);
+      expect(find.text('Add an image to move it.'), findsOneWidget);
+
+      await _endTest(tester);
+    },
+  );
+
+  testWidgets('editorAddImageButton is on screen', (tester) async {
     await _pumpFrameEditor(tester, frameImage: frameImage);
 
-    expect(find.byKey(frameEditorCutoutTool), findsOneWidget);
-    expect(find.byKey(frameEditorOutlineTool), findsOneWidget);
-    expect(find.text('Cutout'), findsOneWidget);
-    expect(find.text('Outline'), findsWidgets);
-    expect(find.text('Text'), findsNothing);
-    expect(find.text('Draw'), findsNothing);
-    expect(find.text('Transform'), findsNothing);
+    expect(find.byKey(const Key('editorAddImageButton')), findsOneWidget);
 
     await _endTest(tester);
   });

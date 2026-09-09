@@ -183,6 +183,7 @@ Future<FakePackDao> _pumpDetailWithRouter(
   ValidationReport? report,
   FakeImagePickService? imagePick,
   FakeStickerImportService? importService,
+  FakeAnimatedStickerImportService? animatedImportService,
   FakeAnimatedStickerTrimService? trimService,
   PackDao? packDao,
   FileStorageService? storage,
@@ -213,6 +214,10 @@ Future<FakePackDao> _pumpDetailWithRouter(
           imagePickServiceProvider.overrideWithValue(imagePick),
         if (importService != null)
           stickerImportServiceProvider.overrideWithValue(importService),
+        if (animatedImportService != null)
+          animatedStickerImportServiceProvider.overrideWithValue(
+            animatedImportService,
+          ),
         if (trimService != null)
           animatedStickerTrimServiceProvider.overrideWithValue(trimService),
       ],
@@ -718,7 +723,7 @@ void main() {
           bytesToReturn: Uint8List.fromList([9, 9, 9]),
         );
 
-        await _pumpDetail(
+        await _pumpDetailWithRouter(
           tester,
           pack: pack,
           imagePick: imagePick,
@@ -736,6 +741,14 @@ void main() {
         expect(imagePick.pickCount, 1);
         expect(animatedImportService.importCalls, hasLength(1));
 
+        expect(find.byType(FrameEditorScreen), findsOneWidget);
+        final editor = tester.widget<FrameEditorScreen>(
+          find.byType(FrameEditorScreen),
+        );
+        expect(editor.packIdentifier, pack.identifier);
+        expect(editor.stickerId, newSticker.id);
+
+        await _resetGlobalRouterToRoot(tester);
         await _endTest(tester);
       },
     );
@@ -764,6 +777,8 @@ void main() {
       expect(imagePick.pickCount, 1);
       expect(animatedImportService.importCalls, isEmpty);
       expect(find.text('Making your sticker'), findsNothing);
+      expect(find.byType(PackDetailScreen), findsOneWidget);
+      expect(find.byType(FrameEditorScreen), findsNothing);
 
       await _endTest(tester);
     });
@@ -807,6 +822,8 @@ void main() {
         );
         expect(find.text(failureMessage), findsOneWidget);
         expect(imagePick.pickCount, 1);
+        expect(find.byType(PackDetailScreen), findsOneWidget);
+        expect(find.byType(FrameEditorScreen), findsNothing);
 
         await tester.tap(find.widgetWithText(FilledButton, 'Try again'));
         await tester.pump();
@@ -814,6 +831,8 @@ void main() {
 
         expect(imagePick.pickCount, 2);
         expect(animatedImportService.importCalls, hasLength(2));
+        expect(find.byType(PackDetailScreen), findsOneWidget);
+        expect(find.byType(FrameEditorScreen), findsNothing);
 
         await _endTest(tester);
       },

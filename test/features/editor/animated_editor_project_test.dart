@@ -50,6 +50,41 @@ void main() {
     expect(synthetic.imageSubjects, isEmpty);
   });
 
+  test('encode/decode round-trips extras and toEditorProject passes them', () {
+    const extra = ImageSubject(
+      id: 'extra-1',
+      sourceImageName: 'subject_extra-1.png',
+      transform: LayerTransform(scale: 0.5),
+    );
+    final original = AnimatedEditorProject(
+      durationsMs: const [80, 120],
+      frames: [
+        FrameEditState(sourceImageName: animatedFrameAssetName(0)),
+        FrameEditState(sourceImageName: animatedFrameAssetName(1)),
+      ],
+      imageSubjects: const [extra],
+    );
+    final decoded = AnimatedEditorProject.decode(original.encode());
+    expect(decoded.imageSubjects, hasLength(1));
+    expect(decoded.imageSubjects.single.id, 'extra-1');
+    expect(decoded.imageSubjects.single.sourceImageName, 'subject_extra-1.png');
+    expect(decoded.imageSubjects.single.transform.scale, 0.5);
+
+    final synthetic = decoded.toEditorProject(1);
+    expect(synthetic.imageSubjects, hasLength(1));
+    expect(synthetic.imageSubjects.single.id, 'extra-1');
+    expect(synthetic.drawStrokes, isEmpty);
+  });
+
+  test('legacy JSON without image_subjects decodes to an empty extras list', () {
+    final encoded = AnimatedEditorProject(
+      durationsMs: const [100],
+      frames: [FrameEditState(sourceImageName: animatedFrameAssetName(0))],
+    ).encode();
+    final decoded = AnimatedEditorProject.decode(encoded);
+    expect(decoded.imageSubjects, isEmpty);
+  });
+
   test('decode rejects static editor JSON', () {
     expect(
       () => AnimatedEditorProject.decode(

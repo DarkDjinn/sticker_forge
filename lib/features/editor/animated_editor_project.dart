@@ -114,6 +114,7 @@ class AnimatedEditorProject {
     required this.durationsMs,
     required this.frames,
     this.outline = const OutlineSettings(enabled: false),
+    this.imageSubjects = const [],
   });
 
   final int schemaVersion;
@@ -121,21 +122,29 @@ class AnimatedEditorProject {
   final List<FrameEditState> frames;
   final OutlineSettings outline;
 
+  /// Project-wide extras — same list on every frame. Rendered via
+  /// [toEditorProject] so [EditorExportService.renderRgba] paints them
+  /// without export-service changes.
+  final List<ImageSubject> imageSubjects;
+
   AnimatedEditorProject copyWith({
     List<int>? durationsMs,
     List<FrameEditState>? frames,
     OutlineSettings? outline,
+    List<ImageSubject>? imageSubjects,
   }) {
     return AnimatedEditorProject(
       schemaVersion: schemaVersion,
       durationsMs: durationsMs ?? this.durationsMs,
       frames: frames ?? this.frames,
       outline: outline ?? this.outline,
+      imageSubjects: imageSubjects ?? this.imageSubjects,
     );
   }
 
   /// Synthetic static project for [EditorExportService.renderRgba] on
-  /// [frameIndex]. Identity transform, no crop/text/extras.
+  /// [frameIndex]. Identity transform on the primary frame; extras and
+  /// per-frame draw strokes pass through unchanged.
   EditorProject toEditorProject(int frameIndex) {
     if (frameIndex < 0 || frameIndex >= frames.length) {
       throw RangeError.index(frameIndex, frames, 'frameIndex');
@@ -147,6 +156,7 @@ class AnimatedEditorProject {
       outline: outline,
       adjust: frame.adjust,
       drawStrokes: frame.drawStrokes,
+      imageSubjects: imageSubjects,
     );
   }
 
@@ -156,6 +166,7 @@ class AnimatedEditorProject {
     'durations_ms': durationsMs,
     'frames': frames.map((f) => f.toJson()).toList(),
     'outline': outline.toJson(),
+    'image_subjects': imageSubjects.map((s) => s.toJson()).toList(),
   };
 
   String encode() => jsonEncode(toJson());
@@ -209,11 +220,31 @@ class AnimatedEditorProject {
       );
     }
 
+    final imageSubjects = <ImageSubject>[];
+    if (json.containsKey('image_subjects') && json['image_subjects'] != null) {
+      final raw = json['image_subjects'];
+      if (raw is! List) {
+        throw const FormatException('invalid value for key: image_subjects');
+      }
+      for (final entry in raw) {
+        if (entry is! Map) {
+          throw const FormatException('invalid value for key: image_subjects');
+        }
+        imageSubjects.add(
+          ImageSubject.fromJson(
+            Map<String, Object?>.from(entry),
+            fallbackOutline: const OutlineSettings(enabled: false),
+          ),
+        );
+      }
+    }
+
     return AnimatedEditorProject(
       schemaVersion: schemaVersion,
       durationsMs: durationsMs,
       frames: frames,
       outline: outline,
+      imageSubjects: imageSubjects,
     );
   }
 }

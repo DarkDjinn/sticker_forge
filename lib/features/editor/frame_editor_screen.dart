@@ -1,12 +1,15 @@
-/// Frame-by-frame editor for animated stickers: cutout, adjust, outline,
-/// and a timeline. Talks only through [animatedEditorControllerProvider].
+/// Frame-by-frame editor for animated stickers: transform (extras), cutout,
+/// outline, draw, play/pause, and a timeline. Talks only through
+/// [animatedEditorControllerProvider].
 library;
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../app/di.dart';
 import '../../app/theme/tokens.dart';
 import 'animated_editor_state.dart';
+import 'editor_project.dart';
 import 'editor_screen.dart'
     show
         editorAdjustBrightnessSlider,
@@ -20,8 +23,11 @@ import 'widgets/frame_editor_canvas.dart';
 
 const frameEditorTimeline = Key('frameEditorTimeline');
 const frameEditorSaveButton = Key('frameEditorSaveButton');
+const frameEditorPlayButton = Key('frameEditorPlayButton');
 const frameEditorCutoutTool = Key('frameEditorCutoutTool');
 const frameEditorOutlineTool = Key('frameEditorOutlineTool');
+const frameEditorDrawTool = Key('frameEditorDrawTool');
+const frameEditorTransformTool = Key('frameEditorTransformTool');
 
 Key frameEditorFrameKey(int index) => Key('frameEditorFrame_$index');
 
@@ -127,6 +133,12 @@ class _FrameEditorScaffold extends ConsumerWidget {
         title: const Text('Edit frames'),
         actions: [
           IconButton(
+            key: frameEditorPlayButton,
+            icon: Icon(session.isPlaying ? Icons.pause : Icons.play_arrow),
+            tooltip: session.isPlaying ? 'Pause' : 'Play',
+            onPressed: controller.togglePlayback,
+          ),
+          IconButton(
             icon: const Icon(Icons.undo),
             tooltip: 'Undo',
             onPressed: session.canUndo ? controller.undo : null,
@@ -178,10 +190,8 @@ class _FrameEditorScaffold extends ConsumerWidget {
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     _Timeline(session: session, controller: controller),
-                    _ToolRail(
-                      tool: session.tool,
-                      onSelect: controller.selectTool,
-                    ),
+                    _ImageChrome(session: session, controller: controller),
+                    _ToolRail(session: session, controller: controller),
                     SizedBox(
                       height: panelHeight,
                       child: _ToolPanel(
@@ -261,7 +271,10 @@ class _Timeline extends StatelessWidget {
               color: selected ? colors.accent : colors.inkMuted,
               width: selected ? 2 : 1,
             ),
-            onSelected: (_) => controller.selectFrame(index),
+            onSelected: (_) {
+              if (session.isPlaying) controller.stopPlayback();
+              controller.selectFrame(index);
+            },
           );
         },
       ),
@@ -270,37 +283,60 @@ class _Timeline extends StatelessWidget {
 }
 
 class _ToolRail extends StatelessWidget {
-  const _ToolRail({required this.tool, required this.onSelect});
+  const _ToolRail({required this.session, required this.controller});
 
-  final EditorTool tool;
-  final ValueChanged<EditorTool> onSelect;
+  final AnimatedEditorSession session;
+  final AnimatedEditorController controller;
+
+  static const _railTools = {
+    EditorTool.transform,
+    EditorTool.cutout,
+    EditorTool.outline,
+    EditorTool.draw,
+  };
 
   @override
   Widget build(BuildContext context) {
-    final selected = tool == EditorTool.outline
-        ? EditorTool.outline
+    final selected = _railTools.contains(session.tool)
+        ? session.tool
         : EditorTool.cutout;
     return Padding(
       padding: const EdgeInsets.symmetric(
         horizontal: AppSpacing.x4,
         vertical: AppSpacing.x3,
       ),
-      child: SegmentedButton<EditorTool>(
-        showSelectedIcon: false,
-        segments: const [
-          ButtonSegment(
-            value: EditorTool.cutout,
-            label: Text('Cutout', key: frameEditorCutoutTool),
-            icon: Icon(Icons.content_cut),
-          ),
-          ButtonSegment(
-            value: EditorTool.outline,
-            label: Text('Outline', key: frameEditorOutlineTool),
-            icon: Icon(Icons.border_all),
-          ),
-        ],
-        selected: {selected},
-        onSelectionChanged: (selection) => onSelect(selection.first),
+      child: SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        child: SegmentedButton<EditorTool>(
+          showSelectedIcon: false,
+          segments: const [
+            ButtonSegment(
+              value: EditorTool.transform,
+              label: Text('Transform', key: frameEditorTransformTool),
+              icon: Icon(Icons.open_with),
+            ),
+            ButtonSegment(
+              value: EditorTool.cutout,
+              label: Text('Cutout', key: frameEditorCutoutTool),
+              icon: Icon(Icons.content_cut),
+            ),
+            ButtonSegment(
+              value: EditorTool.outline,
+              label: Text('Outline', key: frameEditorOutlineTool),
+              icon: Icon(Icons.border_all),
+            ),
+            ButtonSegment(
+              value: EditorTool.draw,
+              label: Text('Draw', key: frameEditorDrawTool),
+              icon: Icon(Icons.brush),
+            ),
+          ],
+          selected: {selected},
+          onSelectionChanged: (selection) {
+            if (session.isPlaying) controller.stopPlayback();
+            controller.selectTool(selection.first);
+          },
+        ),
       ),
     );
   }
@@ -314,10 +350,223 @@ class _ToolPanel extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    if (session.tool == EditorTool.outline) {
-      return _OutlinePanel(session: session, controller: controller);
+    switch (session.tool) {
+      case EditorTool.transform:
+        return _TransformPanel(session: session, controller: controller);
+      case EditorTool.outline:
+        return _OutlinePanel(session: session, controller: controller);
+      case EditorTool.draw:
+        return _DrawPanel(session: session, controller: controller);
+      case EditorTool.cutout:
+      case EditorTool.crop:
+      case EditorTool.text:
+      case EditorTool.image:
+        return _CutoutPanel(session: session, controller: controller);
     }
-    return _CutoutPanel(session: session, controller: controller);
+  }
+}
+
+class _ImageChrome extends ConsumerWidget {
+  const _ImageChrome({required this.session, required this.controller});
+
+  final AnimatedEditorSession session;
+  final AnimatedEditorController controller;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final selected = session.selectedImageSubjectId;
+
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(
+        AppSpacing.x4,
+        AppSpacing.x2,
+        AppSpacing.x4,
+        0,
+      ),
+      child: Row(
+        children: [
+          OutlinedButton.icon(
+            key: const Key('editorAddImageButton'),
+            onPressed: session.isSegmenting
+                ? null
+                : () => _addImage(ref, controller),
+            icon: const Icon(Icons.add_photo_alternate_outlined),
+            label: const Text('Add image'),
+          ),
+          if (selected != null) ...[
+            const SizedBox(width: AppSpacing.x3),
+            OutlinedButton(
+              key: const Key('editorRemoveImageButton'),
+              onPressed: () => controller.removeImageSubject(selected),
+              child: const Text('Remove'),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Future<void> _addImage(
+    WidgetRef ref,
+    AnimatedEditorController controller,
+  ) async {
+    final bytes = await ref.read(imagePickServiceProvider).pickImageBytes();
+    if (bytes == null) return;
+    await controller.addImageSubject(bytes);
+  }
+}
+
+class _TransformPanel extends StatelessWidget {
+  const _TransformPanel({required this.session, required this.controller});
+
+  final AnimatedEditorSession session;
+  final AnimatedEditorController controller;
+
+  @override
+  Widget build(BuildContext context) {
+    final extraId = session.selectedImageSubjectId;
+    if (extraId == null) {
+      return Padding(
+        padding: const EdgeInsets.all(AppSpacing.x4),
+        child: Text(
+          'Add an image to move it.',
+          style: Theme.of(context).textTheme.bodyMedium,
+        ),
+      );
+    }
+
+    final extra = _extraById(session, extraId);
+    final transform = extra?.subject.transform ?? const LayerTransform();
+
+    return SingleChildScrollView(
+      padding: const EdgeInsets.all(AppSpacing.x4),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            'Flip and reset',
+            style: Theme.of(context).textTheme.labelMedium,
+          ),
+          const SizedBox(height: AppSpacing.x3),
+          Row(
+            children: [
+              Expanded(
+                child: OutlinedButton.icon(
+                  key: const Key('editorFlipHorizontalButton'),
+                  onPressed: () => controller.setSubjectTransform(
+                    transform.copyWith(flipH: !transform.flipH),
+                  ),
+                  icon: const Icon(Icons.swap_horiz),
+                  label: const Text('Flip horizontal'),
+                ),
+              ),
+              const SizedBox(width: AppSpacing.x3),
+              Expanded(
+                child: OutlinedButton.icon(
+                  key: const Key('editorFlipVerticalButton'),
+                  onPressed: () => controller.setSubjectTransform(
+                    transform.copyWith(flipV: !transform.flipV),
+                  ),
+                  icon: const Icon(Icons.swap_vert),
+                  label: const Text('Flip vertical'),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: AppSpacing.x3),
+          OutlinedButton.icon(
+            key: const Key('editorResetTransformButton'),
+            onPressed: () =>
+                controller.setSubjectTransform(const LayerTransform()),
+            icon: const Icon(Icons.restart_alt),
+            label: const Text('Reset'),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+ImageSubjectView? _extraById(AnimatedEditorSession session, String id) {
+  for (final extra in session.extraSubjects) {
+    if (extra.subject.id == id) return extra;
+  }
+  return null;
+}
+
+class _DrawPanel extends StatelessWidget {
+  const _DrawPanel({required this.session, required this.controller});
+
+  final AnimatedEditorSession session;
+  final AnimatedEditorController controller;
+
+  @override
+  Widget build(BuildContext context) {
+    final isEraser = session.drawBrushKind == DrawBrushKind.eraser;
+    final frame = session.project.frames[session.frameIndex];
+    final hasStrokes = frame.drawStrokes.isNotEmpty;
+
+    return SingleChildScrollView(
+      padding: const EdgeInsets.all(AppSpacing.x4),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text('Brush', style: Theme.of(context).textTheme.labelMedium),
+          Wrap(
+            spacing: AppSpacing.x2,
+            children: [
+              ChoiceChip(
+                key: const Key('editorDrawBrushPen'),
+                label: const Text('Pen'),
+                selected: session.drawBrushKind == DrawBrushKind.pen,
+                onSelected: (_) =>
+                    controller.setDrawBrushKind(DrawBrushKind.pen),
+              ),
+              ChoiceChip(
+                key: const Key('editorDrawBrushMarker'),
+                label: const Text('Marker'),
+                selected: session.drawBrushKind == DrawBrushKind.marker,
+                onSelected: (_) =>
+                    controller.setDrawBrushKind(DrawBrushKind.marker),
+              ),
+              ChoiceChip(
+                key: const Key('editorDrawBrushEraser'),
+                label: const Text('Eraser'),
+                selected: isEraser,
+                onSelected: (_) =>
+                    controller.setDrawBrushKind(DrawBrushKind.eraser),
+              ),
+            ],
+          ),
+          const SizedBox(height: AppSpacing.x2),
+          Text('Width', style: Theme.of(context).textTheme.labelMedium),
+          Slider(
+            key: const Key('editorDrawWidthSlider'),
+            min: 2,
+            max: 40,
+            value: session.drawBrushWidth.clamp(2, 40),
+            onChanged: controller.setDrawBrushWidth,
+          ),
+          if (!isEraser) ...[
+            const SizedBox(height: AppSpacing.x2),
+            Text('Color', style: Theme.of(context).textTheme.labelMedium),
+            const SizedBox(height: AppSpacing.x2),
+            _ColorSwatchRow(
+              colorsArgb: _swatchPalette(context),
+              selected: session.drawColorArgb,
+              onSelected: controller.setDrawColor,
+            ),
+          ],
+          const SizedBox(height: AppSpacing.x2),
+          OutlinedButton.icon(
+            key: const Key('editorClearDrawButton'),
+            onPressed: hasStrokes ? () => controller.clearDrawStrokes() : null,
+            icon: const Icon(Icons.layers_clear),
+            label: const Text('Clear drawings'),
+          ),
+        ],
+      ),
+    );
   }
 }
 
