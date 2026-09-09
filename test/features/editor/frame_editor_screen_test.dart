@@ -10,6 +10,7 @@ import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:go_router/go_router.dart';
 import 'package:google_fonts/google_fonts.dart';
 
 import 'package:sticker_forge/app/theme/app_theme.dart';
@@ -371,10 +372,15 @@ class _FakeAnimatedEditorController extends AnimatedEditorController {
 }
 
 class _Harness {
-  _Harness({required this.container, required this.controller});
+  _Harness({
+    required this.container,
+    required this.controller,
+    required this.popped,
+  });
 
   final ProviderContainer container;
   final _FakeAnimatedEditorController controller;
+  final List<Object?> popped;
 }
 
 Future<_Harness> _pumpFrameEditor(
@@ -402,21 +408,44 @@ Future<_Harness> _pumpFrameEditor(
   container.listen(animatedEditorControllerProvider(_args), (_, _) {});
   await container.read(animatedEditorControllerProvider(_args).future);
 
-  await tester.pumpWidget(
-    UncontrolledProviderScope(
-      container: container,
-      child: MaterialApp(
-        theme: buildAppTheme(Brightness.light),
-        home: const FrameEditorScreen(
+  final popped = <Object?>[];
+  final router = GoRouter(
+    initialLocation: '/',
+    routes: [
+      GoRoute(
+        path: '/',
+        builder: (context, state) => const SizedBox.shrink(),
+      ),
+      GoRoute(
+        path: '/editor',
+        builder: (context, state) => const FrameEditorScreen(
           packIdentifier: _packId,
           stickerId: _stickerId,
         ),
+      ),
+    ],
+  );
+  addTearDown(router.dispose);
+
+  await tester.pumpWidget(
+    UncontrolledProviderScope(
+      container: container,
+      child: MaterialApp.router(
+        theme: buildAppTheme(Brightness.light),
+        routerConfig: router,
       ),
     ),
   );
   await tester.pump();
 
-  return _Harness(container: container, controller: controller);
+  router.push<bool>('/editor').then(popped.add);
+  await tester.pump();
+
+  return _Harness(
+    container: container,
+    controller: controller,
+    popped: popped,
+  );
 }
 
 void main() {
@@ -561,6 +590,17 @@ void main() {
     await tester.pump();
 
     expect(harness.controller.saveCalls, 1);
+    expect(harness.popped, [true]);
+
+    await _endTest(tester);
+  });
+
+  testWidgets('Save stays disabled when not dirty', (tester) async {
+    await _pumpFrameEditor(tester, frameImage: frameImage, isDirty: false);
+
+    final save = find.byKey(frameEditorSaveButton);
+    expect(save, findsOneWidget);
+    expect(tester.widget<TextButton>(save).onPressed, isNull);
 
     await _endTest(tester);
   });

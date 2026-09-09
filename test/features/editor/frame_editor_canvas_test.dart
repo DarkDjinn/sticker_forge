@@ -1,0 +1,353 @@
+// Widget tests for FrameEditorCanvas transform-release and cutout tap-dab.
+// A handwritten fake AnimatedEditorController seeds AsyncData so no dart:ui
+// decode happens under the widget-test clock.
+//
+// Bounded pumps only, never pumpAndSettle. Every test ends with _endTest.
+
+import 'dart:ui' as ui;
+
+import 'package:flutter/gestures.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+import 'package:sticker_forge/features/editor/animated_editor_project.dart';
+import 'package:sticker_forge/features/editor/animated_editor_state.dart';
+import 'package:sticker_forge/features/editor/editor_project.dart';
+import 'package:sticker_forge/features/editor/editor_state.dart';
+import 'package:sticker_forge/features/editor/mask_ops.dart';
+import 'package:sticker_forge/features/editor/widgets/frame_editor_canvas.dart';
+
+const String _packId = 'pack-1';
+const String _stickerId = 'sticker-1';
+
+const AnimatedEditorArgs _args = AnimatedEditorArgs(
+  packIdentifier: _packId,
+  stickerId: _stickerId,
+);
+
+const Size _viewport = Size(512, 512);
+
+/// Half of [kTouchSlop] so the tap candidate stays set after the drag.
+const double _underSlop = 9.0;
+
+/// Extra A is left of centre; extra B is right. Identity 4×4 extras
+/// contain-fit the full 512 canvas, so scale 0.25 + offset keeps them apart.
+const Offset _extraAOffset = Offset(-180, 0);
+const Offset _extraBOffset = Offset(180, 0);
+const double _extraScale = 0.25;
+
+const Offset _onExtraA = Offset(76, 256);
+const Offset _onExtraB = Offset(436, 256);
+const Offset _onEmpty = Offset(256, 50);
+
+Future<ui.Image> _tinyImage() async {
+  final recorder = ui.PictureRecorder();
+  final canvas = Canvas(recorder);
+  canvas.drawRect(
+    const Rect.fromLTWH(0, 0, 4, 4),
+    Paint()..color = const Color(0xFF00AAFF),
+  );
+  return recorder.endRecording().toImage(4, 4);
+}
+
+Future<void> _endTest(WidgetTester tester) async {
+  await tester.pumpWidget(const SizedBox.shrink());
+  await tester.pump();
+}
+
+ImageSubjectView _extra({
+  required String id,
+  required ui.Image source,
+  required LayerTransform transform,
+}) {
+  return ImageSubjectView(
+    subject: ImageSubject(
+      id: id,
+      sourceImageName: 'subject_$id.png',
+      transform: transform,
+    ),
+    sourceImage: source,
+    maskImage: null,
+  );
+}
+
+AnimatedEditorSession _session({
+  required ui.Image frameImage,
+  required List<ImageSubjectView> extraSubjects,
+  required String? selectedImageSubjectId,
+  required EditorTool tool,
+}) {
+  return AnimatedEditorSession(
+    project: AnimatedEditorProject(
+      durationsMs: const [100, 100],
+      frames: const [
+        FrameEditState(sourceImageName: 'frame_000.png'),
+        FrameEditState(sourceImageName: 'frame_001.png'),
+      ],
+      imageSubjects: [
+        for (final extra in extraSubjects) extra.subject,
+      ],
+    ),
+    frameIndex: 0,
+    frameImage: frameImage,
+    maskImage: null,
+    tool: tool,
+    brushMode: BrushMode.erase,
+    brushRadius: 24,
+    canUndo: false,
+    canRedo: false,
+    isSegmenting: false,
+    isDirty: true,
+    isSaving: false,
+    extraSubjects: extraSubjects,
+    selectedImageSubjectId: selectedImageSubjectId,
+  );
+}
+
+class _FakeAnimatedEditorController extends AnimatedEditorController {
+  _FakeAnimatedEditorController(super.arg, this._session);
+
+  AnimatedEditorSession _session;
+  final selectedImageSubjectIds = <String?>[];
+  final subjectTransforms = <LayerTransform>[];
+  final committedStrokes = <List<double>>[];
+
+  void _emit(AnimatedEditorSession next) {
+    _session = next;
+    state = AsyncData(next);
+  }
+
+  @override
+  Future<AnimatedEditorSession> build() async {
+    state = AsyncData(_session);
+    return _session;
+  }
+
+  @override
+  void selectImageSubject(String? id) {
+    selectedImageSubjectIds.add(id);
+    _emit(
+      AnimatedEditorSession(
+        project: _session.project,
+        frameIndex: _session.frameIndex,
+        frameImage: _session.frameImage,
+        maskImage: _session.maskImage,
+        tool: _session.tool,
+        brushMode: _session.brushMode,
+        brushRadius: _session.brushRadius,
+        canUndo: _session.canUndo,
+        canRedo: _session.canRedo,
+        isSegmenting: _session.isSegmenting,
+        isDirty: _session.isDirty,
+        isSaving: _session.isSaving,
+        lastError: _session.lastError,
+        isPlaying: _session.isPlaying,
+        extraSubjects: _session.extraSubjects,
+        selectedImageSubjectId: id,
+        drawBrushKind: _session.drawBrushKind,
+        drawBrushWidth: _session.drawBrushWidth,
+        drawColorArgb: _session.drawColorArgb,
+      ),
+    );
+  }
+
+  @override
+  void setSubjectTransform(LayerTransform transform) {
+    subjectTransforms.add(transform);
+  }
+
+  @override
+  Future<void> commitStroke(List<double> points) async {
+    committedStrokes.add(List<double>.from(points));
+  }
+
+  @override
+  void addDrawStroke(DrawStroke stroke) {}
+}
+
+class _Harness {
+  _Harness({required this.controller});
+
+  final _FakeAnimatedEditorController controller;
+}
+
+Future<_Harness> _pumpCanvas(
+  WidgetTester tester, {
+  required ui.Image frameImage,
+  required List<ImageSubjectView> extraSubjects,
+  required String? selectedImageSubjectId,
+  required EditorTool tool,
+}) async {
+  tester.view.physicalSize = _viewport;
+  tester.view.devicePixelRatio = 1.0;
+  addTearDown(tester.view.reset);
+
+  final controller = _FakeAnimatedEditorController(
+    _args,
+    _session(
+      frameImage: frameImage,
+      extraSubjects: extraSubjects,
+      selectedImageSubjectId: selectedImageSubjectId,
+      tool: tool,
+    ),
+  );
+  final container = ProviderContainer(
+    overrides: [
+      animatedEditorControllerProvider(_args).overrideWith(() => controller),
+    ],
+  );
+  addTearDown(container.dispose);
+
+  container.listen(animatedEditorControllerProvider(_args), (_, _) {});
+  await container.read(animatedEditorControllerProvider(_args).future);
+
+  await tester.pumpWidget(
+    UncontrolledProviderScope(
+      container: container,
+      child: const MaterialApp(
+        home: SizedBox(
+          width: 512,
+          height: 512,
+          child: FrameEditorCanvas(args: _args),
+        ),
+      ),
+    ),
+  );
+  await tester.pump();
+
+  return _Harness(controller: controller);
+}
+
+Future<void> _dragUnderSlop(WidgetTester tester, Offset start) async {
+  final gesture = await tester.startGesture(start);
+  await tester.pump();
+  await gesture.moveBy(const Offset(_underSlop, 0));
+  await tester.pump();
+  await gesture.up();
+  await tester.pump();
+}
+
+void main() {
+  late ui.Image frameImage;
+  late ui.Image extraImage;
+
+  setUpAll(() async {
+    frameImage = await _tinyImage();
+    extraImage = await _tinyImage();
+  });
+
+  tearDownAll(() {
+    frameImage.dispose();
+    extraImage.dispose();
+  });
+
+  List<ImageSubjectView> twoExtras() => [
+    _extra(
+      id: 'extra-a',
+      source: extraImage,
+      transform: const LayerTransform(
+        offset: _extraAOffset,
+        scale: _extraScale,
+      ),
+    ),
+    _extra(
+      id: 'extra-b',
+      source: extraImage,
+      transform: const LayerTransform(
+        offset: _extraBOffset,
+        scale: _extraScale,
+      ),
+    ),
+  ];
+
+  testWidgets(
+    'transform sub-slop drag on the selected extra commits setSubjectTransform',
+    (tester) async {
+      final harness = await _pumpCanvas(
+        tester,
+        frameImage: frameImage,
+        extraSubjects: twoExtras(),
+        selectedImageSubjectId: 'extra-a',
+        tool: EditorTool.transform,
+      );
+
+      await _dragUnderSlop(tester, _onExtraA);
+
+      expect(harness.controller.subjectTransforms, isNotEmpty);
+      expect(
+        harness.controller.subjectTransforms.single.offset.dx,
+        isNot(0),
+      );
+      expect(harness.controller.selectedImageSubjectIds, isEmpty);
+
+      await _endTest(tester);
+    },
+  );
+
+  testWidgets(
+    'transform sub-slop release on another extra discards and selects it',
+    (tester) async {
+      final harness = await _pumpCanvas(
+        tester,
+        frameImage: frameImage,
+        extraSubjects: twoExtras(),
+        selectedImageSubjectId: 'extra-a',
+        tool: EditorTool.transform,
+      );
+
+      await _dragUnderSlop(tester, _onExtraB);
+
+      expect(harness.controller.subjectTransforms, isEmpty);
+      expect(harness.controller.selectedImageSubjectIds, ['extra-b']);
+
+      await _endTest(tester);
+    },
+  );
+
+  testWidgets(
+    'transform sub-slop drag on empty canvas commits setSubjectTransform',
+    (tester) async {
+      final harness = await _pumpCanvas(
+        tester,
+        frameImage: frameImage,
+        extraSubjects: twoExtras(),
+        selectedImageSubjectId: 'extra-a',
+        tool: EditorTool.transform,
+      );
+
+      await _dragUnderSlop(tester, _onEmpty);
+
+      expect(harness.controller.subjectTransforms, isNotEmpty);
+      expect(
+        harness.controller.subjectTransforms.single.offset.dx,
+        isNot(0),
+      );
+      expect(harness.controller.selectedImageSubjectIds, isEmpty);
+
+      await _endTest(tester);
+    },
+  );
+
+  testWidgets(
+    'cutout tap on the selected extra still reaches commitStroke',
+    (tester) async {
+      final harness = await _pumpCanvas(
+        tester,
+        frameImage: frameImage,
+        extraSubjects: twoExtras(),
+        selectedImageSubjectId: 'extra-a',
+        tool: EditorTool.cutout,
+      );
+
+      await tester.tapAt(_onExtraA);
+      await tester.pump();
+
+      expect(harness.controller.committedStrokes, hasLength(1));
+      expect(harness.controller.committedStrokes.single, hasLength(2));
+      expect(harness.controller.selectedImageSubjectIds, isEmpty);
+
+      await _endTest(tester);
+    },
+  );
+}

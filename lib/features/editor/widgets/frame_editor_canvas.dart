@@ -333,27 +333,26 @@ class _FrameEditorCanvasSurfaceState extends State<_FrameEditorCanvasSurface> {
     if (_activePointers > 0) _activePointers--;
     if (_activePointers != 0) return;
 
-    final tap = _imageTapCandidate;
-    _imageTapCandidate = null;
-    if (tap != null &&
-        (widget.session.tool == EditorTool.transform ||
-            widget.session.tool == EditorTool.cutout)) {
-      if (widget.session.tool == EditorTool.transform) {
-        _discardPendingExtraTransform();
-        if (_liveStroke != null) {
-          setState(() => _liveStroke = null);
+    if (_startTransform == null) {
+      final tap = _imageTapCandidate;
+      _imageTapCandidate = null;
+      if (tap != null &&
+          (widget.session.tool == EditorTool.transform ||
+              widget.session.tool == EditorTool.cutout)) {
+        final nextId = _extraIdAt(tap);
+        if (nextId != widget.session.selectedImageSubjectId) {
+          if (widget.session.tool == EditorTool.transform) {
+            _discardPendingExtraTransform();
+          }
+          if (_liveStroke != null) {
+            setState(() => _liveStroke = null);
+          }
+          widget.controller.selectImageSubject(nextId);
+          return;
         }
-        widget.controller.selectImageSubject(_extraIdAt(tap));
-        return;
       }
-      final nextId = _extraIdAt(tap);
-      if (nextId != widget.session.selectedImageSubjectId) {
-        if (_liveStroke != null) {
-          setState(() => _liveStroke = null);
-        }
-        widget.controller.selectImageSubject(nextId);
-        return;
-      }
+    } else {
+      _imageTapCandidate = null;
     }
 
     _commitPendingExtraTransform();
@@ -378,6 +377,10 @@ class _FrameEditorCanvasSurfaceState extends State<_FrameEditorCanvasSurface> {
   void _handleScaleStart(ScaleStartDetails details) {
     if (widget.session.tool != EditorTool.transform) return;
     if (widget.session.selectedImageSubjectId == null) return;
+    final hitId = _extraIdAt(details.localFocalPoint);
+    if (hitId != null && hitId != widget.session.selectedImageSubjectId) {
+      return;
+    }
     final extra = _extraById(_draggedExtraId) ?? _selectedExtra();
     if (extra == null) return;
     setState(() {

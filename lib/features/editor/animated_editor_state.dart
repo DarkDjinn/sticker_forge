@@ -367,6 +367,7 @@ class AnimatedEditorController extends AsyncNotifier<AnimatedEditorSession> {
     return _serialize(() async {
       if (_isPlaying || _disposed) return;
       await _flushCurrentMask();
+      await _flushExtraMasks();
       if (_disposed) return;
       final playable = _requireProject().playableFrameIndices;
       if (playable.isNotEmpty && !playable.contains(_frameIndex)) {
@@ -375,6 +376,8 @@ class AnimatedEditorController extends AsyncNotifier<AnimatedEditorSession> {
         _frameIndex = next;
         _restoreHistoryFor(next);
         await _loadFrameAssets(next);
+        if (_disposed) return;
+        await _loadExtraMasksForCurrentFrame();
         if (_disposed) return;
       }
       _isPlaying = true;
@@ -436,24 +439,47 @@ class AnimatedEditorController extends AsyncNotifier<AnimatedEditorSession> {
     });
   }
 
-  /// Writes the selected extra's transform on the current frame only.
-  /// Does not change [ImageSubject.transform]. No-op when no extra is
-  /// selected. One history entry.
+  /// Writes the selected extra's transform.
+  ///
+  /// Frame 0 updates [ImageSubject.transform] (the inherited default). If a
+  /// placement already exists on frame 0, its transform is updated too —
+  /// a placement is not created for transform alone. Frame N>0 writes or
+  /// updates [ExtraFramePlacement] on that frame only. No-op when no extra
+  /// is selected. One history entry.
   void setSubjectTransform(LayerTransform transform) {
     final id = _selectedImageSubjectId;
     if (id == null) return;
     _requireImageSubjectIndex(id);
     _mutateProject((project) {
+      if (_frameIndex == 0) {
+        final extras = [
+          for (final row in project.imageSubjects)
+            row.id == id ? row.copyWith(transform: transform) : row,
+        ];
+        final current = project.frames[0];
+        final existing = current.extraPlacements[id];
+        if (existing == null) {
+          return project.copyWith(imageSubjects: extras);
+        }
+        final frames = [...project.frames];
+        frames[0] = current.copyWith(
+          extraPlacements: {
+            ...current.extraPlacements,
+            id: existing.copyWith(transform: transform),
+          },
+        );
+        return project.copyWith(imageSubjects: extras, frames: frames);
+      }
+
       final current = project.frames[_frameIndex];
       final existing = current.extraPlacements[id];
       final frames = [...project.frames];
       frames[_frameIndex] = current.copyWith(
         extraPlacements: {
           ...current.extraPlacements,
-          id: ExtraFramePlacement(
-            transform: transform,
-            visible: existing?.visible ?? true,
-          ),
+          id: existing == null
+              ? ExtraFramePlacement(transform: transform)
+              : existing.copyWith(transform: transform),
         },
       );
       return project.copyWith(frames: frames);
@@ -592,10 +618,16 @@ class AnimatedEditorController extends AsyncNotifier<AnimatedEditorSession> {
     _mutateProject((current) {
       final frames = [...current.frames];
       final frame = frames[_frameIndex];
+      final existing = frame.extraPlacements[id];
       frames[_frameIndex] = frame.copyWith(
         extraPlacements: {
           ...frame.extraPlacements,
-          id: ExtraFramePlacement(transform: transform, visible: visible),
+          id: ExtraFramePlacement(
+            transform: transform,
+            visible: visible,
+            maskOverridden: existing?.maskOverridden ?? false,
+            maskImageName: existing?.maskImageName,
+          ),
         },
       );
       return current.copyWith(frames: frames);
@@ -632,6 +664,8 @@ class AnimatedEditorController extends AsyncNotifier<AnimatedEditorSession> {
       _restoreHistoryFor(next);
       await _loadFrameAssets(next);
       if (_disposed) return;
+      await _loadExtraMasksForCurrentFrame();
+      if (_disposed) return;
       _publish();
     });
     if (_isPlaying && !_disposed) {
@@ -663,10 +697,14 @@ class AnimatedEditorController extends AsyncNotifier<AnimatedEditorSession> {
     if (index == _frameIndex) return;
 
     await _flushCurrentMask();
+    await _flushExtraMasks();
     _stashCurrentHistory();
     _frameIndex = index;
     _restoreHistoryFor(index);
     await _loadFrameAssets(index);
+    if (_disposed) return;
+    await _loadExtraMasksForCurrentFrame();
+    if (_disposed) return;
     _publish();
   }
 
@@ -693,34 +731,30 @@ class AnimatedEditorController extends AsyncNotifier<AnimatedEditorSession> {
     }
   }
 
+  /// Persists live extra masks for the current frame: the shared default
+  /// (`subject_{id}_mask.png`) when leaving frame 0, or any
+  /// [ExtraFramePlacement.maskOverridden] files when leaving frame N>0.
+  Future<void> _flushExtraMasks() async {
+    if (_frameIndex == 0) {
+      await _flushDefaultExtraMasks();
+    } else {
+      await _flushOverriddenExtraMasks();
+    }
+  }
+
   /// Writes every non-null extra mask to `subject_{id}_mask.png` and
   /// fills in [ImageSubject.maskImageName] when it is missing. Frame
   /// [_flushCurrentMask] stays frame-only.
-  Future<void> _flushExtraMasks() async {
+  Future<void> _flushDefaultExtraMasks() async {
     var extras = _requireProject().imageSubjects;
     var changed = false;
     for (final extra in extras) {
       final extraMask = _extraMasks[extra.id];
       if (extraMask == null) continue;
-      ImageSubjectView? view;
-      for (final row in _extraSubjectViews) {
-        if (row.subject.id == extra.id) {
-          view = row;
-          break;
-        }
-      }
+      final view = _extraViewById(extra.id);
       if (view == null) continue;
       final name = extra.maskImageName ?? 'subject_${extra.id}_mask.png';
-      await _storage.saveEditorAssetBytes(
-        arg.packIdentifier,
-        arg.stickerId,
-        name,
-        await encodeRgbaToPng(
-          _maskToRgba(extraMask),
-          view.sourceImage.width,
-          view.sourceImage.height,
-        ),
-      );
+      await _writeExtraMaskAsset(fileName: name, mask: extraMask, view: view);
       if (extra.maskImageName != name) {
         extras = [
           for (final row in extras)
@@ -733,6 +767,61 @@ class AnimatedEditorController extends AsyncNotifier<AnimatedEditorSession> {
       _project = _requireProject().copyWith(imageSubjects: extras);
       _syncExtraViewsWithProject();
     }
+  }
+
+  Future<void> _flushOverriddenExtraMasks() async {
+    final project = _requireProject();
+    final placements = project.frames[_frameIndex].extraPlacements;
+    for (final extra in project.imageSubjects) {
+      final placement = placements[extra.id];
+      if (placement == null || !placement.maskOverridden) continue;
+      final extraMask = _extraMasks[extra.id];
+      if (extraMask == null) continue;
+      final view = _extraViewById(extra.id);
+      if (view == null) continue;
+      final name = placement.maskImageName ??
+          animatedExtraFrameMaskAssetName(extra.id, _frameIndex);
+      await _writeExtraMaskAsset(fileName: name, mask: extraMask, view: view);
+    }
+  }
+
+  Future<void> _writeExtraMaskAsset({
+    required String fileName,
+    required Uint8List mask,
+    required ImageSubjectView view,
+  }) async {
+    await _storage.saveEditorAssetBytes(
+      arg.packIdentifier,
+      arg.stickerId,
+      fileName,
+      await encodeRgbaToPng(
+        _maskToRgba(mask),
+        view.sourceImage.width,
+        view.sourceImage.height,
+      ),
+    );
+  }
+
+  /// Reloads [_extraMasks] and extra view mask images for [_frameIndex]:
+  /// override file when [ExtraFramePlacement.maskOverridden], otherwise
+  /// the shared [ImageSubject] default.
+  Future<void> _loadExtraMasksForCurrentFrame() async {
+    final project = _requireProject();
+    for (final extra in project.imageSubjects) {
+      final view = _extraViewById(extra.id);
+      Uint8List? mask;
+      final maskName = project.extraMaskImageNameOnFrame(extra.id, _frameIndex);
+      if (maskName != null && view != null) {
+        try {
+          mask = await _readMaskAsset(maskName, view.sourceImage);
+        } catch (_) {
+          mask = null;
+        }
+      }
+      _extraMasks[extra.id] = mask;
+    }
+    if (_disposed) return;
+    await _regenerateExtraMaskImages();
   }
 
   Future<void> _loadFrameAssets(int index) async {
@@ -1111,13 +1200,23 @@ class AnimatedEditorController extends AsyncNotifier<AnimatedEditorSession> {
   }
 
   /// Writes [mask] into the extra's live buffer and view. A null mask
-  /// clears the cutout. Updates [ImageSubject.maskImageName] when the
-  /// first mask appears or when the cutout is cleared. Does not push
-  /// history — callers push first. Looks up the view by id because
-  /// animated views can be a subset of project extras.
+  /// clears the cutout. On frame 0, updates [ImageSubject.maskImageName]
+  /// when the first mask appears or when the cutout is cleared. On frame
+  /// N>0, copy-on-write: sets that frame's placement `maskOverridden` and
+  /// writes `subject_{id}_frame_NNN_mask.png` without changing the default.
+  /// Does not push history — callers push first.
   Future<void> _applyExtraMask(String id, Uint8List? mask) async {
     _extraMasks[id] = mask;
-    final subject = _requireProject().imageSubjects[_requireImageSubjectIndex(id)];
+    if (_frameIndex == 0) {
+      await _applyDefaultExtraMask(id, mask);
+    } else {
+      await _applyOverriddenExtraMask(id, mask);
+    }
+  }
+
+  Future<void> _applyDefaultExtraMask(String id, Uint8List? mask) async {
+    final subject =
+        _requireProject().imageSubjects[_requireImageSubjectIndex(id)];
     final named = mask == null
         ? subject.copyWith(maskImageName: () => null)
         : subject.maskImageName == null
@@ -1131,13 +1230,45 @@ class AnimatedEditorController extends AsyncNotifier<AnimatedEditorSession> {
         ],
       );
     }
-    ImageSubjectView? view;
-    for (final row in _extraSubjectViews) {
-      if (row.subject.id == id) {
-        view = row;
-        break;
-      }
+    await _replaceExtraViewMask(id, mask, subject: named);
+  }
+
+  Future<void> _applyOverriddenExtraMask(String id, Uint8List? mask) async {
+    final name = mask == null
+        ? null
+        : animatedExtraFrameMaskAssetName(id, _frameIndex);
+    final project = _requireProject();
+    final frames = [...project.frames];
+    final current = frames[_frameIndex];
+    final existing = current.extraPlacements[id];
+    frames[_frameIndex] = current.copyWith(
+      extraPlacements: {
+        ...current.extraPlacements,
+        id: ExtraFramePlacement(
+          transform: existing?.transform ??
+              project.extraTransformOnFrame(id, _frameIndex),
+          visible: existing?.visible ?? true,
+          maskOverridden: true,
+          maskImageName: name,
+        ),
+      },
+    );
+    _project = project.copyWith(frames: frames);
+
+    final view = _extraViewById(id);
+    if (view != null && mask != null && name != null) {
+      await _writeExtraMaskAsset(fileName: name, mask: mask, view: view);
+      if (_disposed) return;
     }
+    await _replaceExtraViewMask(id, mask, subject: view?.subject);
+  }
+
+  Future<void> _replaceExtraViewMask(
+    String id,
+    Uint8List? mask, {
+    ImageSubject? subject,
+  }) async {
+    final view = _extraViewById(id);
     if (view == null) return;
     final maskImage = mask == null
         ? null
@@ -1155,7 +1286,7 @@ class AnimatedEditorController extends AsyncNotifier<AnimatedEditorSession> {
       for (final row in _extraSubjectViews)
         row.subject.id == id
             ? ImageSubjectView(
-                subject: named,
+                subject: subject ?? row.subject,
                 sourceImage: row.sourceImage,
                 maskImage: maskImage,
               )
@@ -1398,6 +1529,10 @@ class AnimatedEditorController extends AsyncNotifier<AnimatedEditorSession> {
                   view.subject.id,
                   _frameIndex,
                 ),
+                maskImageName: () => project.extraMaskImageNameOnFrame(
+                  view.subject.id,
+                  _frameIndex,
+                ),
               ),
               sourceImage: view.sourceImage,
               maskImage: view.maskImage,
@@ -1618,13 +1753,17 @@ class AnimatedEditorController extends AsyncNotifier<AnimatedEditorSession> {
     _extraMasks.clear();
   }
 
-  ImageSubjectView? _selectedExtraView() {
-    final id = _selectedImageSubjectId;
-    if (id == null) return null;
+  ImageSubjectView? _extraViewById(String id) {
     for (final view in _extraSubjectViews) {
       if (view.subject.id == id) return view;
     }
     return null;
+  }
+
+  ImageSubjectView? _selectedExtraView() {
+    final id = _selectedImageSubjectId;
+    if (id == null) return null;
+    return _extraViewById(id);
   }
 
   ImageSubject? _selectedExtraSubject() {

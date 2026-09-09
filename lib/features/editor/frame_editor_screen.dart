@@ -5,6 +5,7 @@ library;
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
 
 import '../../app/di.dart';
 import '../../app/theme/tokens.dart';
@@ -202,6 +203,16 @@ class _FrameEditorScaffoldState extends ConsumerState<_FrameEditorScaffold> {
     controller.resetTrim();
   }
 
+  Future<void> _saveAndPop(AnimatedEditorController controller) async {
+    try {
+      await controller.save();
+    } catch (_) {
+      return;
+    }
+    if (!mounted) return;
+    context.pop(true);
+  }
+
   @override
   Widget build(BuildContext context) {
     final args = widget.args;
@@ -236,7 +247,7 @@ class _FrameEditorScaffoldState extends ConsumerState<_FrameEditorScaffold> {
               key: frameEditorSaveButton,
               onPressed: (!session.isDirty || session.isSaving)
                   ? null
-                  : () => controller.save(),
+                  : () => _saveAndPop(controller),
               child: const Text('Save'),
             ),
           ),

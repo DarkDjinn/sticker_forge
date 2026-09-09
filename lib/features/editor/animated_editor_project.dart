@@ -30,6 +30,18 @@ String animatedFrameMaskAssetName(int index) {
   return 'frame_${index.toString().padLeft(3, '0')}_mask.png';
 }
 
+/// Per-frame extra mask override (`subject_{id}_frame_001_mask.png`).
+/// Frame 0 writes the shared `subject_{id}_mask.png` instead.
+String animatedExtraFrameMaskAssetName(String id, int frameIndex) {
+  if (id.isEmpty) {
+    throw ArgumentError.value(id, 'id', 'must not be empty');
+  }
+  if (frameIndex < 0) {
+    throw ArgumentError.value(frameIndex, 'frameIndex', 'must be >= 0');
+  }
+  return 'subject_${id}_frame_${frameIndex.toString().padLeft(3, '0')}_mask.png';
+}
+
 /// True when [projectJson] is an [AnimatedEditorProject] payload.
 bool looksLikeAnimatedEditorProject(String? projectJson) {
   if (projectJson == null || projectJson.isEmpty) return false;
@@ -42,29 +54,46 @@ bool looksLikeAnimatedEditorProject(String? projectJson) {
 }
 
 /// Per-frame extra placement. Absent from [FrameEditState.extraPlacements]
-/// means the extra is visible and uses [ImageSubject.transform].
+/// means the extra is visible and uses [ImageSubject] transform + mask
+/// (the first-frame default).
 class ExtraFramePlacement {
   const ExtraFramePlacement({
     required this.transform,
     this.visible = true,
+    this.maskOverridden = false,
+    this.maskImageName,
   });
 
   final LayerTransform transform;
   final bool visible;
 
+  /// When true, this frame uses [maskImageName] instead of
+  /// [ImageSubject.maskImageName]. A null [maskImageName] means no cutout
+  /// on this frame.
+  final bool maskOverridden;
+  final String? maskImageName;
+
   ExtraFramePlacement copyWith({
     LayerTransform? transform,
     bool? visible,
+    bool? maskOverridden,
+    String? Function()? maskImageName,
   }) {
     return ExtraFramePlacement(
       transform: transform ?? this.transform,
       visible: visible ?? this.visible,
+      maskOverridden: maskOverridden ?? this.maskOverridden,
+      maskImageName: maskImageName != null
+          ? maskImageName()
+          : this.maskImageName,
     );
   }
 
   Map<String, Object?> toJson() => {
     'transform': transform.toJson(),
     'visible': visible,
+    'mask_overridden': maskOverridden,
+    'mask_image_name': maskImageName,
   };
 
   factory ExtraFramePlacement.fromJson(Map<String, Object?> json) {
@@ -75,9 +104,13 @@ class ExtraFramePlacement {
       );
     }
     final visible = json['visible'];
+    final overridden = json['mask_overridden'];
+    final mask = json['mask_image_name'];
     return ExtraFramePlacement(
       transform: transform,
       visible: visible is bool ? visible : true,
+      maskOverridden: overridden is bool ? overridden : false,
+      maskImageName: mask is String && mask.isNotEmpty ? mask : null,
     );
   }
 }
@@ -97,7 +130,7 @@ class FrameEditState {
   final SubjectAdjust adjust;
   final List<DrawStroke> drawStrokes;
 
-  /// Per-frame extra transform + visibility, keyed by [ImageSubject.id].
+  /// Per-frame extra transform, visibility, and optional mask override.
   final Map<String, ExtraFramePlacement> extraPlacements;
 
   FrameEditState copyWith({
@@ -322,6 +355,19 @@ class AnimatedEditorProject {
     throw StateError('No image subject "$subjectId" in this editor project');
   }
 
+  /// Override mask name when [ExtraFramePlacement.maskOverridden], else
+  /// [ImageSubject.maskImageName].
+  String? extraMaskImageNameOnFrame(String subjectId, int frameIndex) {
+    final placement = extraPlacementOn(subjectId, frameIndex);
+    if (placement != null && placement.maskOverridden) {
+      return placement.maskImageName;
+    }
+    for (final subject in imageSubjects) {
+      if (subject.id == subjectId) return subject.maskImageName;
+    }
+    throw StateError('No image subject "$subjectId" in this editor project');
+  }
+
   /// Visible extras on [frameIndex], each with that frame's transform.
   List<ImageSubject> subjectsForFrame(int frameIndex) {
     if (frameIndex < 0 || frameIndex >= frames.length) {
@@ -332,11 +378,14 @@ class AnimatedEditorProject {
     for (final subject in imageSubjects) {
       final placement = placements[subject.id];
       if (placement != null && !placement.visible) continue;
-      result.add(
-        placement == null
-            ? subject
-            : subject.copyWith(transform: placement.transform),
-      );
+      var next = subject;
+      if (placement != null) {
+        next = next.copyWith(transform: placement.transform);
+        if (placement.maskOverridden) {
+          next = next.copyWith(maskImageName: () => placement.maskImageName);
+        }
+      }
+      result.add(next);
     }
     return result;
   }

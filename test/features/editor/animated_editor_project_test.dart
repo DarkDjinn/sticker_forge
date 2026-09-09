@@ -6,6 +6,7 @@ void main() {
   test('asset names are zero-padded', () {
     expect(animatedFrameAssetName(0), 'frame_000.png');
     expect(animatedFrameMaskAssetName(12), 'frame_012_mask.png');
+    expect(animatedExtraFrameMaskAssetName('e', 1), 'subject_e_frame_001_mask.png');
   });
 
   test('looksLikeAnimatedEditorProject reads kind', () {
@@ -324,6 +325,150 @@ void main() {
       trimEndMs: () => 300,
     );
     expect(barelyMissesFirst.playableFrameIndices, [1, 2]);
+  });
+
+  test('encode/decode round-trips extra placement mask override', () {
+    const extra = ImageSubject(
+      id: 'e',
+      sourceImageName: 'subject_e.png',
+      maskImageName: 'subject_e_mask.png',
+    );
+    const override = ExtraFramePlacement(
+      transform: LayerTransform(scale: 0.75),
+      maskOverridden: true,
+      maskImageName: 'subject_e_frame_001_mask.png',
+    );
+    final original = AnimatedEditorProject(
+      durationsMs: const [80, 120],
+      frames: [
+        FrameEditState(sourceImageName: animatedFrameAssetName(0)),
+        FrameEditState(
+          sourceImageName: animatedFrameAssetName(1),
+          extraPlacements: const {'e': override},
+        ),
+      ],
+      imageSubjects: const [extra],
+    );
+
+    final decoded = AnimatedEditorProject.decode(original.encode());
+    final placement = decoded.frames[1].extraPlacements['e'];
+    expect(placement, isNotNull);
+    expect(placement!.maskOverridden, isTrue);
+    expect(placement.maskImageName, 'subject_e_frame_001_mask.png');
+    expect(decoded.frames[0].extraPlacements, isEmpty);
+  });
+
+  test('legacy placement JSON without mask keys decodes as not overridden', () {
+    const encoded = '''
+{
+  "kind": "animated_frames",
+  "schema_version": 1,
+  "durations_ms": [100, 100],
+  "frames": [
+    {
+      "source_image_name": "frame_000.png",
+      "extra_placements": {
+        "e": {
+          "transform": {"scale": 0.5},
+          "visible": true
+        }
+      }
+    },
+    {"source_image_name": "frame_001.png"}
+  ]
+}''';
+    final decoded = AnimatedEditorProject.decode(encoded);
+    final placement = decoded.frames[0].extraPlacements['e'];
+    expect(placement, isNotNull);
+    expect(placement!.maskOverridden, isFalse);
+    expect(placement.maskImageName, isNull);
+    expect(placement.visible, isTrue);
+    expect(placement.transform.scale, 0.5);
+  });
+
+  test('subjectsForFrame applies override mask only on that frame', () {
+    const extra = ImageSubject(
+      id: 'e',
+      sourceImageName: 'subject_e.png',
+      maskImageName: 'subject_e_mask.png',
+    );
+    final overrideName = animatedExtraFrameMaskAssetName('e', 1);
+    final project = AnimatedEditorProject(
+      durationsMs: const [100, 100],
+      frames: [
+        FrameEditState(sourceImageName: animatedFrameAssetName(0)),
+        FrameEditState(
+          sourceImageName: animatedFrameAssetName(1),
+          extraPlacements: {
+            'e': ExtraFramePlacement(
+              transform: const LayerTransform(scale: 0.8),
+              maskOverridden: true,
+              maskImageName: overrideName,
+            ),
+          },
+        ),
+      ],
+      imageSubjects: const [extra],
+    );
+
+    expect(overrideName, 'subject_e_frame_001_mask.png');
+
+    final onFrame0 = project.subjectsForFrame(0);
+    expect(onFrame0, hasLength(1));
+    expect(onFrame0.single.maskImageName, 'subject_e_mask.png');
+    expect(project.extraMaskImageNameOnFrame('e', 0), 'subject_e_mask.png');
+    expect(project.toEditorProject(0).imageSubjects.single.maskImageName,
+        'subject_e_mask.png');
+
+    final onFrame1 = project.subjectsForFrame(1);
+    expect(onFrame1, hasLength(1));
+    expect(onFrame1.single.maskImageName, 'subject_e_frame_001_mask.png');
+    expect(onFrame1.single.transform.scale, 0.8);
+    expect(onFrame1.single.sourceImageName, 'subject_e.png');
+    expect(
+      project.extraMaskImageNameOnFrame('e', 1),
+      'subject_e_frame_001_mask.png',
+    );
+    expect(
+      project.toEditorProject(1).imageSubjects.single.maskImageName,
+      'subject_e_frame_001_mask.png',
+    );
+  });
+
+  test('override with null maskImageName clears mask on that frame only', () {
+    const extra = ImageSubject(
+      id: 'e',
+      sourceImageName: 'subject_e.png',
+      maskImageName: 'subject_e_mask.png',
+    );
+    final project = AnimatedEditorProject(
+      durationsMs: const [100, 100],
+      frames: [
+        FrameEditState(sourceImageName: animatedFrameAssetName(0)),
+        FrameEditState(
+          sourceImageName: animatedFrameAssetName(1),
+          extraPlacements: const {
+            'e': ExtraFramePlacement(
+              transform: LayerTransform(),
+              maskOverridden: true,
+              maskImageName: null,
+            ),
+          },
+        ),
+      ],
+      imageSubjects: const [extra],
+    );
+
+    expect(project.subjectsForFrame(0).single.maskImageName, 'subject_e_mask.png');
+    expect(project.extraMaskImageNameOnFrame('e', 0), 'subject_e_mask.png');
+    expect(
+      project.toEditorProject(0).imageSubjects.single.maskImageName,
+      'subject_e_mask.png',
+    );
+
+    expect(project.subjectsForFrame(1).single.maskImageName, isNull);
+    expect(project.extraMaskImageNameOnFrame('e', 1), isNull);
+    expect(project.toEditorProject(1).imageSubjects.single.maskImageName, isNull);
   });
 
   test('decode rejects static editor JSON', () {

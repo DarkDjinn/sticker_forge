@@ -446,7 +446,7 @@ void main() {
     expect(session.selectedImageSubjectId, isNull);
   });
 
-  test('setSubjectTransform writes the current frame only', () async {
+  test('setSubjectTransform on frame 0 writes the inherited default', () async {
     final container = buildContainer();
     final controller = await openEditor(container);
     final png = await _buildPngBytes(4, 4);
@@ -464,16 +464,15 @@ void main() {
     const moved = LayerTransform(scale: 2, offset: ui.Offset(10, 20));
     controller.setSubjectTransform(moved);
     session = sessionOf(container);
-    expect(session.project.imageSubjects.single.transform.scale, 1.0);
-    expect(session.project.frames[0].extraPlacements[id]!.transform, moved);
+    expect(session.project.imageSubjects.single.transform, moved);
+    expect(session.project.frames[0].extraPlacements.containsKey(id), isFalse);
     expect(session.project.frames[1].extraPlacements.containsKey(id), isFalse);
     expect(session.extraSubjects.single.subject.transform, moved);
 
     await controller.selectFrame(1);
     session = sessionOf(container);
-    expect(session.extraSubjects.single.subject.transform.scale, 1.0);
-    expect(session.project.imageSubjects.single.transform.scale, 1.0);
-    expect(session.project.frames[0].extraPlacements[id]!.transform, moved);
+    expect(session.extraSubjects.single.subject.transform, moved);
+    expect(session.project.imageSubjects.single.transform, moved);
     expect(session.project.frames[1].extraPlacements.containsKey(id), isFalse);
 
     await controller.selectFrame(0);
@@ -482,11 +481,38 @@ void main() {
 
     controller.undo();
     session = sessionOf(container);
-    expect(session.project.frames[0].extraPlacements.containsKey(id), isFalse);
-    expect(session.extraSubjects.single.subject.transform.scale, 1.0);
     expect(session.project.imageSubjects.single.transform.scale, 1.0);
+    expect(session.extraSubjects.single.subject.transform.scale, 1.0);
+    expect(session.project.frames[0].extraPlacements.containsKey(id), isFalse);
     expect(session.project.imageSubjects, hasLength(1));
     expect(session.project.frames[1].extraPlacements.containsKey(id), isFalse);
+  });
+
+  test('setSubjectTransform on a later frame does not change the default', () async {
+    final container = buildContainer();
+    final controller = await openEditor(container);
+    final png = await _buildPngBytes(4, 4);
+    final id = await controller.addImageSubject(png);
+    const moved = LayerTransform(scale: 2, offset: ui.Offset(10, 20));
+    controller.setSubjectTransform(moved);
+
+    await controller.selectFrame(1);
+    const local = LayerTransform(scale: 3, offset: ui.Offset(1, 2));
+    controller.setSubjectTransform(local);
+
+    var session = sessionOf(container);
+    expect(session.project.frames[1].extraPlacements[id]!.transform, local);
+    expect(session.project.frames[1].extraPlacements[id]!.visible, isTrue);
+    expect(session.project.frames[1].extraPlacements[id]!.maskOverridden, isFalse);
+    expect(session.project.imageSubjects.single.transform, moved);
+    expect(session.project.frames[0].extraPlacements.containsKey(id), isFalse);
+    expect(session.extraSubjects.single.subject.transform, local);
+
+    await controller.selectFrame(0);
+    session = sessionOf(container);
+    expect(session.extraSubjects.single.subject.transform, moved);
+    expect(session.project.imageSubjects.single.transform, moved);
+    expect(session.project.frames[1].extraPlacements[id]!.transform, local);
   });
 
   test('addDrawStroke writes onto the current frame only', () async {
@@ -544,6 +570,134 @@ void main() {
     session = sessionOf(container);
     expect(session.extraSubjects.single.maskImage, isNull);
     expect(await _maskBytesOf(session.maskImage!), invertedFrame);
+  });
+
+  test('stroke extra on a later frame does not change the default mask', () async {
+    final container = buildContainer();
+    final controller = await openEditor(container);
+    final id = await controller.addImageSubject(await _buildPngBytes(4, 4));
+
+    controller.setBrushRadius(128);
+    await controller.commitStroke([256.0, 256.0, 256.0, 256.0]);
+    final defaultMask = await _maskBytesOf(
+      sessionOf(container).extraSubjects.single.maskImage!,
+    );
+    expect(
+      sessionOf(container).project.imageSubjects.single.maskImageName,
+      'subject_${id}_mask.png',
+    );
+
+    await controller.selectFrame(1);
+    await controller.commitStroke([256.0, 256.0, 256.0, 256.0]);
+
+    var session = sessionOf(container);
+    expect(session.project.frames[1].extraPlacements[id]!.maskOverridden, isTrue);
+    expect(
+      session.project.frames[1].extraPlacements[id]!.maskImageName,
+      animatedExtraFrameMaskAssetName(id, 1),
+    );
+    expect(
+      session.project.imageSubjects.single.maskImageName,
+      'subject_${id}_mask.png',
+    );
+    expect(session.extraSubjects.single.maskImage, isNotNull);
+
+    await controller.selectFrame(0);
+    session = sessionOf(container);
+    expect(
+      await _maskBytesOf(session.extraSubjects.single.maskImage!),
+      defaultMask,
+    );
+    expect(session.project.frames[0].extraPlacements.containsKey(id), isFalse);
+    expect(
+      session.project.imageSubjects.single.maskImageName,
+      'subject_${id}_mask.png',
+    );
+  });
+
+  test('stroke extra on frame 0 is inherited until a later frame overrides', () async {
+    final container = buildContainer();
+    final controller = await openEditor(container);
+    final id = await controller.addImageSubject(await _buildPngBytes(4, 4));
+
+    controller.setBrushRadius(128);
+    await controller.commitStroke([256.0, 256.0, 256.0, 256.0]);
+    final defaultMask = await _maskBytesOf(
+      sessionOf(container).extraSubjects.single.maskImage!,
+    );
+
+    await controller.selectFrame(1);
+    final session = sessionOf(container);
+    expect(session.project.frames[1].extraPlacements.containsKey(id), isFalse);
+    expect(session.extraSubjects.single.maskImage, isNotNull);
+    expect(
+      await _maskBytesOf(session.extraSubjects.single.maskImage!),
+      defaultMask,
+    );
+    expect(
+      session.extraSubjects.single.subject.maskImageName,
+      session.project.imageSubjects.single.maskImageName,
+    );
+  });
+
+  test('clearMask on extra on a later frame leaves the default', () async {
+    final container = buildContainer();
+    final controller = await openEditor(container);
+    final id = await controller.addImageSubject(await _buildPngBytes(4, 4));
+
+    controller.setBrushRadius(128);
+    await controller.commitStroke([256.0, 256.0, 256.0, 256.0]);
+    final defaultMask = await _maskBytesOf(
+      sessionOf(container).extraSubjects.single.maskImage!,
+    );
+
+    await controller.selectFrame(1);
+    await controller.clearMask();
+
+    var session = sessionOf(container);
+    expect(session.project.frames[1].extraPlacements[id]!.maskOverridden, isTrue);
+    expect(session.project.frames[1].extraPlacements[id]!.maskImageName, isNull);
+    expect(session.extraSubjects.single.maskImage, isNull);
+    expect(
+      session.project.imageSubjects.single.maskImageName,
+      'subject_${id}_mask.png',
+    );
+
+    await controller.selectFrame(0);
+    session = sessionOf(container);
+    expect(session.extraSubjects.single.maskImage, isNotNull);
+    expect(
+      await _maskBytesOf(session.extraSubjects.single.maskImage!),
+      defaultMask,
+    );
+    expect(
+      session.project.imageSubjects.single.maskImageName,
+      'subject_${id}_mask.png',
+    );
+  });
+
+  test('clearMask on extra on frame 0 clears inherit when there is no override', () async {
+    final container = buildContainer();
+    final controller = await openEditor(container);
+    final id = await controller.addImageSubject(await _buildPngBytes(4, 4));
+
+    controller.setBrushRadius(128);
+    await controller.commitStroke([256.0, 256.0, 256.0, 256.0]);
+    expect(sessionOf(container).extraSubjects.single.maskImage, isNotNull);
+
+    await controller.selectFrame(1);
+    expect(sessionOf(container).extraSubjects.single.maskImage, isNotNull);
+
+    await controller.selectFrame(0);
+    await controller.clearMask();
+    expect(sessionOf(container).extraSubjects.single.maskImage, isNull);
+    expect(sessionOf(container).project.imageSubjects.single.maskImageName, isNull);
+
+    await controller.selectFrame(1);
+    final session = sessionOf(container);
+    expect(session.extraSubjects.single.maskImage, isNull);
+    expect(session.project.frames[1].extraPlacements.containsKey(id), isFalse);
+    expect(session.project.imageSubjects.single.maskImageName, isNull);
   });
 
   test('clearMask on a selected extra leaves the frame mask', () async {
