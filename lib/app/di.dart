@@ -14,6 +14,8 @@ import '../data/file_storage_service.dart';
 import '../data/pack_dao.dart';
 import '../domain/asset_inspector.dart';
 import '../domain/pack_validator.dart';
+import '../features/editor/animated_editor_bootstrap.dart';
+import '../features/editor/animated_editor_export_service.dart';
 import '../features/editor/editor_export_service.dart';
 import '../features/editor/segmentation_service.dart';
 import '../features/export/animated_frame_extractor.dart';
@@ -109,6 +111,24 @@ final segmentationServiceProvider = Provider<SegmentationService>(
 final editorExportServiceProvider = Provider<EditorExportService>(
   (ref) => EditorExportService(
     encoder: ref.watch(webPEncoderProvider),
+    storage: ref.watch(fileStorageServiceProvider),
+    dao: ref.watch(packDaoProvider),
+  ),
+);
+
+final animatedEditorBootstrapProvider = Provider<AnimatedEditorBootstrap>(
+  (ref) => AnimatedEditorBootstrap(
+    extractor: ref.watch(animatedFrameExtractorProvider),
+    storage: ref.watch(fileStorageServiceProvider),
+    dao: ref.watch(packDaoProvider),
+  ),
+);
+
+final animatedEditorExportServiceProvider =
+    Provider<AnimatedEditorExportService>(
+  (ref) => AnimatedEditorExportService(
+    staticExport: ref.watch(editorExportServiceProvider),
+    encoder: ref.watch(animatedWebPEncoderProvider),
     storage: ref.watch(fileStorageServiceProvider),
     dao: ref.watch(packDaoProvider),
   ),

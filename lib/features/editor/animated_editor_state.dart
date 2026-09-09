@@ -1,0 +1,790 @@
+/// Session controller for frame-by-frame animated editing.
+///
+/// Holds one decoded frame (+ mask) at a time. Selecting another frame
+/// persists the current frame's mask PNG then loads the next.
+library;
+
+import 'dart:async';
+import 'dart:math' as math;
+import 'dart:typed_data';
+import 'dart:ui' as ui;
+
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+import '../../app/di.dart';
+import '../../data/file_storage_service.dart';
+import '../../data/pack_dao.dart';
+import 'animated_editor_bootstrap.dart';
+import 'animated_editor_export_service.dart';
+import 'animated_editor_project.dart';
+import 'editor_project.dart';
+import 'editor_state.dart';
+import 'mask_ops.dart';
+import 'segmentation_service.dart';
+import 'subject_geometry.dart';
+
+/// Undo depth; the oldest entry is dropped once the stack is full.
+const int _historyLimit = 20;
+
+const double _defaultBrushRadius = 24.0;
+
+/// Brush edge feathering, in the same space as the radius handed to
+/// [bakeStroke]; capped at the radius so a small brush still reaches full
+/// coverage at its centre.
+const double _maxBrushSoftness = 2.0;
+
+/// Shown when segmentation fails in a way the engine didn't describe itself.
+const String _genericSegmentationFailure =
+    'Auto cutout failed — you can still cut out manually.';
+
+/// Shown when the engine ran but found no foreground subject.
+const String _noSubjectFoundMessage =
+    'Couldn\'t find a subject — erase the background yourself.';
+
+class AnimatedEditorArgs {
+  const AnimatedEditorArgs({
+    required this.packIdentifier,
+    required this.stickerId,
+  });
+
+  final String packIdentifier;
+  final String stickerId;
+
+  @override
+  bool operator ==(Object other) =>
+      other is AnimatedEditorArgs &&
+      other.packIdentifier == packIdentifier &&
+      other.stickerId == stickerId;
+
+  @override
+  int get hashCode => Object.hash(packIdentifier, stickerId);
+}
+
+class AnimatedEditorSession {
+  const AnimatedEditorSession({
+    required this.project,
+    required this.frameIndex,
+    required this.frameImage,
+    required this.maskImage,
+    required this.tool,
+    required this.brushMode,
+    required this.brushRadius,
+    required this.canUndo,
+    required this.canRedo,
+    required this.isSegmenting,
+    required this.isDirty,
+    required this.isSaving,
+    this.lastError,
+  });
+
+  final AnimatedEditorProject project;
+  final int frameIndex;
+  final ui.Image frameImage;
+  final ui.Image? maskImage;
+  final EditorTool tool;
+  final BrushMode brushMode;
+  final double brushRadius;
+  final bool canUndo;
+  final bool canRedo;
+  final bool isSegmenting;
+  final bool isDirty;
+  final bool isSaving;
+  final String? lastError;
+
+  SubjectAdjust get editingAdjust => project.frames[frameIndex].adjust;
+
+  OutlineSettings get editingOutline => project.outline;
+}
+
+class AnimatedEditorController extends AsyncNotifier<AnimatedEditorSession> {
+  AnimatedEditorController(this.arg);
+
+  final AnimatedEditorArgs arg;
+
+  late PackDao _dao;
+  late FileStorageService _storage;
+  late SegmentationService _segmentation;
+  late AnimatedEditorBootstrap _bootstrap;
+  late AnimatedEditorExportService _export;
+
+  AnimatedEditorProject? _project;
+  ui.Image? _frameImage;
+  ui.Image? _maskImage;
+
+  /// Live mask in the current frame's pixel space. Null = no cutout.
+  Uint8List? _mask;
+
+  int _frameIndex = 0;
+  EditorTool _tool = EditorTool.cutout;
+  BrushMode _brushMode = BrushMode.erase;
+  double _brushRadius = _defaultBrushRadius;
+  bool _isSegmenting = false;
+  bool _isDirty = false;
+  bool _isSaving = false;
+  String? _lastError;
+  bool _disposed = false;
+
+  /// Live undo/redo for [_frameIndex]. Switching frames stashes these
+  /// lists in [_historyByFrame] and swaps in the destination frame's
+  /// stacks (empty if that frame has not been edited yet).
+  List<_HistorySnapshot> _undoStack = [];
+  List<_HistorySnapshot> _redoStack = [];
+  final Map<int, _FrameHistory> _historyByFrame = {};
+
+  /// Mask mutations read-modify-write the live buffer across `await`s, so
+  /// they run one at a time in call order.
+  Future<void> _mutations = Future<void>.value();
+
+  @override
+  Future<AnimatedEditorSession> build() async {
+    _resetSessionState();
+    _dao = AnimatedEditorDeps.dao(ref);
+    _storage = AnimatedEditorDeps.storage(ref);
+    _segmentation = AnimatedEditorDeps.segmentation(ref);
+    _bootstrap = AnimatedEditorDeps.bootstrap(ref);
+    _export = AnimatedEditorDeps.export(ref);
+    ref.onDispose(_handleDispose);
+
+    final pack = await _dao.getPack(arg.packIdentifier);
+    if (pack == null) {
+      throw StateError(
+        'No sticker pack "${arg.packIdentifier}" to re-edit a sticker of',
+      );
+    }
+    final matches = pack.stickers.where(
+      (sticker) => sticker.id == arg.stickerId,
+    );
+    if (matches.isEmpty) {
+      throw StateError(
+        'No sticker "${arg.stickerId}" in pack "${arg.packIdentifier}"',
+      );
+    }
+    final sticker = matches.first;
+    final bytes = await _storage.readBytes(sticker.filePath);
+
+    _project = await _bootstrap.loadOrCreate(
+      packIdentifier: arg.packIdentifier,
+      stickerId: arg.stickerId,
+      imageBytes: bytes,
+      existingProjectJson: sticker.projectJson,
+    );
+    _frameIndex = 0;
+    await _loadFrameAssets(0);
+
+    final projectJson = sticker.projectJson;
+    _isDirty = projectJson == null || projectJson.isEmpty;
+    return _snapshot();
+  }
+
+  /// Writes the current mask PNG (if any), then loads [index]. History is
+  /// per frame: stacks are stashed and swapped, not pushed.
+  Future<void> selectFrame(int index) => _serialize(() => _selectFrame(index));
+
+  void selectTool(EditorTool tool) {
+    if (_tool == tool) return;
+    _tool = tool;
+    _publish();
+  }
+
+  void setBrushMode(BrushMode mode) {
+    if (_brushMode == mode) return;
+    _brushMode = mode;
+    _publish();
+  }
+
+  void setBrushRadius(double radius) {
+    if (!radius.isFinite || radius <= 0) {
+      throw ArgumentError.value(radius, 'radius', 'must be finite and > 0');
+    }
+    if (_brushRadius == radius) return;
+    _brushRadius = radius;
+    _publish();
+  }
+
+  /// Writes [adjust] on the current frame only. One history entry.
+  void setSubjectAdjust(SubjectAdjust adjust) {
+    _mutateProject((project) {
+      final frames = [...project.frames];
+      frames[_frameIndex] = frames[_frameIndex].copyWith(adjust: adjust);
+      return project.copyWith(frames: frames);
+    });
+  }
+
+  /// Writes the project-wide outline. One history entry (on this frame).
+  void setOutline(OutlineSettings outline) {
+    _mutateProject((project) => project.copyWith(outline: outline));
+  }
+
+  /// Bakes a finished brush stroke (512-space points) into the current
+  /// frame's mask.
+  Future<void> commitStroke(List<double> points) {
+    if (points.isEmpty || points.length.isOdd) {
+      throw ArgumentError.value(
+        points.length,
+        'points.length',
+        'must be even and >= 2 (flat x,y pairs in 512-space)',
+      );
+    }
+    for (final coordinate in points) {
+      if (!coordinate.isFinite) {
+        throw ArgumentError.value(coordinate, 'points', 'must all be finite');
+      }
+    }
+    return _serialize(() => _commitStroke(points));
+  }
+
+  /// [invertMask] on the current frame. If there is no mask yet, start
+  /// from a full-255 mask the size of the frame image.
+  Future<void> invertSelectedMask() => _serialize(
+    () => _mutateCurrentMask(
+      createIfMissing: true,
+      mutate: (mask, _, _) => invertMask(mask),
+    ),
+  );
+
+  /// [featherMask] radius 8 on the current mask. No-op (no history) if
+  /// there is no mask.
+  Future<void> featherSelectedMask() => _serialize(
+    () => _mutateCurrentMask(
+      createIfMissing: false,
+      mutate: (mask, width, height) =>
+          featherMask(mask, width, height, radius: 8),
+    ),
+  );
+
+  /// Re-runs auto segmentation on the current frame only.
+  Future<void> rerunSegmentation() => _serialize(_rerunSegmentation);
+
+  /// Clears the current frame's cutout (fully opaque / no mask).
+  Future<void> clearMask() => _serialize(_clearMask);
+
+  /// Restores the previous history entry for the current frame.
+  ///
+  /// Only the current frame's edit state, outline, and mask buffer are
+  /// applied immediately so [canUndo] / adjust are observable without
+  /// awaiting. Other frames are untouched. The mask image regenerates after.
+  void undo() {
+    if (_undoStack.isEmpty) return;
+    final entry = _undoStack.removeLast();
+    _redoStack.add(_captureHistory());
+    _applyHistorySnapshot(entry);
+    _isDirty = true;
+    _publish();
+    unawaited(_serialize(() async {
+      await _regenerateMaskImage();
+      _publish();
+    }));
+  }
+
+  /// Re-applies the next history entry for the current frame. See [undo].
+  void redo() {
+    if (_redoStack.isEmpty) return;
+    final entry = _redoStack.removeLast();
+    _undoStack.add(_captureHistory());
+    if (_undoStack.length > _historyLimit) {
+      _undoStack.removeAt(0);
+    }
+    _applyHistorySnapshot(entry);
+    _isDirty = true;
+    _publish();
+    unawaited(_serialize(() async {
+      await _regenerateMaskImage();
+      _publish();
+    }));
+  }
+
+  /// Flushes the current mask to disk, then encodes via export.
+  Future<void> save() => _serialize(_save);
+
+  // --- Frame load / switch ------------------------------------------------
+
+  Future<void> _selectFrame(int index) async {
+    final project = _requireProject();
+    if (index < 0 || index >= project.frames.length) {
+      throw RangeError.index(index, project.frames, 'index');
+    }
+    if (index == _frameIndex) return;
+
+    await _flushCurrentMask();
+    _stashCurrentHistory();
+    _frameIndex = index;
+    _restoreHistoryFor(index);
+    await _loadFrameAssets(index);
+    _publish();
+  }
+
+  /// Writes the live mask buffer to `frame_NNN_mask.png` when a cutout
+  /// exists and points that frame's [FrameEditState.maskImageName] at it.
+  /// Adjust is already on [_project]; nothing extra to persist.
+  Future<void> _flushCurrentMask() async {
+    final mask = _mask;
+    if (mask == null) return;
+    final source = _requireFrameImage();
+    final name = animatedFrameMaskAssetName(_frameIndex);
+    await _storage.saveEditorAssetBytes(
+      arg.packIdentifier,
+      arg.stickerId,
+      name,
+      await encodeRgbaToPng(_maskToRgba(mask), source.width, source.height),
+    );
+    final frames = [..._requireProject().frames];
+    if (frames[_frameIndex].maskImageName != name) {
+      frames[_frameIndex] = frames[_frameIndex].copyWith(
+        maskImageName: () => name,
+      );
+      _project = _requireProject().copyWith(frames: frames);
+    }
+  }
+
+  Future<void> _loadFrameAssets(int index) async {
+    final frame = _requireProject().frames[index];
+    final image = await _decodeImage(await _readEditorAsset(frame.sourceImageName));
+    Uint8List? mask;
+    ui.Image? maskImage;
+    final maskName = frame.maskImageName;
+    try {
+      if (maskName != null) {
+        mask = await _readMaskAsset(maskName, image);
+        maskImage = await _maskToImage(mask, image.width, image.height);
+      }
+    } catch (_) {
+      image.dispose();
+      maskImage?.dispose();
+      rethrow;
+    }
+    if (_disposed) {
+      image.dispose();
+      maskImage?.dispose();
+      return;
+    }
+    _frameImage?.dispose();
+    _maskImage?.dispose();
+    _frameImage = image;
+    _maskImage = maskImage;
+    _mask = mask;
+  }
+
+  Future<Uint8List> _readMaskAsset(String fileName, ui.Image source) async {
+    final decoded = await decodePngToRgba(await _readEditorAsset(fileName));
+    if (decoded.width != source.width || decoded.height != source.height) {
+      throw StateError(
+        'Mask asset "$fileName" is ${decoded.width}x${decoded.height} but '
+        'its source image is ${source.width}x${source.height}',
+      );
+    }
+    return maskFromDecodedRgba(decoded.rgba, decoded.width, decoded.height);
+  }
+
+  Future<Uint8List> _readEditorAsset(String fileName) async {
+    final path = await _storage.editorAssetPath(
+      arg.packIdentifier,
+      arg.stickerId,
+      fileName,
+    );
+    return _storage.readBytes(path);
+  }
+
+  Future<ui.Image> _decodeImage(Uint8List bytes) async {
+    final codec = await ui.instantiateImageCodec(bytes);
+    try {
+      final frame = await codec.getNextFrame();
+      return frame.image;
+    } finally {
+      codec.dispose();
+    }
+  }
+
+  // --- Segmentation ------------------------------------------------------
+
+  Future<void> _rerunSegmentation() async {
+    _requireFrameImage();
+    if (_isSegmenting) return;
+    if (!await _segmentation.isAvailable) return;
+
+    _lastError = null;
+    _isSegmenting = true;
+    _publish();
+    try {
+      final mask = await _segmentFrame();
+      if (_disposed) return;
+      if (mask != null) {
+        _pushHistory();
+        _mask = mask;
+        await _regenerateMaskImage();
+        _isDirty = true;
+      } else {
+        _lastError = _noSubjectFoundMessage;
+      }
+    } on SegmentationException catch (error) {
+      _lastError = error.message;
+    } catch (_) {
+      _lastError = _genericSegmentationFailure;
+    } finally {
+      _isSegmenting = false;
+      _publish();
+    }
+  }
+
+  Future<Uint8List?> _segmentFrame() async {
+    final source = _requireFrameImage();
+    final byteData = await source.toByteData(
+      format: ui.ImageByteFormat.rawStraightRgba,
+    );
+    if (byteData == null) {
+      throw const SegmentationException(
+        'engine_failed',
+        _genericSegmentationFailure,
+      );
+    }
+    final result = await _segmentation.segmentSubject(
+      byteData.buffer.asUint8List(),
+      source.width,
+      source.height,
+    );
+    if (result == null) return null;
+    if (result.width != source.width ||
+        result.height != source.height ||
+        result.mask.length != source.width * source.height) {
+      throw const SegmentationException(
+        'engine_failed',
+        _genericSegmentationFailure,
+      );
+    }
+    return Uint8List.fromList(result.mask);
+  }
+
+  // --- Mask mutations ----------------------------------------------------
+
+  Future<void> _commitStroke(List<double> points) async {
+    final source = _requireFrameImage();
+    if (_mask == null && _brushMode == BrushMode.restore) return;
+
+    final stroke = _strokeThroughGeometry(
+      points,
+      SubjectGeometry.of(_requireProject().toEditorProject(_frameIndex), source),
+    );
+    if (stroke == null) return;
+
+    final pixelCount = source.width * source.height;
+    final previous = _mask;
+    _pushHistory();
+    final next = previous == null
+        ? (Uint8List(pixelCount)..fillRange(0, pixelCount, 255))
+        : Uint8List.fromList(previous);
+    bakeStroke(
+      next,
+      source.width,
+      source.height,
+      points: stroke.points,
+      radius: stroke.radius,
+      mode: _brushMode,
+      softness: math.min(_maxBrushSoftness, stroke.radius),
+    );
+    _mask = next;
+    await _regenerateMaskImage();
+    _isDirty = true;
+    _publish();
+  }
+
+  Future<void> _clearMask() async {
+    _requireFrameImage();
+    _pushHistory();
+    _mask = null;
+    final frames = [..._requireProject().frames];
+    frames[_frameIndex] = frames[_frameIndex].copyWith(maskImageName: () => null);
+    _project = _requireProject().copyWith(frames: frames);
+    await _regenerateMaskImage();
+    _isDirty = true;
+    _publish();
+  }
+
+  /// Copy-on-write mask refine. [createIfMissing] starts from a full-255
+  /// buffer (invert); otherwise a missing mask is a no-op.
+  Future<void> _mutateCurrentMask({
+    required bool createIfMissing,
+    required void Function(Uint8List mask, int width, int height) mutate,
+  }) async {
+    final source = _requireFrameImage();
+    final previous = _mask;
+    if (previous == null && !createIfMissing) return;
+    _pushHistory();
+    final next = previous == null
+        ? (Uint8List(source.width * source.height)
+            ..fillRange(0, source.width * source.height, 255))
+        : Uint8List.fromList(previous);
+    mutate(next, source.width, source.height);
+    _mask = next;
+    await _regenerateMaskImage();
+    _isDirty = true;
+    _publish();
+  }
+
+  /// Maps a 512-space stroke onto the frame-space mask by inverting the
+  /// frozen render chain. Null when the subject transform is degenerate.
+  _SourceSpaceStroke? _strokeThroughGeometry(
+    List<double> points,
+    SubjectGeometry geometry,
+  ) {
+    if (!geometry.isInvertible) return null;
+
+    final mapped = Float64List(points.length);
+    for (var i = 0; i < points.length; i += 2) {
+      final mappedPoint = geometry.canvasToSource(
+        ui.Offset(points[i], points[i + 1]),
+      );
+      mapped[i] = mappedPoint.dx;
+      mapped[i + 1] = mappedPoint.dy;
+    }
+    return _SourceSpaceStroke(
+      mapped,
+      geometry.canvasLengthToSource(_brushRadius),
+    );
+  }
+
+  Future<void> _regenerateMaskImage() async {
+    final source = _requireFrameImage();
+    final mask = _mask;
+    final image = mask == null
+        ? null
+        : await _maskToImage(mask, source.width, source.height);
+    if (_disposed) {
+      image?.dispose();
+      return;
+    }
+    _maskImage?.dispose();
+    _maskImage = image;
+  }
+
+  Future<ui.Image> _maskToImage(Uint8List mask, int width, int height) async {
+    final buffer = await ui.ImmutableBuffer.fromUint8List(_maskToRgba(mask));
+    final descriptor = ui.ImageDescriptor.raw(
+      buffer,
+      width: width,
+      height: height,
+      pixelFormat: ui.PixelFormat.rgba8888,
+    );
+    ui.Codec? codec;
+    try {
+      codec = await descriptor.instantiateCodec();
+      final frame = await codec.getNextFrame();
+      return frame.image;
+    } finally {
+      codec?.dispose();
+      descriptor.dispose();
+      buffer.dispose();
+    }
+  }
+
+  Uint8List _maskToRgba(Uint8List mask) {
+    final rgba = Uint8List(mask.length * 4);
+    for (var i = 0; i < mask.length; i++) {
+      final base = i * 4;
+      rgba[base] = 255;
+      rgba[base + 1] = 255;
+      rgba[base + 2] = 255;
+      rgba[base + 3] = mask[i];
+    }
+    return rgba;
+  }
+
+  // --- Project mutations + history --------------------------------------
+
+  void _mutateProject(
+    AnimatedEditorProject Function(AnimatedEditorProject project) mutate,
+  ) {
+    final project = _requireProject();
+    _pushHistory();
+    _project = mutate(project);
+    _isDirty = true;
+    _publish();
+  }
+
+  void _pushHistory() {
+    _undoStack.add(_captureHistory());
+    if (_undoStack.length > _historyLimit) {
+      _undoStack.removeAt(0);
+    }
+    _redoStack.clear();
+  }
+
+  _HistorySnapshot _captureHistory() {
+    final project = _requireProject();
+    final mask = _mask;
+    return _HistorySnapshot(
+      frame: project.frames[_frameIndex],
+      outline: project.outline,
+      mask: mask == null ? null : Uint8List.fromList(mask),
+    );
+  }
+
+  void _applyHistorySnapshot(_HistorySnapshot entry) {
+    final project = _requireProject();
+    final frames = [...project.frames];
+    frames[_frameIndex] = entry.frame;
+    _project = project.copyWith(frames: frames, outline: entry.outline);
+    final mask = entry.mask;
+    _mask = mask == null ? null : Uint8List.fromList(mask);
+  }
+
+  void _stashCurrentHistory() {
+    _historyByFrame[_frameIndex] = _FrameHistory(_undoStack, _redoStack);
+  }
+
+  void _restoreHistoryFor(int index) {
+    final saved = _historyByFrame[index];
+    if (saved != null) {
+      _undoStack = saved.undo;
+      _redoStack = saved.redo;
+    } else {
+      _undoStack = [];
+      _redoStack = [];
+    }
+  }
+
+  // --- Persistence -------------------------------------------------------
+
+  Future<void> _save() async {
+    _isSaving = true;
+    _publish();
+    try {
+      await _flushCurrentMask();
+      await _export.renderAndSave(
+        packIdentifier: arg.packIdentifier,
+        stickerId: arg.stickerId,
+        project: _requireProject(),
+      );
+      _isDirty = false;
+    } finally {
+      _isSaving = false;
+      _publish();
+    }
+  }
+
+  // --- Plumbing ----------------------------------------------------------
+
+  Future<T> _serialize<T>(Future<T> Function() action) {
+    final previous = _mutations;
+    final completer = Completer<void>();
+    _mutations = completer.future;
+    return previous.then((_) => action()).whenComplete(completer.complete);
+  }
+
+  void _publish() {
+    if (_disposed) return;
+    state = AsyncValue.data(_snapshot());
+  }
+
+  AnimatedEditorSession _snapshot() {
+    return AnimatedEditorSession(
+      project: _requireProject(),
+      frameIndex: _frameIndex,
+      frameImage: _requireFrameImage(),
+      maskImage: _maskImage,
+      tool: _tool,
+      brushMode: _brushMode,
+      brushRadius: _brushRadius,
+      canUndo: _undoStack.isNotEmpty,
+      canRedo: _redoStack.isNotEmpty,
+      isSegmenting: _isSegmenting,
+      isDirty: _isDirty,
+      isSaving: _isSaving,
+      lastError: _lastError,
+    );
+  }
+
+  AnimatedEditorProject _requireProject() {
+    final project = _project;
+    if (project == null) {
+      throw StateError('The editor session has no project loaded yet');
+    }
+    return project;
+  }
+
+  ui.Image _requireFrameImage() {
+    final source = _frameImage;
+    if (source == null) {
+      throw StateError('The editor session has no frame image loaded yet');
+    }
+    return source;
+  }
+
+  void _resetSessionState() {
+    _disposed = false;
+    _frameImage?.dispose();
+    _frameImage = null;
+    _maskImage?.dispose();
+    _maskImage = null;
+    _mask = null;
+    _project = null;
+    _frameIndex = 0;
+    _undoStack = [];
+    _redoStack = [];
+    _historyByFrame.clear();
+    _tool = EditorTool.cutout;
+    _brushMode = BrushMode.erase;
+    _brushRadius = _defaultBrushRadius;
+    _isSegmenting = false;
+    _isDirty = false;
+    _isSaving = false;
+    _lastError = null;
+    _mutations = Future<void>.value();
+  }
+
+  void _handleDispose() {
+    _disposed = true;
+    _frameImage?.dispose();
+    _frameImage = null;
+    _maskImage?.dispose();
+    _maskImage = null;
+  }
+}
+
+/// One undo/redo step for the active frame only: its [FrameEditState],
+/// the project-wide [OutlineSettings], and a copy of the mask buffer.
+class _HistorySnapshot {
+  const _HistorySnapshot({
+    required this.frame,
+    required this.outline,
+    required this.mask,
+  });
+
+  final FrameEditState frame;
+  final OutlineSettings outline;
+  final Uint8List? mask;
+}
+
+/// Stashed undo/redo stacks for one frame while another is active.
+class _FrameHistory {
+  const _FrameHistory(this.undo, this.redo);
+
+  final List<_HistorySnapshot> undo;
+  final List<_HistorySnapshot> redo;
+}
+
+/// A stroke mapped into frame-pixel space, with the brush radius converted
+/// to match.
+class _SourceSpaceStroke {
+  const _SourceSpaceStroke(this.points, this.radius);
+
+  final List<double> points;
+  final double radius;
+}
+
+final animatedEditorControllerProvider = AsyncNotifierProvider.autoDispose
+    .family<
+      AnimatedEditorController,
+      AnimatedEditorSession,
+      AnimatedEditorArgs
+    >(AnimatedEditorController.new);
+
+abstract final class AnimatedEditorDeps {
+  static PackDao dao(Ref ref) => ref.read(packDaoProvider);
+  static FileStorageService storage(Ref ref) =>
+      ref.read(fileStorageServiceProvider);
+  static SegmentationService segmentation(Ref ref) =>
+      ref.read(segmentationServiceProvider);
+  static AnimatedEditorBootstrap bootstrap(Ref ref) =>
+      ref.read(animatedEditorBootstrapProvider);
+  static AnimatedEditorExportService export(Ref ref) =>
+      ref.read(animatedEditorExportServiceProvider);
+}

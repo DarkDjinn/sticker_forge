@@ -43,6 +43,7 @@ import 'package:sticker_forge/domain/models.dart';
 import 'package:sticker_forge/domain/pack_validator.dart';
 import 'package:sticker_forge/domain/sticker_specs.dart';
 import 'package:sticker_forge/features/editor/editor_screen.dart';
+import 'package:sticker_forge/features/editor/frame_editor_screen.dart';
 import 'package:sticker_forge/features/packs/pack_detail_screen.dart';
 import 'package:sticker_forge/features/packs/pack_list_screen.dart';
 import 'package:sticker_forge/features/packs/providers.dart';
@@ -819,8 +820,7 @@ void main() {
     );
 
     testWidgets(
-      'an animated pack never offers Edit sticker, since animated stickers '
-      'have no saved editor project to reopen',
+      'an animated pack offers Edit sticker and still offers Trim',
       (tester) async {
         final sticker = buildSticker(id: 'a', sortOrder: 0);
         final pack = buildPack(
@@ -836,7 +836,8 @@ void main() {
         await tester.pump(const Duration(milliseconds: 400));
 
         expect(find.text('This sticker'), findsOneWidget);
-        expect(find.widgetWithText(TextButton, 'Edit sticker'), findsNothing);
+        expect(find.widgetWithText(TextButton, 'Edit sticker'), findsOneWidget);
+        expect(find.byKey(stickerSheetTrimButton), findsOneWidget);
 
         await _endTest(tester);
       },
@@ -845,7 +846,7 @@ void main() {
 
   group('trim an animated sticker', () {
     testWidgets(
-      'an animated pack sticker sheet offers Trim and still hides Edit',
+      'an animated pack sticker sheet offers Trim and Edit',
       (tester) async {
         final sticker = buildSticker(id: 'a', sortOrder: 0);
         final pack = buildPack(
@@ -861,7 +862,7 @@ void main() {
         await tester.pump(const Duration(milliseconds: 400));
 
         expect(find.byKey(stickerSheetTrimButton), findsOneWidget);
-        expect(find.widgetWithText(TextButton, 'Edit sticker'), findsNothing);
+        expect(find.widgetWithText(TextButton, 'Edit sticker'), findsOneWidget);
 
         await _endTest(tester);
       },
@@ -1066,6 +1067,42 @@ void main() {
         await _endTest(tester);
       },
     );
+
+    testWidgets(
+      'Edit on an animated sticker opens the frame editor with the right ids',
+      (tester) async {
+        final sticker = buildSticker(id: 'a', sortOrder: 0);
+        final pack = buildPack(
+          identifier: 'p1',
+          name: 'Gifs',
+          isAnimated: true,
+          stickers: [sticker],
+        );
+
+        await _pumpDetailWithRouter(tester, pack: pack);
+
+        await tester.tap(find.byKey(const ValueKey('a')));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 400));
+
+        final edit = find.widgetWithText(TextButton, 'Edit sticker');
+        expect(edit, findsOneWidget);
+        await tester.ensureVisible(edit);
+        await tester.tap(edit);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 400));
+
+        expect(find.byType(FrameEditorScreen), findsOneWidget);
+        final editor = tester.widget<FrameEditorScreen>(
+          find.byType(FrameEditorScreen),
+        );
+        expect(editor.packIdentifier, 'p1');
+        expect(editor.stickerId, 'a');
+
+        await _resetGlobalRouterToRoot(tester);
+        await _endTest(tester);
+      },
+    );
   });
 
   group('sticker sheet metadata', () {
@@ -1228,7 +1265,7 @@ void main() {
     );
 
     testWidgets(
-      'an animated pack still offers emoji, a11y, and Save, hides Edit, '
+      'an animated pack still offers emoji, a11y, and Save, offers Edit, '
       'and uses the 255-char a11y limit',
       (tester) async {
         final sticker = buildSticker(id: 'a', sortOrder: 0);
@@ -1244,7 +1281,7 @@ void main() {
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 400));
 
-        expect(find.widgetWithText(TextButton, 'Edit sticker'), findsNothing);
+        expect(find.widgetWithText(TextButton, 'Edit sticker'), findsOneWidget);
         expect(find.byKey(stickerSheetEmojisField), findsOneWidget);
         expect(find.byKey(stickerSheetAccessibilityField), findsOneWidget);
         expect(find.byKey(stickerSheetSaveMetadata), findsOneWidget);

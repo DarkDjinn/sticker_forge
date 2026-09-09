@@ -1,0 +1,370 @@
+// Tests for AnimatedEditorController: bootstrap, per-frame adjust, frame
+// switch, mask refine, and save via the export service.
+//
+// Plain test() bodies on purpose: decoding images goes through dart:ui
+// codecs, which await real native callbacks and hang under testWidgets.
+
+import 'dart:io';
+import 'dart:typed_data';
+import 'dart:ui' as ui;
+
+import 'package:drift/native.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:sticker_forge/app/di.dart';
+import 'package:sticker_forge/data/database.dart';
+import 'package:sticker_forge/data/file_storage_service.dart';
+import 'package:sticker_forge/data/pack_dao.dart';
+import 'package:sticker_forge/domain/models.dart';
+import 'package:sticker_forge/features/editor/animated_editor_bootstrap.dart';
+import 'package:sticker_forge/features/editor/animated_editor_export_service.dart';
+import 'package:sticker_forge/features/editor/animated_editor_project.dart';
+import 'package:sticker_forge/features/editor/animated_editor_state.dart';
+import 'package:sticker_forge/features/editor/editor_export_service.dart';
+import 'package:sticker_forge/features/editor/editor_project.dart';
+import 'package:sticker_forge/features/editor/editor_state.dart';
+import 'package:sticker_forge/features/editor/mask_ops.dart';
+import 'package:sticker_forge/features/editor/segmentation_service.dart';
+import 'package:sticker_forge/features/export/animated_frame_extractor.dart';
+import 'package:sticker_forge/features/export/animated_webp_encoder.dart';
+import 'package:sticker_forge/features/export/webp_encoder.dart';
+
+class _FakeSegmentationService extends SegmentationService {
+  @override
+  Future<bool> get isAvailable async => false;
+}
+
+class _FakeBootstrap extends AnimatedEditorBootstrap {
+  _FakeBootstrap({
+    required super.storage,
+    required super.dao,
+    required this.project,
+  }) : super(extractor: const AnimatedFrameExtractor());
+
+  AnimatedEditorProject project;
+  int loadOrCreateCalls = 0;
+  String? lastExistingProjectJson;
+
+  @override
+  Future<AnimatedEditorProject> loadOrCreate({
+    required String packIdentifier,
+    required String stickerId,
+    required Uint8List imageBytes,
+    String? existingProjectJson,
+    bool persistProjectJson = false,
+  }) async {
+    loadOrCreateCalls++;
+    lastExistingProjectJson = existingProjectJson;
+    return project;
+  }
+}
+
+class _FakeExport extends AnimatedEditorExportService {
+  _FakeExport({
+    required FileStorageService storage,
+    required PackDao dao,
+  }) : this._(
+         storage: storage,
+         dao: dao,
+         staticExport: EditorExportService(
+           encoder: WebPEncoder(),
+           storage: storage,
+           dao: dao,
+         ),
+       );
+
+  _FakeExport._({
+    required super.storage,
+    required super.dao,
+    required super.staticExport,
+  }) : super(encoder: AnimatedWebPEncoder());
+
+  final calls = <({
+    String packIdentifier,
+    String stickerId,
+    AnimatedEditorProject project,
+  })>[];
+
+  @override
+  Future<Sticker> renderAndSave({
+    required String packIdentifier,
+    required String stickerId,
+    required AnimatedEditorProject project,
+  }) async {
+    calls.add((
+      packIdentifier: packIdentifier,
+      stickerId: stickerId,
+      project: project,
+    ));
+    return Sticker(
+      id: stickerId,
+      filePath: '/tmp/$stickerId.webp',
+      emojis: const [],
+      sortOrder: 0,
+    );
+  }
+}
+
+const String _packId = 'pack-1';
+const String _stickerId = 'sticker-1';
+const int _frameSide = 8;
+
+Future<Uint8List> _buildPngBytes(int width, int height) {
+  final rgba = Uint8List(width * height * 4);
+  for (var i = 0; i < width * height; i++) {
+    rgba[i * 4] = (i * 7) % 256;
+    rgba[i * 4 + 1] = (i * 13) % 256;
+    rgba[i * 4 + 2] = (i * 29) % 256;
+    rgba[i * 4 + 3] = 255;
+  }
+  return encodeRgbaToPng(rgba, width, height);
+}
+
+Future<Uint8List> _maskBytesOf(ui.Image image) async {
+  final byteData = await image.toByteData(
+    format: ui.ImageByteFormat.rawStraightRgba,
+  );
+  final rgba = byteData!.buffer.asUint8List();
+  final mask = Uint8List(rgba.length ~/ 4);
+  for (var i = 0; i < mask.length; i++) {
+    mask[i] = rgba[i * 4 + 3];
+  }
+  return mask;
+}
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
+  late Directory tempDir;
+  late AppDatabase db;
+  late FileStorageService storage;
+  late PackDao dao;
+  late Uint8List framePng;
+  late _FakeBootstrap bootstrap;
+  late _FakeExport exportService;
+  late AnimatedEditorProject twoFrameProject;
+
+  setUp(() async {
+    tempDir = Directory.systemTemp.createTempSync('sticker_forge_anim_editor_');
+    db = AppDatabase(NativeDatabase.memory());
+    storage = FileStorageService(rootProvider: () async => tempDir);
+    dao = PackDao(db);
+    framePng = await _buildPngBytes(_frameSide, _frameSide);
+
+    twoFrameProject = AnimatedEditorProject(
+      durationsMs: const [100, 100],
+      frames: [
+        FrameEditState(sourceImageName: animatedFrameAssetName(0)),
+        FrameEditState(sourceImageName: animatedFrameAssetName(1)),
+      ],
+    );
+    bootstrap = _FakeBootstrap(
+      storage: storage,
+      dao: dao,
+      project: twoFrameProject,
+    );
+    exportService = _FakeExport(storage: storage, dao: dao);
+
+    await storage.saveEditorAssetBytes(
+      _packId,
+      _stickerId,
+      animatedFrameAssetName(0),
+      framePng,
+    );
+    await storage.saveEditorAssetBytes(
+      _packId,
+      _stickerId,
+      animatedFrameAssetName(1),
+      framePng,
+    );
+
+    final stickerPath = '${tempDir.path}/$_stickerId.webp';
+    await File(stickerPath).writeAsBytes(const [1, 2, 3, 4]);
+    await dao.createPack(
+      StickerPack(
+        identifier: _packId,
+        name: 'Pack',
+        publisher: 'Me',
+        trayImagePath: '${tempDir.path}/tray.png',
+        isAnimated: true,
+        imageDataVersion: 1,
+        createdAt: DateTime.utc(2026, 1, 1),
+        updatedAt: DateTime.utc(2026, 1, 1),
+        stickers: [
+          Sticker(
+            id: _stickerId,
+            filePath: stickerPath,
+            emojis: const ['😀'],
+            sortOrder: 0,
+          ),
+        ],
+      ),
+    );
+  });
+
+  tearDown(() async {
+    await db.close();
+    if (tempDir.existsSync()) {
+      tempDir.deleteSync(recursive: true);
+    }
+  });
+
+  ProviderContainer buildContainer({SegmentationService? segmentation}) {
+    final container = ProviderContainer(
+      overrides: [
+        appDatabaseProvider.overrideWithValue(db),
+        fileStorageServiceProvider.overrideWithValue(storage),
+        segmentationServiceProvider.overrideWithValue(
+          segmentation ?? _FakeSegmentationService(),
+        ),
+        animatedEditorBootstrapProvider.overrideWithValue(bootstrap),
+        animatedEditorExportServiceProvider.overrideWithValue(exportService),
+      ],
+    );
+    addTearDown(container.dispose);
+    return container;
+  }
+
+  const args = AnimatedEditorArgs(
+    packIdentifier: _packId,
+    stickerId: _stickerId,
+  );
+
+  AnimatedEditorSession sessionOf(ProviderContainer container) {
+    return container.read(animatedEditorControllerProvider(args)).requireValue;
+  }
+
+  Future<AnimatedEditorController> openEditor(
+    ProviderContainer container,
+  ) async {
+    final provider = animatedEditorControllerProvider(args);
+    container.listen(provider, (_, _) {});
+    await container.read(provider.future);
+    return container.read(provider.notifier);
+  }
+
+  test('build with no projectJson calls loadOrCreate at frame 0 cutout', () async {
+    final container = buildContainer();
+    await openEditor(container);
+    final session = sessionOf(container);
+
+    expect(bootstrap.loadOrCreateCalls, 1);
+    expect(bootstrap.lastExistingProjectJson, isNull);
+    expect(session.frameIndex, 0);
+    expect(session.tool, EditorTool.cutout);
+    expect(session.brushMode, BrushMode.erase);
+    expect(session.brushRadius, 24.0);
+    expect(session.maskImage, isNull);
+    expect(session.isSegmenting, isFalse);
+    expect(session.project.frames, hasLength(2));
+  });
+
+  test('setSubjectAdjust is per-frame, undoable, and restores identity', () async {
+    final container = buildContainer();
+    final controller = await openEditor(container);
+
+    const graded = SubjectAdjust(brightness: 0.25, contrast: 1.2);
+    controller.setSubjectAdjust(graded);
+
+    var session = sessionOf(container);
+    expect(session.project.frames[0].adjust.brightness, 0.25);
+    expect(session.project.frames[0].adjust.contrast, 1.2);
+    expect(session.project.frames[1].adjust.isIdentity, isTrue);
+    expect(session.canUndo, isTrue);
+
+    controller.undo();
+    session = sessionOf(container);
+    expect(session.project.frames[0].adjust.isIdentity, isTrue);
+    expect(session.project.frames[1].adjust.isIdentity, isTrue);
+    expect(session.canUndo, isFalse);
+    expect(session.canRedo, isTrue);
+  });
+
+  test('undo on one frame does not revert other frames', () async {
+    final container = buildContainer();
+    final controller = await openEditor(container);
+
+    controller.setSubjectAdjust(const SubjectAdjust(brightness: 1));
+    await controller.selectFrame(1);
+    controller.setSubjectAdjust(const SubjectAdjust(brightness: -1));
+    await controller.selectFrame(0);
+    controller.undo();
+
+    final session = sessionOf(container);
+    expect(session.project.frames[0].adjust.isIdentity, isTrue);
+    expect(session.project.frames[1].adjust.brightness, -1);
+  });
+
+  test('selectFrame round-trip keeps frame 0 adjust', () async {
+    final container = buildContainer();
+    final controller = await openEditor(container);
+
+    controller.setSubjectAdjust(const SubjectAdjust(saturation: 1.5));
+    expect(sessionOf(container).project.frames[0].adjust.saturation, 1.5);
+
+    await controller.selectFrame(1);
+    var session = sessionOf(container);
+    expect(session.frameIndex, 1);
+    expect(session.project.frames[0].adjust.saturation, 1.5);
+    expect(session.project.frames[1].adjust.isIdentity, isTrue);
+
+    await controller.selectFrame(0);
+    session = sessionOf(container);
+    expect(session.frameIndex, 0);
+    expect(session.project.frames[0].adjust.saturation, 1.5);
+    expect(session.editingAdjust.saturation, 1.5);
+  });
+
+  test('feather is a no-op without a mask; invert then feather is undoable', () async {
+    final container = buildContainer();
+    final controller = await openEditor(container);
+
+    await controller.featherSelectedMask();
+    var session = sessionOf(container);
+    expect(session.maskImage, isNull);
+    expect(session.canUndo, isFalse);
+
+    await controller.invertSelectedMask();
+    session = sessionOf(container);
+    expect(session.maskImage, isNotNull);
+    expect(session.canUndo, isTrue);
+    final inverted = await _maskBytesOf(session.maskImage!);
+    expect(inverted.every((value) => value == 0), isTrue);
+
+    await controller.featherSelectedMask();
+    session = sessionOf(container);
+    expect(session.maskImage, isNotNull);
+    expect(session.canUndo, isTrue);
+
+    controller.undo();
+    await pumpEventQueue(times: 5);
+    session = sessionOf(container);
+    expect(session.maskImage, isNotNull);
+    expect(session.canUndo, isTrue);
+
+    controller.undo();
+    await pumpEventQueue(times: 5);
+    session = sessionOf(container);
+    expect(session.maskImage, isNull);
+    expect(session.canUndo, isFalse);
+  });
+
+  test('save calls renderAndSave with the current project', () async {
+    final container = buildContainer();
+    final controller = await openEditor(container);
+
+    controller.setSubjectAdjust(const SubjectAdjust(brightness: 0.4));
+    expect(sessionOf(container).isDirty, isTrue);
+
+    await controller.save();
+
+    expect(exportService.calls, hasLength(1));
+    final call = exportService.calls.single;
+    expect(call.packIdentifier, _packId);
+    expect(call.stickerId, _stickerId);
+    expect(call.project.frames[0].adjust.brightness, 0.4);
+    expect(call.project.frames[1].adjust.isIdentity, isTrue);
+    expect(sessionOf(container).isDirty, isFalse);
+    expect(sessionOf(container).isSaving, isFalse);
+  });
+}

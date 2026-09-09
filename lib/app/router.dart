@@ -7,6 +7,7 @@ import 'package:go_router/go_router.dart';
 
 import '../features/dev_gallery/gallery_screen.dart';
 import '../features/editor/editor_screen.dart';
+import '../features/editor/frame_editor_screen.dart';
 import '../features/packs/pack_detail_screen.dart';
 import '../features/packs/pack_list_screen.dart';
 import '../features/packs/pack_metadata_screen.dart';
@@ -44,6 +45,14 @@ final GoRouter appRouter = GoRouter(
         packIdentifier: state.pathParameters['id']!,
         stickerId: state.pathParameters['stickerId']!,
         initialImageBytes: state.extra as Uint8List?,
+      ),
+    ),
+    GoRoute(
+      path: '/pack/:id/frames/:stickerId',
+      name: 'frameEditor',
+      builder: (context, state) => FrameEditorScreen(
+        packIdentifier: state.pathParameters['id']!,
+        stickerId: state.pathParameters['stickerId']!,
       ),
     ),
     // Dev-only component gallery; not linked from any user-facing flow.

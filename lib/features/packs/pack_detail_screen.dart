@@ -455,19 +455,28 @@ class _PackDetailView extends ConsumerWidget {
     }
   }
 
-  /// Re-opens the editor on an already-saved sticker: same route, no picked
-  /// bytes (extra stays null) — the controller loads the sticker's
-  /// projectJson instead. See editor_screen.dart's navigation contract doc
-  /// comment.
+  /// Static packs re-open [EditorScreen] with extra null (the controller
+  /// loads `projectJson`). Animated packs open the frame editor instead.
   Future<void> _editSticker(
     BuildContext context,
     WidgetRef ref,
     Sticker sticker,
   ) async {
-    final saved = await context.pushNamed<bool>(
-      'stickerEditor',
-      pathParameters: {'id': pack.identifier, 'stickerId': sticker.id},
-    );
+    final saved = pack.isAnimated
+        ? await context.pushNamed<bool>(
+            'frameEditor',
+            pathParameters: {
+              'id': pack.identifier,
+              'stickerId': sticker.id,
+            },
+          )
+        : await context.pushNamed<bool>(
+            'stickerEditor',
+            pathParameters: {
+              'id': pack.identifier,
+              'stickerId': sticker.id,
+            },
+          );
     if (saved == true && context.mounted) {
       ref.invalidate(packValidationProvider(pack.identifier));
     }
@@ -780,7 +789,7 @@ class _StickerSheetState extends ConsumerState<_StickerSheet> {
   @override
   Widget build(BuildContext context) {
     final colors = context.colors;
-    final canEdit = !widget.isAnimated;
+    const canEdit = true;
     final previewSide = min(
       _previewMaxSide,
       MediaQuery.sizeOf(context).width * _previewWidthFraction,
