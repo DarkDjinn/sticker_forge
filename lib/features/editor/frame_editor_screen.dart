@@ -28,6 +28,10 @@ const frameEditorCutoutTool = Key('frameEditorCutoutTool');
 const frameEditorOutlineTool = Key('frameEditorOutlineTool');
 const frameEditorDrawTool = Key('frameEditorDrawTool');
 const frameEditorTransformTool = Key('frameEditorTransformTool');
+const frameEditorTrimBar = Key('frameEditorTrimBar');
+const frameEditorTrimStartSlider = Key('frameEditorTrimStartSlider');
+const frameEditorTrimEndSlider = Key('frameEditorTrimEndSlider');
+const frameEditorTrimApplyButton = Key('frameEditorTrimApplyButton');
 
 Key frameEditorFrameKey(int index) => Key('frameEditorFrame_$index');
 
@@ -117,16 +121,67 @@ class _ErrorScaffold extends StatelessWidget {
   }
 }
 
-class _FrameEditorScaffold extends ConsumerWidget {
+class _FrameEditorScaffold extends ConsumerStatefulWidget {
   const _FrameEditorScaffold({required this.args, required this.session});
 
   final AnimatedEditorArgs args;
   final AnimatedEditorSession session;
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<_FrameEditorScaffold> createState() =>
+      _FrameEditorScaffoldState();
+}
+
+class _FrameEditorScaffoldState extends ConsumerState<_FrameEditorScaffold> {
+  late int _startMs;
+  late int _endMs;
+
+  @override
+  void initState() {
+    super.initState();
+    _startMs = 0;
+    _endMs = widget.session.project.totalDurationMs;
+  }
+
+  @override
+  void didUpdateWidget(_FrameEditorScaffold oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final previous = oldWidget.session.project;
+    final next = widget.session.project;
+    if (previous.frames.length != next.frames.length ||
+        previous.totalDurationMs != next.totalDurationMs) {
+      _startMs = 0;
+      _endMs = next.totalDurationMs;
+    }
+  }
+
+  void _setStartMs(int ms) {
+    setState(() {
+      _startMs = ms.clamp(0, widget.session.project.totalDurationMs);
+    });
+  }
+
+  void _setEndMs(int ms) {
+    setState(() {
+      _endMs = ms.clamp(0, widget.session.project.totalDurationMs);
+    });
+  }
+
+  Future<void> _applyTrim(AnimatedEditorController controller) async {
+    if (widget.session.isPlaying) {
+      controller.stopPlayback();
+    }
+    await controller.applyTrim(startMs: _startMs, endMs: _endMs);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final args = widget.args;
+    final session = widget.session;
     final controller = ref.read(animatedEditorControllerProvider(args).notifier);
     final lastError = session.lastError;
+    final canApply =
+        _endMs > _startMs && !session.isSaving && !session.isPlaying;
 
     return Scaffold(
       appBar: AppBar(
@@ -189,7 +244,21 @@ class _FrameEditorScaffold extends ConsumerWidget {
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    _Timeline(session: session, controller: controller),
+                    _Timeline(
+                      session: session,
+                      controller: controller,
+                      trimStartMs: _startMs,
+                      trimEndMs: _endMs,
+                    ),
+                    _TrimBar(
+                      startMs: _startMs,
+                      endMs: _endMs,
+                      totalMs: session.project.totalDurationMs,
+                      applyEnabled: canApply,
+                      onStartChanged: _setStartMs,
+                      onEndChanged: _setEndMs,
+                      onApply: () => _applyTrim(controller),
+                    ),
                     _ImageChrome(session: session, controller: controller),
                     _ToolRail(session: session, controller: controller),
                     SizedBox(
@@ -241,16 +310,41 @@ class _SegmentingOverlay extends StatelessWidget {
   }
 }
 
+String _formatTrimSeconds(int ms) => '${(ms / 1000).toStringAsFixed(1)}s';
+
+bool _frameOverlapsPendingTrim({
+  required List<int> durationsMs,
+  required int index,
+  required int startMs,
+  required int endMs,
+}) {
+  var frameStart = 0;
+  for (var i = 0; i < index; i++) {
+    frameStart += i < durationsMs.length ? durationsMs[i] : 0;
+  }
+  final duration = index < durationsMs.length ? durationsMs[index] : 0;
+  final frameEnd = frameStart + duration;
+  return frameStart < endMs && frameEnd > startMs;
+}
+
 class _Timeline extends StatelessWidget {
-  const _Timeline({required this.session, required this.controller});
+  const _Timeline({
+    required this.session,
+    required this.controller,
+    required this.trimStartMs,
+    required this.trimEndMs,
+  });
 
   final AnimatedEditorSession session;
   final AnimatedEditorController controller;
+  final int trimStartMs;
+  final int trimEndMs;
 
   @override
   Widget build(BuildContext context) {
     final colors = context.colors;
     final frameCount = session.project.frames.length;
+    final durationsMs = session.project.durationsMs;
     return SizedBox(
       key: frameEditorTimeline,
       height: AppSizes.minTouchTarget + AppSpacing.x2,
@@ -262,21 +356,121 @@ class _Timeline extends StatelessWidget {
             const SizedBox(width: AppSpacing.x2),
         itemBuilder: (context, index) {
           final selected = index == session.frameIndex;
-          return ChoiceChip(
-            key: frameEditorFrameKey(index),
-            label: Text('${index + 1}'),
-            selected: selected,
-            showCheckmark: false,
-            side: BorderSide(
-              color: selected ? colors.accent : colors.inkMuted,
-              width: selected ? 2 : 1,
+          final overlaps = _frameOverlapsPendingTrim(
+            durationsMs: durationsMs,
+            index: index,
+            startMs: trimStartMs,
+            endMs: trimEndMs,
+          );
+          return Opacity(
+            opacity: overlaps ? 1.0 : 0.4,
+            child: ChoiceChip(
+              key: frameEditorFrameKey(index),
+              label: Text('${index + 1}'),
+              selected: selected,
+              showCheckmark: false,
+              side: BorderSide(
+                color: selected ? colors.accent : colors.inkMuted,
+                width: selected ? 2 : 1,
+              ),
+              onSelected: (_) {
+                if (session.isPlaying) controller.stopPlayback();
+                controller.selectFrame(index);
+              },
             ),
-            onSelected: (_) {
-              if (session.isPlaying) controller.stopPlayback();
-              controller.selectFrame(index);
-            },
           );
         },
+      ),
+    );
+  }
+}
+
+class _TrimBar extends StatelessWidget {
+  const _TrimBar({
+    required this.startMs,
+    required this.endMs,
+    required this.totalMs,
+    required this.applyEnabled,
+    required this.onStartChanged,
+    required this.onEndChanged,
+    required this.onApply,
+  });
+
+  final int startMs;
+  final int endMs;
+  final int totalMs;
+  final bool applyEnabled;
+  final ValueChanged<int> onStartChanged;
+  final ValueChanged<int> onEndChanged;
+  final VoidCallback onApply;
+
+  @override
+  Widget build(BuildContext context) {
+    final sliderMax = totalMs <= 0 ? 1.0 : totalMs.toDouble();
+    final startValue = startMs.toDouble().clamp(0.0, sliderMax);
+    final endValue = endMs.toDouble().clamp(0.0, sliderMax);
+    final slidersEnabled = totalMs > 0;
+    return Padding(
+      key: frameEditorTrimBar,
+      padding: const EdgeInsets.fromLTRB(
+        AppSpacing.x4,
+        AppSpacing.x1,
+        AppSpacing.x4,
+        0,
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Row(
+            children: [
+              SizedBox(
+                width: AppSpacing.x10,
+                child: Text(
+                  _formatTrimSeconds(startMs),
+                  style: Theme.of(context).textTheme.labelMedium,
+                ),
+              ),
+              Expanded(
+                child: Slider(
+                  key: frameEditorTrimStartSlider,
+                  min: 0,
+                  max: sliderMax,
+                  value: startValue,
+                  onChanged: slidersEnabled
+                      ? (value) => onStartChanged(value.round())
+                      : null,
+                ),
+              ),
+            ],
+          ),
+          Row(
+            children: [
+              SizedBox(
+                width: AppSpacing.x10,
+                child: Text(
+                  _formatTrimSeconds(endMs),
+                  style: Theme.of(context).textTheme.labelMedium,
+                ),
+              ),
+              Expanded(
+                child: Slider(
+                  key: frameEditorTrimEndSlider,
+                  min: 0,
+                  max: sliderMax,
+                  value: endValue,
+                  onChanged: slidersEnabled
+                      ? (value) => onEndChanged(value.round())
+                      : null,
+                ),
+              ),
+              TextButton(
+                key: frameEditorTrimApplyButton,
+                onPressed: applyEnabled ? onApply : null,
+                child: const Text('Apply'),
+              ),
+            ],
+          ),
+        ],
       ),
     );
   }

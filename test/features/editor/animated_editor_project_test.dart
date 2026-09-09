@@ -85,6 +85,39 @@ void main() {
     expect(decoded.imageSubjects, isEmpty);
   });
 
+  test('trimmedToRange keeps overlapping frames and extras', () {
+    final project = AnimatedEditorProject(
+      durationsMs: const [100, 100, 100, 100],
+      frames: [
+        FrameEditState(sourceImageName: animatedFrameAssetName(0)),
+        FrameEditState(sourceImageName: animatedFrameAssetName(1)),
+        FrameEditState(sourceImageName: animatedFrameAssetName(2)),
+        FrameEditState(sourceImageName: animatedFrameAssetName(3)),
+      ],
+      imageSubjects: const [
+        ImageSubject(id: 'e', sourceImageName: 'subject_e.png'),
+      ],
+    );
+    expect(project.totalDurationMs, 400);
+
+    final mid = project.trimmedToRange(startMs: 100, endMs: 300);
+    expect(mid.frames.map((f) => f.sourceImageName), [
+      'frame_001.png',
+      'frame_002.png',
+    ]);
+    expect(mid.durationsMs, [100, 100]);
+    expect(mid.imageSubjects.single.id, 'e');
+
+    expect(
+      () => project.trimmedToRange(startMs: 0, endMs: 0),
+      throwsFormatException,
+    );
+    expect(
+      () => project.trimmedToRange(startMs: 0, endMs: 50),
+      throwsFormatException,
+    );
+  });
+
   test('decode rejects static editor JSON', () {
     expect(
       () => AnimatedEditorProject.decode(

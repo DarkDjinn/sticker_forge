@@ -143,6 +143,10 @@ class AnimatedEditorController extends AsyncNotifier<AnimatedEditorSession> {
   Timer? _playTimer;
   List<ImageSubjectView> _extraSubjectViews = [];
   String? _selectedImageSubjectId;
+
+  /// Live extra masks in each extra's source-pixel space. Null value = no
+  /// cutout for that extra. Same contract as [EditorController]'s map.
+  final Map<String, Uint8List?> _extraMasks = {};
   DrawBrushKind _drawBrushKind = DrawBrushKind.pen;
   double _drawBrushWidth = defaultDrawBrushWidth;
   int _drawColorArgb = 0xFFFFFFFF;
@@ -262,24 +266,24 @@ class AnimatedEditorController extends AsyncNotifier<AnimatedEditorSession> {
     return _serialize(() => _commitStroke(points));
   }
 
-  /// [invertMask] on the current frame. If there is no mask yet, start
-  /// from a full-255 mask the size of the frame image.
+  /// [invertMask] on the selected extra, or the current frame when none
+  /// is selected. If there is no mask yet, start from a full-255 mask.
   Future<void> invertSelectedMask() {
     stopPlayback();
     return _serialize(
-      () => _mutateCurrentMask(
+      () => _mutateSelectedMask(
         createIfMissing: true,
         mutate: (mask, _, _) => invertMask(mask),
       ),
     );
   }
 
-  /// [featherMask] radius 8 on the current mask. No-op (no history) if
+  /// [featherMask] radius 8 on the selected mask. No-op (no history) if
   /// there is no mask.
   Future<void> featherSelectedMask() {
     stopPlayback();
     return _serialize(
-      () => _mutateCurrentMask(
+      () => _mutateSelectedMask(
         createIfMissing: false,
         mutate: (mask, width, height) =>
             featherMask(mask, width, height, radius: 8),
@@ -314,6 +318,7 @@ class AnimatedEditorController extends AsyncNotifier<AnimatedEditorSession> {
     _publish();
     unawaited(_serialize(() async {
       await _regenerateMaskImage();
+      await _regenerateExtraMaskImages();
       await _reloadMissingExtraViews();
       _publish();
     }));
@@ -333,6 +338,7 @@ class AnimatedEditorController extends AsyncNotifier<AnimatedEditorSession> {
     _publish();
     unawaited(_serialize(() async {
       await _regenerateMaskImage();
+      await _regenerateExtraMaskImages();
       await _reloadMissingExtraViews();
       _publish();
     }));
@@ -396,6 +402,7 @@ class AnimatedEditorController extends AsyncNotifier<AnimatedEditorSession> {
     if (_selectedImageSubjectId == id) {
       _selectedImageSubjectId = null;
     }
+    _extraMasks.remove(id);
     _disposeExtraViewById(id);
     _mutateProject((project) {
       final layers = [...project.imageSubjects];
@@ -488,6 +495,63 @@ class AnimatedEditorController extends AsyncNotifier<AnimatedEditorSession> {
     });
   }
 
+  /// Slices the live project with [AnimatedEditorProject.trimmedToRange].
+  /// Reloads frame 0, clears undo/redo, marks dirty. Does not re-extract
+  /// the saved WebP. An empty / too-short range sets [AnimatedEditorSession.lastError]
+  /// from the [FormatException] message and does not throw to the UI.
+  Future<void> applyTrim({required int startMs, required int endMs}) {
+    stopPlayback();
+    return _serialize(() => _applyTrim(startMs: startMs, endMs: endMs));
+  }
+
+  Future<void> _applyTrim({required int startMs, required int endMs}) async {
+    final project = _requireProject();
+    final AnimatedEditorProject trimmed;
+    try {
+      trimmed = project.trimmedToRange(startMs: startMs, endMs: endMs);
+    } on FormatException catch (error) {
+      _lastError = error.message;
+      _publish();
+      return;
+    }
+
+    if (_isFullRangeNoOp(project, trimmed)) {
+      return;
+    }
+
+    await _flushCurrentMask();
+    if (_disposed) return;
+    _project = _requireProject().trimmedToRange(
+      startMs: startMs,
+      endMs: endMs,
+    );
+    _frameIndex = 0;
+    _undoStack = [];
+    _redoStack = [];
+    _historyByFrame.clear();
+    await _loadFrameAssets(0);
+    if (_disposed) return;
+    _isDirty = true;
+    _lastError = null;
+    _publish();
+  }
+
+  /// True when every frame survives with the same durations — a full-range
+  /// trim that must not wipe history or jump frames.
+  bool _isFullRangeNoOp(
+    AnimatedEditorProject current,
+    AnimatedEditorProject trimmed,
+  ) {
+    if (current.frames.length != trimmed.frames.length) return false;
+    if (current.durationsMs.length != trimmed.durationsMs.length) {
+      return false;
+    }
+    for (var i = 0; i < current.durationsMs.length; i++) {
+      if (current.durationsMs[i] != trimmed.durationsMs[i]) return false;
+    }
+    return true;
+  }
+
   void _cancelPlayTimer() {
     _playTimer?.cancel();
     _playTimer = null;
@@ -558,6 +622,48 @@ class AnimatedEditorController extends AsyncNotifier<AnimatedEditorSession> {
         maskImageName: () => name,
       );
       _project = _requireProject().copyWith(frames: frames);
+    }
+  }
+
+  /// Writes every non-null extra mask to `subject_{id}_mask.png` and
+  /// fills in [ImageSubject.maskImageName] when it is missing. Frame
+  /// [_flushCurrentMask] stays frame-only.
+  Future<void> _flushExtraMasks() async {
+    var extras = _requireProject().imageSubjects;
+    var changed = false;
+    for (final extra in extras) {
+      final extraMask = _extraMasks[extra.id];
+      if (extraMask == null) continue;
+      ImageSubjectView? view;
+      for (final row in _extraSubjectViews) {
+        if (row.subject.id == extra.id) {
+          view = row;
+          break;
+        }
+      }
+      if (view == null) continue;
+      final name = extra.maskImageName ?? 'subject_${extra.id}_mask.png';
+      await _storage.saveEditorAssetBytes(
+        arg.packIdentifier,
+        arg.stickerId,
+        name,
+        await encodeRgbaToPng(
+          _maskToRgba(extraMask),
+          view.sourceImage.width,
+          view.sourceImage.height,
+        ),
+      );
+      if (extra.maskImageName != name) {
+        extras = [
+          for (final row in extras)
+            row.id == extra.id ? row.copyWith(maskImageName: () => name) : row,
+        ];
+        changed = true;
+      }
+    }
+    if (changed) {
+      _project = _requireProject().copyWith(imageSubjects: extras);
+      _syncExtraViewsWithProject();
     }
   }
 
@@ -653,16 +759,23 @@ class AnimatedEditorController extends AsyncNotifier<AnimatedEditorSession> {
     if (_isSegmenting) return;
     if (!await _segmentation.isAvailable) return;
 
+    final extra = _selectedExtraView();
     _lastError = null;
     _isSegmenting = true;
     _publish();
     try {
-      final mask = await _segmentFrame();
+      final mask = extra == null
+          ? await _segmentFrame()
+          : await _segmentImage(extra.sourceImage);
       if (_disposed) return;
       if (mask != null) {
         _pushHistory();
-        _mask = mask;
-        await _regenerateMaskImage();
+        if (extra == null) {
+          _mask = mask;
+          await _regenerateMaskImage();
+        } else {
+          await _applyExtraMask(extra.subject.id, mask);
+        }
         _isDirty = true;
       } else {
         _lastError = _noSubjectFoundMessage;
@@ -735,6 +848,7 @@ class AnimatedEditorController extends AsyncNotifier<AnimatedEditorSession> {
     );
     _selectedImageSubjectId = id;
     _tool = EditorTool.transform;
+    _extraMasks[id] = null;
     _extraSubjectViews = [
       ..._extraSubjectViews,
       ImageSubjectView(subject: subject, sourceImage: image, maskImage: null),
@@ -763,6 +877,7 @@ class AnimatedEditorController extends AsyncNotifier<AnimatedEditorSession> {
                 row.id == id ? masked : row,
             ],
           );
+          _extraMasks[id] = mask;
           final maskImage = await _maskToImage(mask, image.width, image.height);
           if (_disposed) {
             maskImage.dispose();
@@ -796,6 +911,12 @@ class AnimatedEditorController extends AsyncNotifier<AnimatedEditorSession> {
   // --- Mask mutations ----------------------------------------------------
 
   Future<void> _commitStroke(List<double> points) async {
+    final extra = _selectedExtraView();
+    if (extra != null) {
+      await _commitExtraStroke(extra, points);
+      return;
+    }
+
     final source = _requireFrameImage();
     if (_mask == null && _brushMode == BrushMode.restore) return;
 
@@ -826,24 +947,83 @@ class AnimatedEditorController extends AsyncNotifier<AnimatedEditorSession> {
     _publish();
   }
 
+  Future<void> _commitExtraStroke(
+    ImageSubjectView extra,
+    List<double> points,
+  ) async {
+    final previous = _extraMasks[extra.subject.id];
+    if (previous == null && _brushMode == BrushMode.restore) return;
+
+    final geometry = SubjectGeometry(
+      sourceWidth: extra.sourceImage.width,
+      sourceHeight: extra.sourceImage.height,
+      cropRect: extra.subject.cropRect,
+      transform: extra.subject.transform,
+    );
+    final stroke = _strokeThroughGeometry(points, geometry);
+    if (stroke == null) return;
+
+    final pixelCount = extra.sourceImage.width * extra.sourceImage.height;
+    _pushHistory();
+    final next = previous == null
+        ? (Uint8List(pixelCount)..fillRange(0, pixelCount, 255))
+        : Uint8List.fromList(previous);
+    bakeStroke(
+      next,
+      extra.sourceImage.width,
+      extra.sourceImage.height,
+      points: stroke.points,
+      radius: stroke.radius,
+      mode: _brushMode,
+      softness: math.min(_maxBrushSoftness, stroke.radius),
+    );
+    await _applyExtraMask(extra.subject.id, next);
+    _isDirty = true;
+    _publish();
+  }
+
   Future<void> _clearMask() async {
     _requireFrameImage();
+    final extra = _selectedExtraSubject();
     _pushHistory();
-    _mask = null;
-    final frames = [..._requireProject().frames];
-    frames[_frameIndex] = frames[_frameIndex].copyWith(maskImageName: () => null);
-    _project = _requireProject().copyWith(frames: frames);
-    await _regenerateMaskImage();
+    if (extra == null) {
+      _mask = null;
+      final frames = [..._requireProject().frames];
+      frames[_frameIndex] = frames[_frameIndex].copyWith(
+        maskImageName: () => null,
+      );
+      _project = _requireProject().copyWith(frames: frames);
+      await _regenerateMaskImage();
+    } else {
+      await _applyExtraMask(extra.id, null);
+    }
     _isDirty = true;
     _publish();
   }
 
   /// Copy-on-write mask refine. [createIfMissing] starts from a full-255
   /// buffer (invert); otherwise a missing mask is a no-op.
-  Future<void> _mutateCurrentMask({
+  Future<void> _mutateSelectedMask({
     required bool createIfMissing,
     required void Function(Uint8List mask, int width, int height) mutate,
   }) async {
+    final extra = _selectedExtraView();
+    if (extra != null) {
+      final previous = _extraMasks[extra.subject.id];
+      if (previous == null && !createIfMissing) return;
+      final width = extra.sourceImage.width;
+      final height = extra.sourceImage.height;
+      _pushHistory();
+      final next = previous == null
+          ? (Uint8List(width * height)..fillRange(0, width * height, 255))
+          : Uint8List.fromList(previous);
+      mutate(next, width, height);
+      await _applyExtraMask(extra.subject.id, next);
+      _isDirty = true;
+      _publish();
+      return;
+    }
+
     final source = _requireFrameImage();
     final previous = _mask;
     if (previous == null && !createIfMissing) return;
@@ -857,6 +1037,59 @@ class AnimatedEditorController extends AsyncNotifier<AnimatedEditorSession> {
     await _regenerateMaskImage();
     _isDirty = true;
     _publish();
+  }
+
+  /// Writes [mask] into the extra's live buffer and view. A null mask
+  /// clears the cutout. Updates [ImageSubject.maskImageName] when the
+  /// first mask appears or when the cutout is cleared. Does not push
+  /// history — callers push first. Looks up the view by id because
+  /// animated views can be a subset of project extras.
+  Future<void> _applyExtraMask(String id, Uint8List? mask) async {
+    _extraMasks[id] = mask;
+    final subject = _requireProject().imageSubjects[_requireImageSubjectIndex(id)];
+    final named = mask == null
+        ? subject.copyWith(maskImageName: () => null)
+        : subject.maskImageName == null
+        ? subject.copyWith(maskImageName: () => 'subject_${id}_mask.png')
+        : subject;
+    if (!identical(named, subject)) {
+      _project = _requireProject().copyWith(
+        imageSubjects: [
+          for (final row in _requireProject().imageSubjects)
+            row.id == id ? named : row,
+        ],
+      );
+    }
+    ImageSubjectView? view;
+    for (final row in _extraSubjectViews) {
+      if (row.subject.id == id) {
+        view = row;
+        break;
+      }
+    }
+    if (view == null) return;
+    final maskImage = mask == null
+        ? null
+        : await _maskToImage(
+            mask,
+            view.sourceImage.width,
+            view.sourceImage.height,
+          );
+    if (_disposed) {
+      maskImage?.dispose();
+      return;
+    }
+    view.maskImage?.dispose();
+    _extraSubjectViews = [
+      for (final row in _extraSubjectViews)
+        row.subject.id == id
+            ? ImageSubjectView(
+                subject: named,
+                sourceImage: row.sourceImage,
+                maskImage: maskImage,
+              )
+            : row,
+    ];
   }
 
   /// Maps a 512-space stroke onto the frame-space mask by inverting the
@@ -893,6 +1126,39 @@ class AnimatedEditorController extends AsyncNotifier<AnimatedEditorSession> {
     }
     _maskImage?.dispose();
     _maskImage = image;
+  }
+
+  /// Rebuilds each extra view's [ImageSubjectView.maskImage] from the live
+  /// [_extraMasks] buffer so undo/redo cannot leave a stale decoded mask.
+  Future<void> _regenerateExtraMaskImages() async {
+    for (var i = 0; i < _extraSubjectViews.length; i++) {
+      final view = _extraSubjectViews[i];
+      final id = view.subject.id;
+      if (!_extraMasks.containsKey(id)) continue;
+      final mask = _extraMasks[id];
+      final maskImage = mask == null
+          ? null
+          : await _maskToImage(
+              mask,
+              view.sourceImage.width,
+              view.sourceImage.height,
+            );
+      if (_disposed) {
+        maskImage?.dispose();
+        return;
+      }
+      view.maskImage?.dispose();
+      _extraSubjectViews = [
+        for (var j = 0; j < _extraSubjectViews.length; j++)
+          j == i
+              ? ImageSubjectView(
+                  subject: _extraSubjectViews[j].subject,
+                  sourceImage: _extraSubjectViews[j].sourceImage,
+                  maskImage: maskImage,
+                )
+              : _extraSubjectViews[j],
+      ];
+    }
   }
 
   Future<ui.Image> _maskToImage(Uint8List mask, int width, int height) async {
@@ -957,6 +1223,12 @@ class AnimatedEditorController extends AsyncNotifier<AnimatedEditorSession> {
       outline: project.outline,
       mask: mask == null ? null : Uint8List.fromList(mask),
       imageSubjects: List<ImageSubject>.from(project.imageSubjects),
+      extraMasks: {
+        for (final entry in _extraMasks.entries)
+          entry.key: entry.value == null
+              ? null
+              : Uint8List.fromList(entry.value!),
+      },
     );
   }
 
@@ -971,6 +1243,12 @@ class AnimatedEditorController extends AsyncNotifier<AnimatedEditorSession> {
     );
     final mask = entry.mask;
     _mask = mask == null ? null : Uint8List.fromList(mask);
+    _extraMasks
+      ..clear()
+      ..addAll({
+        for (final row in entry.extraMasks.entries)
+          row.key: row.value == null ? null : Uint8List.fromList(row.value!),
+      });
     _syncExtraViewsWithProject();
   }
 
@@ -996,6 +1274,7 @@ class AnimatedEditorController extends AsyncNotifier<AnimatedEditorSession> {
     _publish();
     try {
       await _flushCurrentMask();
+      await _flushExtraMasks();
       await _export.renderAndSave(
         packIdentifier: arg.packIdentifier,
         stickerId: arg.stickerId,
@@ -1097,14 +1376,25 @@ class AnimatedEditorController extends AsyncNotifier<AnimatedEditorSession> {
     ui.Image? maskImage;
     try {
       source = await _decodeImage(await _readEditorAsset(subject.sourceImageName));
-      final maskName = subject.maskImageName;
-      if (maskName != null) {
-        try {
-          final mask = await _readMaskAsset(maskName, source);
-          maskImage = await _maskToImage(mask, source.width, source.height);
-        } catch (_) {
-          // Source exists; a missing mask still shows the extra.
+      Uint8List? mask;
+      if (_extraMasks.containsKey(subject.id)) {
+        mask = _extraMasks[subject.id];
+      } else {
+        final maskName = subject.maskImageName;
+        if (maskName != null) {
+          try {
+            mask = await _readMaskAsset(maskName, source);
+            _extraMasks[subject.id] = mask;
+          } catch (_) {
+            // Source exists; a missing mask still shows the extra.
+          }
         }
+        if (!_extraMasks.containsKey(subject.id)) {
+          _extraMasks[subject.id] = null;
+        }
+      }
+      if (mask != null) {
+        maskImage = await _maskToImage(mask, source.width, source.height);
       }
       return ImageSubjectView(
         subject: subject,
@@ -1215,6 +1505,7 @@ class AnimatedEditorController extends AsyncNotifier<AnimatedEditorSession> {
     _lastError = null;
     _isPlaying = false;
     _disposeExtraViews();
+    _extraMasks.clear();
     _selectedImageSubjectId = null;
     _drawBrushKind = DrawBrushKind.pen;
     _drawBrushWidth = defaultDrawBrushWidth;
@@ -1239,6 +1530,25 @@ class AnimatedEditorController extends AsyncNotifier<AnimatedEditorSession> {
     _maskImage?.dispose();
     _maskImage = null;
     _disposeExtraViews();
+    _extraMasks.clear();
+  }
+
+  ImageSubjectView? _selectedExtraView() {
+    final id = _selectedImageSubjectId;
+    if (id == null) return null;
+    for (final view in _extraSubjectViews) {
+      if (view.subject.id == id) return view;
+    }
+    return null;
+  }
+
+  ImageSubject? _selectedExtraSubject() {
+    final id = _selectedImageSubjectId;
+    if (id == null) return null;
+    for (final row in _requireProject().imageSubjects) {
+      if (row.id == id) return row;
+    }
+    return null;
   }
 }
 
@@ -1250,12 +1560,14 @@ class _HistorySnapshot {
     required this.outline,
     required this.mask,
     required this.imageSubjects,
+    required this.extraMasks,
   });
 
   final FrameEditState frame;
   final OutlineSettings outline;
   final Uint8List? mask;
   final List<ImageSubject> imageSubjects;
+  final Map<String, Uint8List?> extraMasks;
 }
 
 /// Stashed undo/redo stacks for one frame while another is active.

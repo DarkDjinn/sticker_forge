@@ -6,7 +6,9 @@
 library;
 
 import 'dart:convert';
+import 'dart:math' as math;
 
+import '../../domain/sticker_specs.dart';
 import 'editor_project.dart';
 
 /// JSON `kind` for [AnimatedEditorProject.encode].
@@ -126,6 +128,52 @@ class AnimatedEditorProject {
   /// [toEditorProject] so [EditorExportService.renderRgba] paints them
   /// without export-service changes.
   final List<ImageSubject> imageSubjects;
+
+  /// Sum of [durationsMs]. Used by in-editor trim sliders.
+  int get totalDurationMs =>
+      durationsMs.fold<int>(0, (sum, duration) => sum + duration);
+
+  /// Inclusive [startMs], exclusive [endMs], same overlap rules as
+  /// `sliceExtractedAnimation`. Keeps extras/outline. Throws
+  /// [FormatException] when the range is empty or fewer than 2 frames
+  /// survive (`trim_empty` / `trim_too_short` in the message).
+  AnimatedEditorProject trimmedToRange({
+    required int startMs,
+    required int endMs,
+  }) {
+    final totalMs = totalDurationMs;
+    final clampedStart = _clampToTimeline(startMs, totalMs);
+    final clampedEnd = _clampToTimeline(endMs, totalMs);
+    if (clampedStart >= clampedEnd) {
+      throw const FormatException(
+        'trim_empty: Pick a start before the end',
+      );
+    }
+
+    final keptFrames = <FrameEditState>[];
+    final keptDurations = <int>[];
+    var frameStart = 0;
+    for (var i = 0; i < durationsMs.length; i++) {
+      final duration = durationsMs[i];
+      final frameEnd = frameStart + duration;
+      final overlapStart = math.max(frameStart, clampedStart);
+      final overlapEnd = math.min(frameEnd, clampedEnd);
+      final overlap = overlapEnd - overlapStart;
+      if (overlap >= StickerSpecs.minAnimationFrameMs) {
+        keptFrames.add(frames[i]);
+        keptDurations.add(overlap);
+      }
+      frameStart = frameEnd;
+    }
+
+    if (keptFrames.length < 2) {
+      throw const FormatException(
+        'trim_too_short: That trim is too short — leave at least two frames',
+      );
+    }
+
+    return copyWith(durationsMs: keptDurations, frames: keptFrames);
+  }
 
   AnimatedEditorProject copyWith({
     List<int>? durationsMs,
@@ -247,4 +295,10 @@ class AnimatedEditorProject {
       imageSubjects: imageSubjects,
     );
   }
+}
+
+int _clampToTimeline(int ms, int totalMs) {
+  if (ms < 0) return 0;
+  if (ms > totalMs) return totalMs;
+  return ms;
 }

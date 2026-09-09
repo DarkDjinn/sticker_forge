@@ -484,4 +484,104 @@ void main() {
     controller.clearDrawStrokes();
     expect(sessionOf(container).canUndo, isFalse);
   });
+
+  test('a stroke on a selected extra does not change the frame mask', () async {
+    final container = buildContainer();
+    final controller = await openEditor(container);
+
+    await controller.invertSelectedMask();
+    final invertedFrame = await _maskBytesOf(sessionOf(container).maskImage!);
+
+    final png = await _buildPngBytes(4, 4);
+    await controller.addImageSubject(png);
+    expect(sessionOf(container).selectedImageSubjectId, isNotNull);
+
+    controller.setBrushRadius(128);
+    await controller.commitStroke([256.0, 256.0, 256.0, 256.0]);
+
+    var session = sessionOf(container);
+    expect(await _maskBytesOf(session.maskImage!), invertedFrame);
+    expect(session.extraSubjects.single.maskImage, isNotNull);
+
+    controller.undo();
+    await pumpEventQueue(times: 5);
+    session = sessionOf(container);
+    expect(session.extraSubjects.single.maskImage, isNull);
+    expect(await _maskBytesOf(session.maskImage!), invertedFrame);
+  });
+
+  test('clearMask on a selected extra leaves the frame mask', () async {
+    final container = buildContainer();
+    final controller = await openEditor(container);
+
+    await controller.invertSelectedMask();
+    expect(sessionOf(container).maskImage, isNotNull);
+
+    await controller.addImageSubject(await _buildPngBytes(4, 4));
+    await controller.clearMask();
+    expect(sessionOf(container).maskImage, isNotNull);
+
+    controller.selectImageSubject(null);
+    await controller.clearMask();
+    expect(sessionOf(container).maskImage, isNull);
+  });
+
+  test('applyTrim slices live frames, jumps to 0, and clears history', () async {
+    await storage.saveEditorAssetBytes(
+      _packId,
+      _stickerId,
+      animatedFrameAssetName(2),
+      framePng,
+    );
+    await storage.saveEditorAssetBytes(
+      _packId,
+      _stickerId,
+      animatedFrameAssetName(3),
+      framePng,
+    );
+    bootstrap.project = AnimatedEditorProject(
+      durationsMs: const [100, 100, 100, 100],
+      frames: [
+        FrameEditState(sourceImageName: animatedFrameAssetName(0)),
+        FrameEditState(sourceImageName: animatedFrameAssetName(1)),
+        FrameEditState(sourceImageName: animatedFrameAssetName(2)),
+        FrameEditState(sourceImageName: animatedFrameAssetName(3)),
+      ],
+    );
+
+    final container = buildContainer();
+    final controller = await openEditor(container);
+    controller.setSubjectAdjust(const SubjectAdjust(brightness: 0.5));
+    expect(sessionOf(container).canUndo, isTrue);
+
+    await controller.applyTrim(startMs: 100, endMs: 300);
+
+    final session = sessionOf(container);
+    expect(
+      session.project.frames.map((frame) => frame.sourceImageName),
+      [animatedFrameAssetName(1), animatedFrameAssetName(2)],
+    );
+    expect(session.project.frames, hasLength(2));
+    expect(session.frameIndex, 0);
+    expect(session.isDirty, isTrue);
+    expect(session.canUndo, isFalse);
+    expect(session.lastError, isNull);
+  });
+
+  test('applyTrim on an empty range sets lastError and keeps frames', () async {
+    final container = buildContainer();
+    final controller = await openEditor(container);
+    controller.setSubjectAdjust(const SubjectAdjust(brightness: 0.5));
+
+    await controller.applyTrim(startMs: 0, endMs: 0);
+
+    final session = sessionOf(container);
+    expect(session.lastError, contains('Pick a start'));
+    expect(session.project.frames, hasLength(2));
+    expect(session.project.frames[0].sourceImageName, animatedFrameAssetName(0));
+    expect(session.project.frames[1].sourceImageName, animatedFrameAssetName(1));
+    expect(session.project.frames[0].adjust.brightness, 0.5);
+    expect(session.canUndo, isTrue);
+    expect(session.frameIndex, 0);
+  });
 }

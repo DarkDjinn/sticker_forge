@@ -94,6 +94,7 @@ class _FakeAnimatedEditorController extends AnimatedEditorController {
   final addedDrawStrokes = <DrawStroke>[];
   int clearDrawStrokesCalls = 0;
   int stopPlaybackCalls = 0;
+  final applyTrimCalls = <({int startMs, int endMs})>[];
 
   void _emit(AnimatedEditorSession next) {
     _session = next;
@@ -289,6 +290,28 @@ class _FakeAnimatedEditorController extends AnimatedEditorController {
   Future<void> save() async {
     saveCalls++;
   }
+
+  @override
+  Future<void> applyTrim({required int startMs, required int endMs}) async {
+    applyTrimCalls.add((startMs: startMs, endMs: endMs));
+    if (endMs <= startMs) return;
+    try {
+      final trimmed = _session.project.trimmedToRange(
+        startMs: startMs,
+        endMs: endMs,
+      );
+      _emit(
+        _copy(
+          project: trimmed,
+          frameIndex: 0,
+          isDirty: true,
+          isPlaying: false,
+        ),
+      );
+    } on FormatException {
+      // Record the call; leave frames in place when the range is invalid.
+    }
+  }
 }
 
 class _Harness {
@@ -479,6 +502,94 @@ void main() {
     await tester.pump();
 
     expect(harness.controller.saveCalls, 1);
+
+    await _endTest(tester);
+  });
+
+  testWidgets(
+    'trim bar sits under the timeline with full-range sliders and Apply',
+    (tester) async {
+      await _pumpFrameEditor(tester, frameImage: frameImage);
+
+      expect(find.byKey(frameEditorTrimBar), findsOneWidget);
+      expect(find.byKey(frameEditorTrimStartSlider), findsOneWidget);
+      expect(find.byKey(frameEditorTrimEndSlider), findsOneWidget);
+      expect(find.byKey(frameEditorTrimApplyButton), findsOneWidget);
+
+      final startSlider = tester.widget<Slider>(
+        find.byKey(frameEditorTrimStartSlider),
+      );
+      final endSlider = tester.widget<Slider>(
+        find.byKey(frameEditorTrimEndSlider),
+      );
+      expect(startSlider.value, 0);
+      expect(endSlider.value, 200);
+      expect(startSlider.max, 200);
+      expect(endSlider.max, 200);
+      expect(find.text('0.0s'), findsOneWidget);
+      expect(find.text('0.2s'), findsOneWidget);
+
+      final timelineIndex = tester.getTopLeft(find.byKey(frameEditorTimeline)).dy;
+      final trimIndex = tester.getTopLeft(find.byKey(frameEditorTrimBar)).dy;
+      final addImageIndex = tester
+          .getTopLeft(find.byKey(const Key('editorAddImageButton')))
+          .dy;
+      expect(timelineIndex, lessThan(trimIndex));
+      expect(trimIndex, lessThan(addImageIndex));
+
+      await _endTest(tester);
+    },
+  );
+
+  testWidgets('Apply with a narrowed range calls applyTrim', (tester) async {
+    final harness = await _pumpFrameEditor(tester, frameImage: frameImage);
+
+    final startSlider = tester.widget<Slider>(
+      find.byKey(frameEditorTrimStartSlider),
+    );
+    startSlider.onChanged!(50);
+    await tester.pump();
+
+    await tester.tap(find.byKey(frameEditorTrimApplyButton));
+    await tester.pump();
+
+    expect(harness.controller.applyTrimCalls, hasLength(1));
+    final call = harness.controller.applyTrimCalls.single;
+    expect(call.startMs, 50);
+    expect(call.endMs, 200);
+    expect(call.endMs, greaterThan(call.startMs));
+
+    await _endTest(tester);
+  });
+
+  testWidgets('timeline chips outside the pending trim range are dimmed', (
+    tester,
+  ) async {
+    await _pumpFrameEditor(tester, frameImage: frameImage);
+
+    final startSlider = tester.widget<Slider>(
+      find.byKey(frameEditorTrimStartSlider),
+    );
+    startSlider.onChanged!(150);
+    await tester.pump();
+
+    final dimmed = tester.widget<Opacity>(
+      find.ancestor(
+        of: find.byKey(frameEditorFrameKey(0)),
+        matching: find.byType(Opacity),
+      ),
+    );
+    final kept = tester.widget<Opacity>(
+      find.ancestor(
+        of: find.byKey(frameEditorFrameKey(1)),
+        matching: find.byType(Opacity),
+      ),
+    );
+    expect(dimmed.opacity, 0.4);
+    expect(kept.opacity, 1.0);
+
+    await tester.tap(find.byKey(frameEditorFrameKey(0)));
+    await tester.pump();
 
     await _endTest(tester);
   });
