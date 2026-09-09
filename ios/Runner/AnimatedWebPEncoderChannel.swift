@@ -119,6 +119,7 @@ enum AnimatedWebPEncoderChannel {
   /// `WebPAnimEncoderOptionsInit` -> `anim_params.loop_count = 0` ->
   /// `WebPAnimEncoderNew` -> per frame: `WebPConfigInit`, `config.quality`,
   /// `WebPValidateConfig`, `WebPPictureInit`, `use_argb = 1`,
+  /// (frame 0: copy + pin transparent opposite corners to RGBA 0,0,0,1)
   /// `WebPPictureImportRGBA`, `WebPAnimEncoderAdd(enc, &pic, timestampMs,
   /// &config)`, `WebPPictureFree` -> flush with a trailing
   /// `WebPAnimEncoderAdd(enc, nil, endTimestampMs, nil)` -> `WebPDataInit`
@@ -160,11 +161,37 @@ enum AnimatedWebPEncoderChannel {
       pic.height = Int32(height)
       pic.use_argb = 1
 
-      let imported: Int32 = frameData.withUnsafeBytes { rawBuffer in
-        guard let baseAddress = rawBuffer.bindMemory(to: UInt8.self).baseAddress else {
-          return 0
+      let imported: Int32
+      if index == 0 {
+        var pinned = Data(frameData)
+        imported = pinned.withUnsafeMutableBytes { rawBuffer in
+          guard let bytes = rawBuffer.bindMemory(to: UInt8.self).baseAddress else {
+            return 0
+          }
+          // Pixel (0,0): pin fully transparent corner to RGBA (0,0,0,1).
+          if bytes[3] == 0 {
+            bytes[0] = 0
+            bytes[1] = 0
+            bytes[2] = 0
+            bytes[3] = 1
+          }
+          // Pixel (width-1, height-1).
+          let lastAlpha = ((width * height) - 1) * 4 + 3
+          if bytes[lastAlpha] == 0 {
+            bytes[lastAlpha - 3] = 0
+            bytes[lastAlpha - 2] = 0
+            bytes[lastAlpha - 1] = 0
+            bytes[lastAlpha] = 1
+          }
+          return WebPPictureImportRGBA(&pic, bytes, Int32(width * 4))
         }
-        return WebPPictureImportRGBA(&pic, baseAddress, Int32(width * 4))
+      } else {
+        imported = frameData.withUnsafeBytes { rawBuffer in
+          guard let baseAddress = rawBuffer.bindMemory(to: UInt8.self).baseAddress else {
+            return 0
+          }
+          return WebPPictureImportRGBA(&pic, baseAddress, Int32(width * 4))
+        }
       }
       guard imported != 0 else {
         WebPPictureFree(&pic)

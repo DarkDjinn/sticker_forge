@@ -12,8 +12,9 @@
 ///   contract in webp_encoder.dart. libwebp's WebPPictureImportRGBA takes
 ///   straight input on both platforms.
 /// - returns:  Uint8List — a complete animated WebP (VP8X+ANIM+ANMF),
-///   loop count 0 (infinite), every frame a full-canvas frame as produced
-///   by WebPAnimEncoder (frame 1 is always a complete keyframe).
+///   loop count 0 (infinite). The first ANMF must sit at (0,0) and cover
+///   the VP8X canvas (WhatsApp first-frame rule). libwebp crops frame 0
+///   to visible pixels unless [pinFirstAnimatedFrameToCanvas] runs first.
 /// - errors:   PlatformException codes 'bad_input' (malformed args) and
 ///   'encode_failed' (libwebp failure; message carries the libwebp error).
 ///
@@ -31,6 +32,7 @@ library;
 // Constructor exposes public named params mapped onto private fields.
 // ignore_for_file: prefer_initializing_formals
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
 import '../../domain/asset_inspector.dart';
@@ -123,7 +125,18 @@ class AnimatedWebPEncoder {
       qualityLadder: qualityLadder,
     );
 
-    var currentFrames = frames;
+    // Pin frame 0 so libwebp cannot crop the first ANMF. Remaining frames
+    // stay unmodified (same instances). Halving keeps index 0 first.
+    final pinnedFrames = <Uint8List>[
+      pinFirstAnimatedFrameToCanvas(
+        frames.first,
+        width: width,
+        height: height,
+      ),
+      ...frames.skip(1),
+    ];
+
+    var currentFrames = pinnedFrames;
     var currentDurationsMs = durationsMs;
 
     for (var halvings = 0; halvings <= maxFpsHalvings; halvings++) {
@@ -307,7 +320,45 @@ class AnimatedWebPEncoder {
             '${width}x$height — try again',
       );
     }
+    final animation = info.animation;
+    if (animation == null || !animation.firstFrameCoversCanvas) {
+      throw const AnimatedWebpEncodeException(
+        'verify_failed',
+        'The first frame must be the complete image — try again',
+      );
+    }
   }
+}
+
+/// Copies [frame] and sets opposite corners to `(0,0,0,1)` when those
+/// pixels are fully transparent so libwebp cannot shrink the first ANMF.
+/// Does not mutate [frame]. [frame] must be `width * height * 4` RGBA.
+@visibleForTesting
+Uint8List pinFirstAnimatedFrameToCanvas(
+  Uint8List frame, {
+  required int width,
+  required int height,
+}) {
+  if (width <= 0 || height <= 0 || frame.length != width * height * 4) {
+    throw ArgumentError(
+      'frame must be width * height * 4 RGBA bytes with positive dimensions',
+    );
+  }
+
+  final pinned = Uint8List.fromList(frame);
+
+  void pinCorner(int offset) {
+    if (pinned[offset + 3] == 0) {
+      pinned[offset] = 0;
+      pinned[offset + 1] = 0;
+      pinned[offset + 2] = 0;
+      pinned[offset + 3] = 1;
+    }
+  }
+
+  pinCorner(0);
+  pinCorner(((height - 1) * width + (width - 1)) * 4);
+  return pinned;
 }
 
 class _HalvedFrames {

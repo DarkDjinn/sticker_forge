@@ -113,10 +113,45 @@ Java_com_stickerforge_sticker_1forge_AnimatedWebPEncoderNative_encode(
       (*env)->DeleteLocalRef(env, frame);
       goto cleanup;
     }
-    const int imported = WebPPictureImportRGBA(
-        &pic, (const uint8_t*)rgba, width * 4);
-    (*env)->ReleaseByteArrayElements(env, frame, rgba, JNI_ABORT);
-    (*env)->DeleteLocalRef(env, frame);
+
+    int imported;
+    if (i == 0) {
+      // Pin opposite corners on a copy so libwebp's first ANMF spans the
+      // canvas. Never write back into the caller-owned Java byte[].
+      uint8_t* copy = (uint8_t*)malloc(expected_frame_bytes);
+      if (copy == NULL) {
+        (*env)->ReleaseByteArrayElements(env, frame, rgba, JNI_ABORT);
+        (*env)->DeleteLocalRef(env, frame);
+        WebPPictureFree(&pic);
+        throw_runtime(env, "out of memory pinning first frame");
+        goto cleanup;
+      }
+      memcpy(copy, rgba, expected_frame_bytes);
+      (*env)->ReleaseByteArrayElements(env, frame, rgba, JNI_ABORT);
+      (*env)->DeleteLocalRef(env, frame);
+
+      if (copy[3] == 0) {
+        copy[0] = 0;
+        copy[1] = 0;
+        copy[2] = 0;
+        copy[3] = 1;
+      }
+      const size_t last = ((size_t)width * (size_t)height - 1u) * 4u;
+      if (copy[last + 3] == 0) {
+        copy[last] = 0;
+        copy[last + 1] = 0;
+        copy[last + 2] = 0;
+        copy[last + 3] = 1;
+      }
+
+      imported = WebPPictureImportRGBA(&pic, copy, width * 4);
+      free(copy);
+    } else {
+      imported = WebPPictureImportRGBA(
+          &pic, (const uint8_t*)rgba, width * 4);
+      (*env)->ReleaseByteArrayElements(env, frame, rgba, JNI_ABORT);
+      (*env)->DeleteLocalRef(env, frame);
+    }
     if (!imported) {
       WebPPictureFree(&pic);
       throw_runtime(env, "WebPPictureImportRGBA failed (out of memory?)");

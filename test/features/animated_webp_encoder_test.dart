@@ -12,6 +12,8 @@ import 'package:sticker_forge/features/export/animated_webp_encoder.dart';
 
 // --- Low-level byte helpers (duplicated from webp_encoder_test.dart) ---
 
+List<int> _le16(int value) => [value & 0xFF, (value >> 8) & 0xFF];
+
 List<int> _le24(int value) => [
   value & 0xFF,
   (value >> 8) & 0xFF,
@@ -26,8 +28,16 @@ List<int> _le32(int value) => [
 ];
 
 /// Wraps a single WebP chunk (given its 4-char [tag] and raw [payload]) in a
-/// minimal RIFF/WEBP container: "RIFF" + size + "WEBP" + tag + size + payload.
-Uint8List _riffFile(String tag, List<int> payload) {
+/// minimal RIFF/WEBP container: "RIFF" + size + "WEBP" + tag + size +
+/// payload [+ extraChunks]. Odd-length payloads get a zero pad byte per the
+/// RIFF spec (the chunk's own size field stays unpadded). [extraChunks] are
+/// already-encoded sub-chunks (see [_chunk]) appended right after, as real
+/// VP8X files do with ANIM/ANMF.
+Uint8List _riffFile(
+  String tag,
+  List<int> payload, {
+  List<int> extraChunks = const [],
+}) {
   final paddedPayload = List<int>.from(payload);
   if (paddedPayload.length.isOdd) {
     paddedPayload.add(0);
@@ -37,6 +47,7 @@ Uint8List _riffFile(String tag, List<int> payload) {
     ...tag.codeUnits,
     ..._le32(payload.length),
     ...paddedPayload,
+    ...extraChunks,
   ];
   return Uint8List.fromList([
     ...'RIFF'.codeUnits,
@@ -45,12 +56,56 @@ Uint8List _riffFile(String tag, List<int> payload) {
   ]);
 }
 
+/// Encodes a single RIFF sub-chunk: 4-char tag + 4-byte LE size + payload,
+/// padded to an even length. Used to build ANIM/ANMF chunks that follow a
+/// VP8X chunk.
+List<int> _chunk(String tag, List<int> payload) {
+  final padded = List<int>.from(payload);
+  if (padded.length.isOdd) {
+    padded.add(0);
+  }
+  return [...tag.codeUnits, ..._le32(payload.length), ...padded];
+}
+
+/// Encodes an 'ANIM' chunk: 4-byte BGRA background color + 2-byte LE loop
+/// count. Not parsed by the inspector (only ANMF frames are), but included
+/// in fixtures for realism.
+List<int> _animChunk({
+  List<int> backgroundColorBgra = const [0, 0, 0, 0],
+  int loopCount = 0,
+}) => _chunk('ANIM', [...backgroundColorBgra, ..._le16(loopCount)]);
+
+/// Encodes an 'ANMF' frame chunk: the 16-byte frame header (frame X/2,
+/// frame Y/2, width-1, height-1, duration, 1 flags byte) followed by an
+/// (empty, for tests) frame bitstream.
+List<int> _anmfChunk({
+  required int x,
+  required int y,
+  required int width,
+  required int height,
+  required int durationMs,
+  List<int> frameBitstream = const [],
+}) {
+  final header = <int>[
+    ..._le24(x ~/ 2),
+    ..._le24(y ~/ 2),
+    ..._le24(width - 1),
+    ..._le24(height - 1),
+    ..._le24(durationMs),
+    0, // flags: no blending, no disposal
+  ];
+  return _chunk('ANMF', [...header, ...frameBitstream]);
+}
+
 /// Builds a synthetic WebP file with a single VP8X (extended) chunk.
+/// [extraChunks] (e.g. ANIM/ANMF, see [_chunk]) are appended right after the
+/// fixed-size VP8X payload, as in a real animated WebP.
 Uint8List _buildVp8x({
   required int width,
   required int height,
   bool alpha = false,
   bool animation = false,
+  List<int> extraChunks = const [],
 }) {
   final flags = (alpha ? 0x10 : 0) | (animation ? 0x02 : 0);
   final payload = <int>[
@@ -59,7 +114,7 @@ Uint8List _buildVp8x({
     ..._le24(width - 1),
     ..._le24(height - 1),
   ];
-  return _riffFile('VP8X', payload);
+  return _riffFile('VP8X', payload, extraChunks: extraChunks);
 }
 
 void main() {
@@ -68,8 +123,13 @@ void main() {
   const channel = MethodChannel(AnimatedWebPEncoder.channelName);
   const width = 4;
   const height = 4;
-  const maxBytes = 50;
+  // Must be larger than a VP8X+ANIM+ANMF fixture (~69 bytes). The old
+  // VP8X-only 31-byte fixture no longer passes verify.
+  const maxBytes = 200;
   final frameBytes = Uint8List(width * height * 4);
+  final pinnedFirstFrame = Uint8List.fromList(frameBytes)
+    ..[3] = 1
+    ..[((height - 1) * width + (width - 1)) * 4 + 3] = 1;
 
   final List<MethodCall> calls = [];
 
@@ -108,8 +168,53 @@ void main() {
     height: height,
     alpha: true,
     animation: true,
+    extraChunks: [
+      ..._animChunk(),
+      ..._anmfChunk(
+        x: 0,
+        y: 0,
+        width: width,
+        height: height,
+        durationMs: 100,
+      ),
+    ],
   );
   final oversized = Uint8List(maxBytes + 10);
+
+  test('pinFirstAnimatedFrameToCanvas copies and pins transparent corners', () {
+    const pinWidth = 2;
+    const pinHeight = 2;
+    final input = Uint8List(pinWidth * pinHeight * 4);
+
+    final pinned = pinFirstAnimatedFrameToCanvas(
+      input,
+      width: pinWidth,
+      height: pinHeight,
+    );
+
+    expect(identical(pinned, input), isFalse);
+    expect(input, everyElement(0));
+    expect(pinned.sublist(0, 4), [0, 0, 0, 1]);
+    expect(pinned.sublist(4, 8), [0, 0, 0, 0]);
+    expect(pinned.sublist(8, 12), [0, 0, 0, 0]);
+    expect(pinned.sublist(12, 16), [0, 0, 0, 1]);
+
+    input[0] = 10;
+    input[1] = 20;
+    input[2] = 30;
+    input[3] = 255;
+    input[12] = 40;
+    input[13] = 50;
+    input[14] = 60;
+    input[15] = 255;
+    final alreadyOpaque = pinFirstAnimatedFrameToCanvas(
+      input,
+      width: pinWidth,
+      height: pinHeight,
+    );
+    expect(alreadyOpaque.sublist(0, 4), [10, 20, 30, 255]);
+    expect(alreadyOpaque.sublist(12, 16), [40, 50, 60, 255]);
+  });
 
   test('happy path: first ladder quality (70) fits', () async {
     setHandlerByQuality({70: fittingAnimated});
@@ -139,7 +244,8 @@ void main() {
     );
     final sentFrames = args['frames'] as List;
     expect(sentFrames.length, 4);
-    expect(listEquals(sentFrames[0] as Uint8List, frameBytes), isTrue);
+    expect(listEquals(sentFrames[0] as Uint8List, pinnedFirstFrame), isTrue);
+    expect(listEquals(sentFrames[1] as Uint8List, frameBytes), isTrue);
     expect(args['width'], width);
     expect(args['height'], height);
     expect(args['durationsMs'], durationsMs);
@@ -424,6 +530,39 @@ void main() {
         throwsA(
           isA<AnimatedWebpEncodeException>()
               .having((e) => e.code, 'code', 'verify_failed'),
+        ),
+      );
+      expect(calls, hasLength(1));
+    });
+
+    test('mock returns cropped first ANMF', () async {
+      final cropped = _buildVp8x(
+        width: width,
+        height: height,
+        alpha: true,
+        animation: true,
+        extraChunks: [
+          ..._anmfChunk(x: 2, y: 2, width: 2, height: 2, durationMs: 100),
+        ],
+      );
+      setHandlerByQuality({70: cropped});
+
+      await expectLater(
+        buildEncoder().encode(
+          framesOf(2),
+          width: width,
+          height: height,
+          durationsMs: const [100, 100],
+          maxBytes: maxBytes,
+        ),
+        throwsA(
+          isA<AnimatedWebpEncodeException>()
+              .having((e) => e.code, 'code', 'verify_failed')
+              .having(
+                (e) => e.message,
+                'message',
+                contains('complete image'),
+              ),
         ),
       );
       expect(calls, hasLength(1));
