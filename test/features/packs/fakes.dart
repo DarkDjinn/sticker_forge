@@ -164,18 +164,12 @@ class FakePackDao extends PackDao {
 /// Never touches the platform image picker; hands back whatever bytes (or
 /// null, for "user cancelled") the test configures.
 class FakeImagePickService extends ImagePickService {
-  FakeImagePickService({
-    this.bytesToReturn,
-    this.videoPathToReturn,
-    this.fileBytesToReturn,
-  });
+  FakeImagePickService({this.bytesToReturn, this.videoPathToReturn});
 
   Uint8List? bytesToReturn;
   String? videoPathToReturn;
-  Uint8List? fileBytesToReturn;
   int pickCount = 0;
   int videoPickCount = 0;
-  int filePickCount = 0;
 
   @override
   Future<Uint8List?> pickImageBytes({
@@ -192,12 +186,6 @@ class FakeImagePickService extends ImagePickService {
   }) async {
     videoPickCount++;
     return videoPathToReturn;
-  }
-
-  @override
-  Future<Uint8List?> pickAnimatedFileBytes() async {
-    filePickCount++;
-    return fileBytesToReturn;
   }
 }
 

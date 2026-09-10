@@ -37,7 +37,6 @@ const stickerSheetCopyToPack = Key('stickerSheetCopyToPack');
 const packAddAnimatedGifButton = Key('packAddAnimatedGifButton');
 const packAddAnimatedVideoButton = Key('packAddAnimatedVideoButton');
 const packAddAnimatedVideoCameraButton = Key('packAddAnimatedVideoCameraButton');
-const packAddAnimatedGifFilesButton = Key('packAddAnimatedGifFilesButton');
 const packStillPackAnimatedImageSheet = Key('packStillPackAnimatedImageSheet');
 
 class PackDetailScreen extends ConsumerWidget {
@@ -233,8 +232,8 @@ class _PackDetailView extends ConsumerWidget {
   // --- Add a sticker --------------------------------------------------------
 
   /// 'Add sticker' opens a source sheet first. Still packs offer photos,
-  /// camera, and import-as-is. Animated packs offer a GIF/animated image,
-  /// a Files GIF, a gallery video, or a camera video.
+  /// camera, and import-as-is. Animated packs offer photos (GIF/WebP),
+  /// a gallery video, or a camera video.
   Future<void> _addSticker(BuildContext context, WidgetRef ref) async {
     if (pack.isAnimated) {
       await _addAnimatedSticker(context, ref);
@@ -269,8 +268,6 @@ class _PackDetailView extends ConsumerWidget {
     switch (choice) {
       case _AddAnimatedStickerChoice.gif:
         await _pickAndImportAnimated(context, ref);
-      case _AddAnimatedStickerChoice.gifFiles:
-        await _pickAndImportAnimatedFromFiles(context, ref);
       case _AddAnimatedStickerChoice.videoPhotos:
         await _pickAndImportVideo(context, ref, ImageSource.gallery);
       case _AddAnimatedStickerChoice.videoCamera:
@@ -443,27 +440,6 @@ class _PackDetailView extends ConsumerWidget {
     await _importAnimated(context, ref, bytes);
   }
 
-  Future<void> _pickAndImportAnimatedFromFiles(
-    BuildContext context,
-    WidgetRef ref,
-  ) async {
-    final bytes = await ref
-        .read(imagePickServiceProvider)
-        .pickAnimatedFileBytes();
-    if (bytes == null || !context.mounted) return;
-    await _runAnimatedImport(
-      context,
-      ref,
-      import: () => ref
-          .read(animatedStickerImportServiceProvider)
-          .importAnimatedImageAsSticker(
-            packIdentifier: pack.identifier,
-            imageBytes: bytes,
-          ),
-      onRetry: () => _pickAndImportAnimatedFromFiles(context, ref),
-    );
-  }
-
   Future<void> _importAnimated(
     BuildContext context,
     WidgetRef ref,
@@ -562,8 +538,8 @@ class _PackDetailView extends ConsumerWidget {
         children: [
           Text(
             failure.code == 'not_animated'
-                ? 'The photos app sent a still frame. Pick the GIF from '
-                      'Files, or add a video.'
+                ? 'That pick was a still image. Choose a GIF or animated '
+                      'WebP from photos, or add a video.'
                 : failure.message,
             style: Theme.of(sheetContext).textTheme.bodyMedium,
           ),
@@ -1124,7 +1100,7 @@ class _StickerSheetState extends ConsumerState<_StickerSheet> {
 
 enum _AddStickerChoice { photos, camera, importAsIs }
 
-enum _AddAnimatedStickerChoice { gif, gifFiles, videoPhotos, videoCamera }
+enum _AddAnimatedStickerChoice { gif, videoPhotos, videoCamera }
 
 /// The source sheet behind 'Add sticker': gallery/camera both open the
 /// editor on the picked photo; 'Import as-is' keeps the pre-editor direct
@@ -1168,17 +1144,9 @@ class _AddAnimatedStickerSheet extends StatelessWidget {
       title: 'Add a sticker',
       children: [
         _AddStickerOption(
-          key: packAddAnimatedGifFilesButton,
-          icon: Icons.folder_open_outlined,
-          label: 'GIF from files',
-          onTap: () =>
-              Navigator.of(context).pop(_AddAnimatedStickerChoice.gifFiles),
-        ),
-        const SizedBox(height: AppSpacing.x2),
-        _AddStickerOption(
           key: packAddAnimatedGifButton,
-          icon: Icons.gif_box_outlined,
-          label: 'GIF or animated image',
+          icon: Icons.photo_library_outlined,
+          label: 'From photos',
           onTap: () =>
               Navigator.of(context).pop(_AddAnimatedStickerChoice.gif),
         ),
