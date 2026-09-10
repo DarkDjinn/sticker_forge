@@ -613,6 +613,91 @@ void main() {
     );
 
     testWidgets(
+      'a GIF picked From photos on a still pack shows the refuse sheet '
+      'and never opens the editor or imports',
+      (tester) async {
+        final pack = buildPack(identifier: 'p1', name: 'Cats', stickerCount: 0);
+        final gifHeader = Uint8List.fromList([
+          0x47, 0x49, 0x46, 0x38, 0x39, 0x61, 0, 0,
+        ]);
+        final imagePick = FakeImagePickService(bytesToReturn: gifHeader);
+        final importService = FakeStickerImportService();
+
+        await _pumpDetailWithRouter(
+          tester,
+          pack: pack,
+          imagePick: imagePick,
+          importService: importService,
+        );
+
+        await tester.tap(find.byIcon(Icons.add));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 400));
+        await tester.tap(find.text('From photos'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 400));
+
+        expect(find.byKey(packStillPackAnimatedImageSheet), findsOneWidget);
+        expect(find.text('This is an animated image'), findsOneWidget);
+        expect(
+          find.text(
+            'Still packs flatten GIFs to one frame. Create an animated '
+            'pack to keep the motion.',
+          ),
+          findsOneWidget,
+        );
+        expect(find.widgetWithText(FilledButton, 'OK'), findsOneWidget);
+        expect(find.byType(EditorScreen), findsNothing);
+        expect(importService.importCalls, isEmpty);
+
+        await _resetGlobalRouterToRoot(tester);
+        await _endTest(tester);
+      },
+    );
+
+    testWidgets(
+      'a GIF via Import as-is on a still pack shows the refuse sheet '
+      'and never imports',
+      (tester) async {
+        final pack = buildPack(identifier: 'p1', name: 'Cats', stickerCount: 0);
+        final gifHeader = Uint8List.fromList([
+          0x47, 0x49, 0x46, 0x38, 0x39, 0x61, 0, 0,
+        ]);
+        final imagePick = FakeImagePickService(bytesToReturn: gifHeader);
+        final importService = FakeStickerImportService();
+
+        await _pumpDetail(
+          tester,
+          pack: pack,
+          imagePick: imagePick,
+          importService: importService,
+        );
+
+        await tester.tap(find.byIcon(Icons.add));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 400));
+        await tester.tap(find.text('Import as-is'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 400));
+
+        expect(find.byKey(packStillPackAnimatedImageSheet), findsOneWidget);
+        expect(find.text('This is an animated image'), findsOneWidget);
+        expect(
+          find.text(
+            'Still packs flatten GIFs to one frame. Create an animated '
+            'pack to keep the motion.',
+          ),
+          findsOneWidget,
+        );
+        expect(find.widgetWithText(FilledButton, 'OK'), findsOneWidget);
+        expect(find.byType(EditorScreen), findsNothing);
+        expect(importService.importCalls, isEmpty);
+
+        await _endTest(tester);
+      },
+    );
+
+    testWidgets(
       'a gallery pick with bytes opens the editor with a fresh draft id and the bytes as extra',
       (tester) async {
         final pack = buildPack(identifier: 'p1', name: 'Cats', stickerCount: 0);
@@ -695,7 +780,7 @@ void main() {
 
   group('add sticker for an animated pack', () {
     testWidgets(
-      "'Add sticker' opens a sheet offering GIF, video from photos, and record",
+      "'Add sticker' opens a sheet offering GIF, files, video from photos, and record",
       (tester) async {
         final pack = buildPack(
           identifier: 'p1',
@@ -711,9 +796,11 @@ void main() {
 
         expect(find.text('Add a sticker'), findsOneWidget);
         expect(find.byKey(packAddAnimatedGifButton), findsOneWidget);
+        expect(find.byKey(packAddAnimatedGifFilesButton), findsOneWidget);
         expect(find.byKey(packAddAnimatedVideoButton), findsOneWidget);
         expect(find.byKey(packAddAnimatedVideoCameraButton), findsOneWidget);
         expect(find.text('GIF or animated image'), findsOneWidget);
+        expect(find.text('GIF from files'), findsOneWidget);
         expect(find.text('Video from photos'), findsOneWidget);
         expect(find.text('Record a video'), findsOneWidget);
 
@@ -826,6 +913,92 @@ void main() {
       },
     );
 
+    testWidgets(
+      'GIF from files imports through the animated pipeline and opens '
+      'the frame editor',
+      (tester) async {
+        final pack = buildPack(
+          identifier: 'p1',
+          name: 'Gifs',
+          isAnimated: true,
+          stickerCount: 0,
+        );
+        final newSticker = buildSticker(id: 'new-sticker', sortOrder: 0);
+        final animatedImportService = FakeAnimatedStickerImportService(
+          importResult: newSticker,
+          importDelay: const Duration(milliseconds: 50),
+        );
+        final imagePick = FakeImagePickService(
+          fileBytesToReturn: Uint8List.fromList([9, 9, 9]),
+        );
+
+        await _pumpDetailWithRouter(
+          tester,
+          pack: pack,
+          imagePick: imagePick,
+          animatedImportService: animatedImportService,
+        );
+
+        await tester.tap(find.byIcon(Icons.add));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 400));
+        await tester.tap(find.byKey(packAddAnimatedGifFilesButton));
+        await tester.pump();
+        expect(find.text('Making your sticker'), findsOneWidget);
+
+        await tester.pump(const Duration(milliseconds: 400));
+        expect(find.text('Making your sticker'), findsNothing);
+        expect(find.textContaining('did not become a sticker'), findsNothing);
+        expect(imagePick.filePickCount, 1);
+        expect(imagePick.pickCount, 0);
+        expect(animatedImportService.importCalls, hasLength(1));
+
+        expect(find.byType(FrameEditorScreen), findsOneWidget);
+        final editor = tester.widget<FrameEditorScreen>(
+          find.byType(FrameEditorScreen),
+        );
+        expect(editor.packIdentifier, pack.identifier);
+        expect(editor.stickerId, newSticker.id);
+
+        await _resetGlobalRouterToRoot(tester);
+        await _endTest(tester);
+      },
+    );
+
+    testWidgets('a cancelled files pick does nothing', (tester) async {
+      final pack = buildPack(
+        identifier: 'p1',
+        name: 'Gifs',
+        isAnimated: true,
+        stickerCount: 0,
+      );
+      final imagePick = FakeImagePickService();
+      final animatedImportService = FakeAnimatedStickerImportService();
+
+      await _pumpDetail(
+        tester,
+        pack: pack,
+        imagePick: imagePick,
+        animatedImportService: animatedImportService,
+      );
+
+      await tester.tap(find.byIcon(Icons.add));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      await tester.tap(find.byKey(packAddAnimatedGifFilesButton));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+
+      expect(imagePick.filePickCount, 1);
+      expect(imagePick.pickCount, 0);
+      expect(animatedImportService.importCalls, isEmpty);
+      expect(find.text('Making your sticker'), findsNothing);
+      expect(find.byType(PackDetailScreen), findsOneWidget);
+      expect(find.byType(FrameEditorScreen), findsNothing);
+
+      await _endTest(tester);
+    });
+
     testWidgets('a cancelled gallery pick does nothing', (tester) async {
       final pack = buildPack(
         identifier: 'p1',
@@ -893,7 +1066,7 @@ void main() {
     });
 
     testWidgets(
-      'a failure shows the sheet with the exception message verbatim, and '
+      'a not_animated failure tells the user to use Files or video, and '
       'Try again re-picks',
       (tester) async {
         final pack = buildPack(
@@ -902,12 +1075,15 @@ void main() {
           isAnimated: true,
           stickerCount: 0,
         );
-        const failureMessage =
+        const extractorMessage =
             "That image isn't animated — import it as a regular sticker";
+        const remappedBody =
+            'The photos app sent a still frame. Pick the GIF from Files, '
+            'or add a video.';
         final animatedImportService = FakeAnimatedStickerImportService(
           importError: const AnimatedStickerImportException(
             'not_animated',
-            failureMessage,
+            extractorMessage,
           ),
         );
         final imagePick = FakeImagePickService(
@@ -932,7 +1108,8 @@ void main() {
           find.text('This image did not become a sticker'),
           findsOneWidget,
         );
-        expect(find.text(failureMessage), findsOneWidget);
+        expect(find.text(remappedBody), findsOneWidget);
+        expect(find.text(extractorMessage), findsNothing);
         expect(imagePick.pickCount, 1);
         expect(find.byType(PackDetailScreen), findsOneWidget);
         expect(find.byType(FrameEditorScreen), findsNothing);

@@ -545,14 +545,6 @@ void main() {
         );
 
         try {
-          await tester.drag(
-            find.descendant(
-              of: find.byType(PackMetadataScreen),
-              matching: find.byType(SingleChildScrollView),
-            ),
-            const Offset(0, -2000),
-          );
-          await tester.pump();
           await tester.tap(find.text('Animated pack'));
           await tester.pump();
 

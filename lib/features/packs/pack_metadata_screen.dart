@@ -373,6 +373,20 @@ class _MetadataFormState extends ConsumerState<_MetadataForm> {
                               textInputAction: TextInputAction.next,
                               validator: _requiredPublisher,
                             ),
+                            if (!_isEditing) ...[
+                              const SizedBox(height: AppSpacing.x4),
+                              SwitchListTile(
+                                contentPadding: EdgeInsets.zero,
+                                value: _isAnimated,
+                                onChanged: (value) =>
+                                    setState(() => _isAnimated = value),
+                                title: const Text('Animated pack'),
+                                subtitle: const Text(
+                                  "WhatsApp packs are all-static or all-animated — "
+                                  "this can't be changed after the pack is created.",
+                                ),
+                              ),
+                            ],
                             const SizedBox(height: AppSpacing.x6),
                             const _SectionHeading('Links'),
                             const SizedBox(height: AppSpacing.x4),
@@ -441,20 +455,6 @@ class _MetadataFormState extends ConsumerState<_MetadataForm> {
                               textInputAction: TextInputAction.done,
                               validator: _optionalLink,
                             ),
-                            if (!_isEditing) ...[
-                              const SizedBox(height: AppSpacing.x4),
-                              SwitchListTile(
-                                contentPadding: EdgeInsets.zero,
-                                value: _isAnimated,
-                                onChanged: (value) =>
-                                    setState(() => _isAnimated = value),
-                                title: const Text('Animated pack'),
-                                subtitle: const Text(
-                                  "WhatsApp packs are all-static or all-animated — "
-                                  "this can't be changed after the pack is created.",
-                                ),
-                              ),
-                            ],
                           ],
                         ),
                       ),

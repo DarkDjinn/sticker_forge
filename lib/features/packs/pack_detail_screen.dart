@@ -16,7 +16,8 @@ import 'package:uuid/uuid.dart';
 
 import '../../app/di.dart';
 import '../../app/theme/tokens.dart';
-import '../../common/image_pick.dart' show kStaticPickMaxDimension;
+import '../../common/animated_image_bytes.dart';
+import '../../common/image_pick.dart';
 import '../../common/widgets/checkerboard.dart';
 import '../../common/widgets/pack_strip_preview.dart';
 import '../../domain/models.dart';
@@ -36,6 +37,8 @@ const stickerSheetCopyToPack = Key('stickerSheetCopyToPack');
 const packAddAnimatedGifButton = Key('packAddAnimatedGifButton');
 const packAddAnimatedVideoButton = Key('packAddAnimatedVideoButton');
 const packAddAnimatedVideoCameraButton = Key('packAddAnimatedVideoCameraButton');
+const packAddAnimatedGifFilesButton = Key('packAddAnimatedGifFilesButton');
+const packStillPackAnimatedImageSheet = Key('packStillPackAnimatedImageSheet');
 
 class PackDetailScreen extends ConsumerWidget {
   const PackDetailScreen({super.key, required this.packIdentifier});
@@ -231,7 +234,7 @@ class _PackDetailView extends ConsumerWidget {
 
   /// 'Add sticker' opens a source sheet first. Still packs offer photos,
   /// camera, and import-as-is. Animated packs offer a GIF/animated image,
-  /// a gallery video, or a camera video.
+  /// a Files GIF, a gallery video, or a camera video.
   Future<void> _addSticker(BuildContext context, WidgetRef ref) async {
     if (pack.isAnimated) {
       await _addAnimatedSticker(context, ref);
@@ -266,6 +269,8 @@ class _PackDetailView extends ConsumerWidget {
     switch (choice) {
       case _AddAnimatedStickerChoice.gif:
         await _pickAndImportAnimated(context, ref);
+      case _AddAnimatedStickerChoice.gifFiles:
+        await _pickAndImportAnimatedFromFiles(context, ref);
       case _AddAnimatedStickerChoice.videoPhotos:
         await _pickAndImportVideo(context, ref, ImageSource.gallery);
       case _AddAnimatedStickerChoice.videoCamera:
@@ -282,10 +287,27 @@ class _PackDetailView extends ConsumerWidget {
     WidgetRef ref,
     ImageSource source,
   ) async {
-    final bytes = await ref
-        .read(imagePickServiceProvider)
-        .pickImageBytes(source: source, maxDimension: kStaticPickMaxDimension);
-    if (bytes == null || !context.mounted) return;
+    final picked = source == ImageSource.camera
+        ? await ref
+              .read(imagePickServiceProvider)
+              .pickImageBytes(
+                source: source,
+                maxDimension: kStaticPickMaxDimension,
+              )
+        : await ref
+              .read(imagePickServiceProvider)
+              .pickImageBytes(source: source);
+    if (picked == null || !context.mounted) return;
+
+    var bytes = picked;
+    if (source != ImageSource.camera) {
+      if (looksLikeAnimatedContainer(bytes)) {
+        await _showStillPackAnimatedImageSheet(context);
+        return;
+      }
+      bytes = await _downscaleStillForStaticPack(bytes);
+      if (!context.mounted) return;
+    }
 
     final draftId = const Uuid().v4();
     final saved = await context.pushNamed<bool>(
@@ -302,11 +324,52 @@ class _PackDetailView extends ConsumerWidget {
   }
 
   Future<void> _pickAndImport(BuildContext context, WidgetRef ref) async {
-    final bytes = await ref
-        .read(imagePickServiceProvider)
-        .pickImageBytes(maxDimension: kStaticPickMaxDimension);
-    if (bytes == null || !context.mounted) return;
+    final picked = await ref.read(imagePickServiceProvider).pickImageBytes();
+    if (picked == null || !context.mounted) return;
+    if (looksLikeAnimatedContainer(picked)) {
+      await _showStillPackAnimatedImageSheet(context);
+      return;
+    }
+    final bytes = await _downscaleStillForStaticPack(picked);
+    if (!context.mounted) return;
     await _import(context, ref, bytes);
+  }
+
+  /// In-app still cap now that gallery/import picks omit `maxDimension`
+  /// (the plugin's resize flattens GIFs). Undecodable bytes keep the
+  /// original payload so the existing still path still runs.
+  Future<Uint8List> _downscaleStillForStaticPack(Uint8List bytes) async {
+    try {
+      return await downscaleStillIfNeeded(
+        bytes,
+        maxDimension: kStaticPickMaxDimension,
+      );
+    } catch (_) {
+      return bytes;
+    }
+  }
+
+  Future<void> _showStillPackAnimatedImageSheet(BuildContext context) {
+    return showModalBottomSheet<void>(
+      context: context,
+      useSafeArea: true,
+      builder: (sheetContext) => _SheetShell(
+        key: packStillPackAnimatedImageSheet,
+        title: 'This is an animated image',
+        children: [
+          Text(
+            'Still packs flatten GIFs to one frame. Create an animated pack '
+            'to keep the motion.',
+            style: Theme.of(sheetContext).textTheme.bodyMedium,
+          ),
+          const SizedBox(height: AppSpacing.x5),
+          FilledButton(
+            onPressed: () => Navigator.of(sheetContext).pop(),
+            child: const Text('OK'),
+          ),
+        ],
+      ),
+    );
   }
 
   Future<void> _import(
@@ -378,6 +441,27 @@ class _PackDetailView extends ConsumerWidget {
     final bytes = await ref.read(imagePickServiceProvider).pickImageBytes();
     if (bytes == null || !context.mounted) return;
     await _importAnimated(context, ref, bytes);
+  }
+
+  Future<void> _pickAndImportAnimatedFromFiles(
+    BuildContext context,
+    WidgetRef ref,
+  ) async {
+    final bytes = await ref
+        .read(imagePickServiceProvider)
+        .pickAnimatedFileBytes();
+    if (bytes == null || !context.mounted) return;
+    await _runAnimatedImport(
+      context,
+      ref,
+      import: () => ref
+          .read(animatedStickerImportServiceProvider)
+          .importAnimatedImageAsSticker(
+            packIdentifier: pack.identifier,
+            imageBytes: bytes,
+          ),
+      onRetry: () => _pickAndImportAnimatedFromFiles(context, ref),
+    );
   }
 
   Future<void> _importAnimated(
@@ -477,7 +561,10 @@ class _PackDetailView extends ConsumerWidget {
         title: 'This image did not become a sticker',
         children: [
           Text(
-            failure.message,
+            failure.code == 'not_animated'
+                ? 'The photos app sent a still frame. Pick the GIF from '
+                      'Files, or add a video.'
+                : failure.message,
             style: Theme.of(sheetContext).textTheme.bodyMedium,
           ),
           const SizedBox(height: AppSpacing.x5),
@@ -1037,7 +1124,7 @@ class _StickerSheetState extends ConsumerState<_StickerSheet> {
 
 enum _AddStickerChoice { photos, camera, importAsIs }
 
-enum _AddAnimatedStickerChoice { gif, videoPhotos, videoCamera }
+enum _AddAnimatedStickerChoice { gif, gifFiles, videoPhotos, videoCamera }
 
 /// The source sheet behind 'Add sticker': gallery/camera both open the
 /// editor on the picked photo; 'Import as-is' keeps the pre-editor direct
@@ -1080,6 +1167,14 @@ class _AddAnimatedStickerSheet extends StatelessWidget {
     return _SheetShell(
       title: 'Add a sticker',
       children: [
+        _AddStickerOption(
+          key: packAddAnimatedGifFilesButton,
+          icon: Icons.folder_open_outlined,
+          label: 'GIF from files',
+          onTap: () =>
+              Navigator.of(context).pop(_AddAnimatedStickerChoice.gifFiles),
+        ),
+        const SizedBox(height: AppSpacing.x2),
         _AddStickerOption(
           key: packAddAnimatedGifButton,
           icon: Icons.gif_box_outlined,
@@ -1525,7 +1620,7 @@ class _WhatsAppProgressDialog extends StatelessWidget {
 
 /// Shared bottom-sheet frame: title, padded scrollable body, safe bottom.
 class _SheetShell extends StatelessWidget {
-  const _SheetShell({required this.title, required this.children});
+  const _SheetShell({super.key, required this.title, required this.children});
 
   final String title;
   final List<Widget> children;
