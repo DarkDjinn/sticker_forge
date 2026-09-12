@@ -80,3 +80,28 @@ kotlin {
 flutter {
     source = "../.."
 }
+
+// Flutter 3.47 still writes IntegrationTestPlugin into
+// GeneratedPluginRegistrant, but the plugin is a dev_dependency and is
+// not on the release compile classpath.
+tasks.configureEach {
+    if (name != "compileReleaseJavaWithJavac") return@configureEach
+    doFirst {
+        val registrant =
+            file("src/main/java/io/flutter/plugins/GeneratedPluginRegistrant.java")
+        if (!registrant.exists()) return@doFirst
+        val text = registrant.readText()
+        val stripped =
+            text.replace(
+                Regex(
+                    "\n    try \\{\n      flutterEngine\\.getPlugins\\(\\)\\.add\\(new " +
+                        "dev\\.flutter\\.plugins\\.integration_test\\.IntegrationTestPlugin\\(\\)\\);" +
+                        "\n    \\} catch \\(Exception e\\) \\{\n      Log\\.e\\(TAG, " +
+                        "\"Error registering plugin integration_test, " +
+                        "dev\\.flutter\\.plugins\\.integration_test\\.IntegrationTestPlugin\", e\\);\n    \\}",
+                ),
+                "",
+            )
+        if (stripped != text) registrant.writeText(stripped)
+    }
+}
