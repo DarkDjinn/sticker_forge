@@ -248,17 +248,142 @@ void main() {
     final onFrame2 = project.subjectsForFrame(2);
     expect(onFrame2, hasLength(1));
     expect(onFrame2.single.id, 'extra-1');
-    expect(onFrame2.single.transform.scale, 0.5);
+    expect(onFrame2.single.transform.scale, 0.8);
     expect(project.extraPlacementOn('extra-1', 2), isNull);
     expect(project.isExtraVisibleOnFrame('extra-1', 2), isTrue);
-    expect(project.extraTransformOnFrame('extra-1', 2).scale, 0.5);
-    expect(project.toEditorProject(2).imageSubjects.single.transform.scale, 0.5);
+    expect(project.extraTransformOnFrame('extra-1', 2).scale, 0.8);
+    expect(project.toEditorProject(2).imageSubjects.single.transform.scale, 0.8);
 
     expect(
       () => project.extraTransformOnFrame('missing', 0),
       throwsA(isA<StateError>()),
     );
   });
+
+  test('drawStrokes hold from previous explicit frame until overridden', () {
+    const stroke = DrawStroke(
+      id: 's1',
+      kind: DrawBrushKind.pen,
+      colorArgb: 0xFFFF0000,
+      width: 4,
+      points: [10.0, 10.0, 20.0, 20.0],
+    );
+    final project = AnimatedEditorProject(
+      durationsMs: const [100, 100, 100],
+      frames: [
+        FrameEditState(
+          sourceImageName: animatedFrameAssetName(0),
+          drawStrokes: const [stroke],
+        ),
+        FrameEditState(sourceImageName: animatedFrameAssetName(1)),
+        FrameEditState(sourceImageName: animatedFrameAssetName(2)),
+      ],
+    );
+
+    expect(project.frames[1].drawStrokes, isNull);
+    expect(project.frames[2].drawStrokes, isNull);
+    expect(project.drawStrokesOnFrame(0), hasLength(1));
+    expect(project.drawStrokesOnFrame(0).single.id, 's1');
+    expect(project.drawStrokesOnFrame(1), project.drawStrokesOnFrame(0));
+    expect(project.drawStrokesOnFrame(2), project.drawStrokesOnFrame(0));
+    expect(
+      project.toEditorProject(2).drawStrokes,
+      project.drawStrokesOnFrame(0),
+    );
+
+    final blocked = AnimatedEditorProject(
+      durationsMs: const [100, 100, 100],
+      frames: [
+        FrameEditState(
+          sourceImageName: animatedFrameAssetName(0),
+          drawStrokes: const [stroke],
+        ),
+        FrameEditState(
+          sourceImageName: animatedFrameAssetName(1),
+          drawStrokes: const [],
+        ),
+        FrameEditState(sourceImageName: animatedFrameAssetName(2)),
+      ],
+    );
+    expect(blocked.drawStrokesOnFrame(2), isEmpty);
+    expect(blocked.toEditorProject(2).drawStrokes, isEmpty);
+  });
+
+  test('textLayers hold from previous explicit frame until overridden', () {
+    const layer = TextLayer(
+      id: 't1',
+      text: 'Hello',
+      fontFamily: 'Inter',
+    );
+    final project = AnimatedEditorProject(
+      durationsMs: const [100, 100, 100],
+      frames: [
+        FrameEditState(
+          sourceImageName: animatedFrameAssetName(0),
+          textLayers: const [layer],
+        ),
+        FrameEditState(sourceImageName: animatedFrameAssetName(1)),
+        FrameEditState(sourceImageName: animatedFrameAssetName(2)),
+      ],
+    );
+
+    expect(project.frames[1].textLayers, isNull);
+    expect(project.frames[2].textLayers, isNull);
+    expect(project.textLayersOnFrame(0), hasLength(1));
+    expect(project.textLayersOnFrame(0).single.id, 't1');
+    expect(project.textLayersOnFrame(1), project.textLayersOnFrame(0));
+    expect(project.textLayersOnFrame(2), project.textLayersOnFrame(0));
+    expect(
+      project.toEditorProject(2).textLayers,
+      project.textLayersOnFrame(0),
+    );
+
+    final blocked = AnimatedEditorProject(
+      durationsMs: const [100, 100, 100],
+      frames: [
+        FrameEditState(
+          sourceImageName: animatedFrameAssetName(0),
+          textLayers: const [layer],
+        ),
+        FrameEditState(
+          sourceImageName: animatedFrameAssetName(1),
+          textLayers: const [],
+        ),
+        FrameEditState(sourceImageName: animatedFrameAssetName(2)),
+      ],
+    );
+    expect(blocked.textLayersOnFrame(2), isEmpty);
+    expect(blocked.toEditorProject(2).textLayers, isEmpty);
+  });
+
+  test(
+    'encode omits null draw_strokes and text_layers; legacy empty array is explicit',
+    () {
+      final project = AnimatedEditorProject(
+        durationsMs: const [100],
+        frames: [FrameEditState(sourceImageName: animatedFrameAssetName(0))],
+      );
+      final frameJson = project.frames[0].toJson();
+      expect(frameJson.containsKey('draw_strokes'), isFalse);
+      expect(frameJson.containsKey('text_layers'), isFalse);
+
+      const encoded = '''
+{
+  "kind": "animated_frames",
+  "schema_version": 1,
+  "durations_ms": [100],
+  "frames": [
+    {
+      "source_image_name": "frame_000.png",
+      "draw_strokes": []
+    }
+  ]
+}''';
+      final decoded = AnimatedEditorProject.decode(encoded);
+      expect(decoded.frames[0].drawStrokes, isNotNull);
+      expect(decoded.frames[0].drawStrokes, isEmpty);
+    },
+  );
 
   test('slicedForExport is identity when untrimmed and a reset slice when trimmed', () {
     final project = AnimatedEditorProject(
