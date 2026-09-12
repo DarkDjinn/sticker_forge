@@ -987,8 +987,7 @@ class _DrawPanel extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final isEraser = session.drawBrushKind == DrawBrushKind.eraser;
-    final frame = session.project.frames[session.frameIndex];
-    final hasStrokes = frame.drawStrokes.isNotEmpty;
+    final hasStrokes = session.drawStrokes.isNotEmpty;
 
     return SingleChildScrollView(
       padding: const EdgeInsets.all(AppSpacing.x4),
