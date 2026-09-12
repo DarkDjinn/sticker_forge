@@ -199,13 +199,7 @@ class _FrameEditorCanvasSurfaceState extends State<_FrameEditorCanvasSurface> {
                   extraOverrideTransform: _pendingExtraTransform,
                   selectedImageSubjectId: widget.session.selectedImageSubjectId,
                   tool: widget.session.tool,
-                  drawStrokes: widget.session.project.frames.isEmpty
-                      ? const []
-                      : widget
-                            .session
-                            .project
-                            .frames[widget.session.frameIndex]
-                            .drawStrokes,
+                  drawStrokes: widget.session.drawStrokes,
                   liveDrawStroke: _liveDrawStroke,
                   showRotateSnapGuide: _showRotateSnapGuide,
                   onionPreviousImage: widget.session.onionSkinEnabled

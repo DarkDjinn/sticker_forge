@@ -84,6 +84,10 @@ class AnimatedEditorSession {
     this.isPlaying = false,
     this.extraSubjects = const [],
     this.selectedImageSubjectId,
+    this.drawStrokes = const [],
+    this.textLayers = const [],
+    this.selectedTextLayerId,
+    this.editingTextLayerId,
     this.drawBrushKind = DrawBrushKind.pen,
     this.drawBrushWidth = defaultDrawBrushWidth,
     this.drawColorArgb = 0xFFFFFFFF,
@@ -110,6 +114,14 @@ class AnimatedEditorSession {
   final bool isPlaying;
   final List<ImageSubjectView> extraSubjects;
   final String? selectedImageSubjectId;
+
+  /// Resolved hold value for the current frame ([AnimatedEditorProject.drawStrokesOnFrame]).
+  final List<DrawStroke> drawStrokes;
+
+  /// Resolved hold value for the current frame ([AnimatedEditorProject.textLayersOnFrame]).
+  final List<TextLayer> textLayers;
+  final String? selectedTextLayerId;
+  final String? editingTextLayerId;
   final DrawBrushKind drawBrushKind;
   final double drawBrushWidth;
   final int drawColorArgb;
@@ -160,6 +172,8 @@ class AnimatedEditorController extends AsyncNotifier<AnimatedEditorSession> {
   Timer? _playTimer;
   List<ImageSubjectView> _extraSubjectViews = [];
   String? _selectedImageSubjectId;
+  String? _selectedTextLayerId;
+  String? _editingTextLayerId;
 
   /// Live extra masks in each extra's source-pixel space. Null value = no
   /// cutout for that extra. Same contract as [EditorController]'s map.
@@ -604,22 +618,50 @@ class AnimatedEditorController extends AsyncNotifier<AnimatedEditorSession> {
     _mutateProject((project) {
       final frames = [...project.frames];
       frames[_frameIndex] = frames[_frameIndex].copyWith(
-        drawStrokes: [...frames[_frameIndex].drawStrokes, stroke],
+        drawStrokes: () => [...project.drawStrokesOnFrame(_frameIndex), stroke],
       );
       return project.copyWith(frames: frames);
     });
   }
 
-  /// Clears the current frame's draw strokes. No-op (no history) when empty.
+  /// Makes the current frame an explicit empty draw list (later frames
+  /// inherit that empty hold). No-op (no history) when already empty.
   void clearDrawStrokes() {
-    if (_requireProject().frames[_frameIndex].drawStrokes.isEmpty) return;
+    if (_requireProject().drawStrokesOnFrame(_frameIndex).isEmpty) return;
     _mutateProject((project) {
       final frames = [...project.frames];
       frames[_frameIndex] = frames[_frameIndex].copyWith(
-        drawStrokes: const [],
+        drawStrokes: () => const [],
       );
       return project.copyWith(frames: frames);
     });
+  }
+
+  /// Copy-on-write: materializes inherited text onto this frame, appends a
+  /// default layer ('Tap to edit', first [EditorFonts] family, centered),
+  /// selects it for editing. Returns the new id. One history entry.
+  String addTextLayer() {
+    throw UnimplementedError('addTextLayer');
+  }
+
+  void updateTextLayer(TextLayer layer) {
+    throw UnimplementedError('updateTextLayer');
+  }
+
+  void removeTextLayer(String id) {
+    throw UnimplementedError('removeTextLayer');
+  }
+
+  void selectTextLayer(String? id) {
+    throw UnimplementedError('selectTextLayer');
+  }
+
+  void beginEditingTextLayer(String id) {
+    throw UnimplementedError('beginEditingTextLayer');
+  }
+
+  void endEditingTextLayer() {
+    throw UnimplementedError('endEditingTextLayer');
   }
 
   /// Stores a non-destructive in/out window. Does not slice frames, clear
@@ -1617,6 +1659,10 @@ class AnimatedEditorController extends AsyncNotifier<AnimatedEditorSession> {
             ),
       ],
       selectedImageSubjectId: _selectedImageSubjectId,
+      drawStrokes: project.drawStrokesOnFrame(_frameIndex),
+      textLayers: project.textLayersOnFrame(_frameIndex),
+      selectedTextLayerId: _selectedTextLayerId,
+      editingTextLayerId: _editingTextLayerId,
       drawBrushKind: _drawBrushKind,
       drawBrushWidth: _drawBrushWidth,
       drawColorArgb: _drawColorArgb,
@@ -1810,6 +1856,8 @@ class AnimatedEditorController extends AsyncNotifier<AnimatedEditorSession> {
     _disposeExtraViews();
     _extraMasks.clear();
     _selectedImageSubjectId = null;
+    _selectedTextLayerId = null;
+    _editingTextLayerId = null;
     _drawBrushKind = DrawBrushKind.pen;
     _drawBrushWidth = defaultDrawBrushWidth;
     _drawColorArgb = 0xFFFFFFFF;

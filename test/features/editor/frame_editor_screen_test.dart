@@ -280,7 +280,7 @@ class _FakeAnimatedEditorController extends AnimatedEditorController {
     final frames = [..._session.project.frames];
     final current = frames[_session.frameIndex];
     frames[_session.frameIndex] = current.copyWith(
-      drawStrokes: [...current.drawStrokes, stroke],
+      drawStrokes: () => [..._session.drawStrokes, stroke],
     );
     _emit(_copy(project: _session.project.copyWith(frames: frames)));
   }
@@ -290,7 +290,7 @@ class _FakeAnimatedEditorController extends AnimatedEditorController {
     clearDrawStrokesCalls++;
     final frames = [..._session.project.frames];
     frames[_session.frameIndex] = frames[_session.frameIndex].copyWith(
-      drawStrokes: const [],
+      drawStrokes: () => const [],
     );
     _emit(_copy(project: _session.project.copyWith(frames: frames)));
   }

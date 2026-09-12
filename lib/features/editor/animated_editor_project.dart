@@ -55,8 +55,8 @@ bool looksLikeAnimatedEditorProject(String? projectJson) {
 }
 
 /// Per-frame extra placement. Absent from [FrameEditState.extraPlacements]
-/// means the extra is visible and uses [ImageSubject] transform + mask
-/// (the first-frame default).
+/// means this frame holds the nearest previous placement (walk back);
+/// if none, the extra is visible and uses [ImageSubject] transform + mask.
 class ExtraFramePlacement {
   const ExtraFramePlacement({
     required this.transform,
@@ -122,14 +122,23 @@ class FrameEditState {
     required this.sourceImageName,
     this.maskImageName,
     this.adjust = const SubjectAdjust(),
-    this.drawStrokes = const [],
+    this.drawStrokes,
+    this.textLayers,
     this.extraPlacements = const {},
   });
 
   final String sourceImageName;
   final String? maskImageName;
   final SubjectAdjust adjust;
-  final List<DrawStroke> drawStrokes;
+
+  /// Null = inherit [AnimatedEditorProject.drawStrokesOnFrame] from the
+  /// nearest previous explicit frame. A present list (including empty) is
+  /// this frame's hold value until a later frame sets its own.
+  final List<DrawStroke>? drawStrokes;
+
+  /// Null = inherit [AnimatedEditorProject.textLayersOnFrame]. Same hold
+  /// rule as [drawStrokes].
+  final List<TextLayer>? textLayers;
 
   /// Per-frame extra transform, visibility, and optional mask override.
   final Map<String, ExtraFramePlacement> extraPlacements;
@@ -137,7 +146,8 @@ class FrameEditState {
   FrameEditState copyWith({
     String? Function()? maskImageName,
     SubjectAdjust? adjust,
-    List<DrawStroke>? drawStrokes,
+    List<DrawStroke>? Function()? drawStrokes,
+    List<TextLayer>? Function()? textLayers,
     Map<String, ExtraFramePlacement>? extraPlacements,
   }) {
     return FrameEditState(
@@ -146,21 +156,27 @@ class FrameEditState {
           ? maskImageName()
           : this.maskImageName,
       adjust: adjust ?? this.adjust,
-      drawStrokes: drawStrokes ?? this.drawStrokes,
+      drawStrokes: drawStrokes != null ? drawStrokes() : this.drawStrokes,
+      textLayers: textLayers != null ? textLayers() : this.textLayers,
       extraPlacements: extraPlacements ?? this.extraPlacements,
     );
   }
 
-  Map<String, Object?> toJson() => {
-    'source_image_name': sourceImageName,
-    'mask_image_name': maskImageName,
-    'adjust': adjust.toJson(),
-    'draw_strokes': drawStrokes.map((s) => s.toJson()).toList(),
-    'extra_placements': {
-      for (final entry in extraPlacements.entries)
-        entry.key: entry.value.toJson(),
-    },
-  };
+  Map<String, Object?> toJson() {
+    return {
+      'source_image_name': sourceImageName,
+      'mask_image_name': maskImageName,
+      'adjust': adjust.toJson(),
+      if (drawStrokes != null)
+        'draw_strokes': drawStrokes!.map((s) => s.toJson()).toList(),
+      if (textLayers != null)
+        'text_layers': textLayers!.map((s) => s.toJson()).toList(),
+      'extra_placements': {
+        for (final entry in extraPlacements.entries)
+          entry.key: entry.value.toJson(),
+      },
+    };
+  }
 
   factory FrameEditState.fromJson(Map<String, Object?> json) {
     SubjectAdjust adjust = const SubjectAdjust();
@@ -169,14 +185,32 @@ class FrameEditState {
         Map<String, Object?>.from(json['adjust']! as Map),
       );
     }
-    final strokes = <DrawStroke>[];
-    final rawStrokes = json['draw_strokes'];
-    if (rawStrokes is List) {
+    List<DrawStroke>? strokes;
+    if (json.containsKey('draw_strokes')) {
+      final rawStrokes = json['draw_strokes'];
+      if (rawStrokes is! List) {
+        throw const FormatException('invalid value for key: draw_strokes');
+      }
+      strokes = <DrawStroke>[];
       for (final entry in rawStrokes) {
         if (entry is! Map) {
           throw const FormatException('invalid value for key: draw_strokes');
         }
         strokes.add(DrawStroke.fromJson(Map<String, Object?>.from(entry)));
+      }
+    }
+    List<TextLayer>? textLayers;
+    if (json.containsKey('text_layers')) {
+      final rawText = json['text_layers'];
+      if (rawText is! List) {
+        throw const FormatException('invalid value for key: text_layers');
+      }
+      textLayers = <TextLayer>[];
+      for (final entry in rawText) {
+        if (entry is! Map) {
+          throw const FormatException('invalid value for key: text_layers');
+        }
+        textLayers.add(TextLayer.fromJson(Map<String, Object?>.from(entry)));
       }
     }
     final source = json['source_image_name'];
@@ -207,6 +241,7 @@ class FrameEditState {
       maskImageName: mask is String && mask.isNotEmpty ? mask : null,
       adjust: adjust,
       drawStrokes: strokes,
+      textLayers: textLayers,
       extraPlacements: extraPlacements,
     );
   }
@@ -401,12 +436,23 @@ class AnimatedEditorProject {
     return frames[frameIndex].extraPlacements[subjectId];
   }
 
+  ExtraFramePlacement? _nearestExtraPlacement(String subjectId, int frameIndex) {
+    if (frameIndex < 0 || frameIndex >= frames.length) {
+      throw RangeError.index(frameIndex, frames, 'frameIndex');
+    }
+    for (var i = frameIndex; i >= 0; i--) {
+      final placement = frames[i].extraPlacements[subjectId];
+      if (placement != null) return placement;
+    }
+    return null;
+  }
+
   bool isExtraVisibleOnFrame(String subjectId, int frameIndex) {
-    return extraPlacementOn(subjectId, frameIndex)?.visible ?? true;
+    return _nearestExtraPlacement(subjectId, frameIndex)?.visible ?? true;
   }
 
   LayerTransform extraTransformOnFrame(String subjectId, int frameIndex) {
-    final placement = extraPlacementOn(subjectId, frameIndex);
+    final placement = _nearestExtraPlacement(subjectId, frameIndex);
     if (placement != null) return placement.transform;
     for (final subject in imageSubjects) {
       if (subject.id == subjectId) return subject.transform;
@@ -414,12 +460,17 @@ class AnimatedEditorProject {
     throw StateError('No image subject "$subjectId" in this editor project');
   }
 
-  /// Override mask name when [ExtraFramePlacement.maskOverridden], else
+  /// Nearest previous [ExtraFramePlacement.maskOverridden], else
   /// [ImageSubject.maskImageName].
   String? extraMaskImageNameOnFrame(String subjectId, int frameIndex) {
-    final placement = extraPlacementOn(subjectId, frameIndex);
-    if (placement != null && placement.maskOverridden) {
-      return placement.maskImageName;
+    if (frameIndex < 0 || frameIndex >= frames.length) {
+      throw RangeError.index(frameIndex, frames, 'frameIndex');
+    }
+    for (var i = frameIndex; i >= 0; i--) {
+      final placement = frames[i].extraPlacements[subjectId];
+      if (placement != null && placement.maskOverridden) {
+        return placement.maskImageName;
+      }
     }
     for (final subject in imageSubjects) {
       if (subject.id == subjectId) return subject.maskImageName;
@@ -427,24 +478,44 @@ class AnimatedEditorProject {
     throw StateError('No image subject "$subjectId" in this editor project');
   }
 
-  /// Visible extras on [frameIndex], each with that frame's transform.
+  /// Hold interpolation: nearest previous explicit list, else empty.
+  List<DrawStroke> drawStrokesOnFrame(int frameIndex) {
+    if (frameIndex < 0 || frameIndex >= frames.length) {
+      throw RangeError.index(frameIndex, frames, 'frameIndex');
+    }
+    for (var i = frameIndex; i >= 0; i--) {
+      final strokes = frames[i].drawStrokes;
+      if (strokes != null) return List<DrawStroke>.unmodifiable(strokes);
+    }
+    return const [];
+  }
+
+  /// Hold interpolation: nearest previous explicit list, else empty.
+  List<TextLayer> textLayersOnFrame(int frameIndex) {
+    if (frameIndex < 0 || frameIndex >= frames.length) {
+      throw RangeError.index(frameIndex, frames, 'frameIndex');
+    }
+    for (var i = frameIndex; i >= 0; i--) {
+      final layers = frames[i].textLayers;
+      if (layers != null) return List<TextLayer>.unmodifiable(layers);
+    }
+    return const [];
+  }
+
+  /// Visible extras on [frameIndex], each with the held transform and mask.
   List<ImageSubject> subjectsForFrame(int frameIndex) {
     if (frameIndex < 0 || frameIndex >= frames.length) {
       throw RangeError.index(frameIndex, frames, 'frameIndex');
     }
-    final placements = frames[frameIndex].extraPlacements;
     final result = <ImageSubject>[];
     for (final subject in imageSubjects) {
-      final placement = placements[subject.id];
-      if (placement != null && !placement.visible) continue;
-      var next = subject;
-      if (placement != null) {
-        next = next.copyWith(transform: placement.transform);
-        if (placement.maskOverridden) {
-          next = next.copyWith(maskImageName: () => placement.maskImageName);
-        }
-      }
-      result.add(next);
+      if (!isExtraVisibleOnFrame(subject.id, frameIndex)) continue;
+      result.add(
+        subject.copyWith(
+          transform: extraTransformOnFrame(subject.id, frameIndex),
+          maskImageName: () => extraMaskImageNameOnFrame(subject.id, frameIndex),
+        ),
+      );
     }
     return result;
   }
@@ -500,7 +571,8 @@ class AnimatedEditorProject {
       maskImageName: frame.maskImageName,
       outline: outline,
       adjust: frame.adjust,
-      drawStrokes: frame.drawStrokes,
+      drawStrokes: drawStrokesOnFrame(frameIndex),
+      textLayers: textLayersOnFrame(frameIndex),
       imageSubjects: subjectsForFrame(frameIndex),
     );
   }
