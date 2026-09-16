@@ -21,7 +21,8 @@ import 'package:sticker_forge/features/editor/editor_screen.dart'
     show
         editorAdjustBrightnessSlider,
         editorAdjustContrastSlider,
-        editorAdjustSaturationSlider;
+        editorAdjustSaturationSlider,
+        editorAlignCenterButton;
 import 'package:sticker_forge/features/editor/editor_state.dart';
 import 'package:sticker_forge/features/editor/frame_editor_screen.dart';
 import 'package:sticker_forge/features/editor/mask_ops.dart';
@@ -72,6 +73,7 @@ AnimatedEditorSession _session({
   String? selectedTextLayerId,
   bool isPlaying = false,
   bool isSaving = false,
+  CropRect? cropRect,
 }) {
   return AnimatedEditorSession(
     project: AnimatedEditorProject(
@@ -85,6 +87,7 @@ AnimatedEditorSession _session({
       trimStartMs: trimStartMs,
       trimEndMs: trimEndMs,
       imageSubjects: imageSubjects,
+      cropRect: cropRect,
       playbackMode: playbackMode,
       playbackSpeed: playbackSpeed,
     ),
@@ -129,6 +132,8 @@ class _FakeAnimatedEditorController extends AnimatedEditorController {
   final selectedImageSubjectIds = <String?>[];
   final removedImageSubjectIds = <String>[];
   final subjectTransforms = <LayerTransform>[];
+  final cropRects = <CropRect?>[];
+  final alignedSubjects = <SubjectAlign>[];
   final drawBrushKinds = <DrawBrushKind>[];
   final drawBrushWidths = <double>[];
   final drawColors = <int>[];
@@ -281,6 +286,16 @@ class _FakeAnimatedEditorController extends AnimatedEditorController {
   @override
   void setSubjectTransform(LayerTransform transform) {
     subjectTransforms.add(transform);
+  }
+
+  @override
+  void setCropRect(CropRect? rect) {
+    cropRects.add(rect);
+  }
+
+  @override
+  void alignSelectedSubject(SubjectAlign align) {
+    alignedSubjects.add(align);
   }
 
   @override
@@ -665,6 +680,7 @@ void main() {
         for (final tool in [
           EditorTool.transform,
           EditorTool.cutout,
+          EditorTool.crop,
           EditorTool.outline,
           EditorTool.text,
           EditorTool.draw,
@@ -704,17 +720,18 @@ void main() {
   });
 
   testWidgets(
-    'Cutout, Outline, and Text tools exist; Crop rail label does not',
+    'Cutout, Crop, Outline, and Text tools exist on the six-tool rail',
     (tester) async {
       await _pumpFrameEditor(tester, frameImage: frameImage);
 
       expect(find.byKey(frameEditorCutoutTool), findsOneWidget);
+      expect(find.byKey(frameEditorCropTool), findsOneWidget);
       expect(find.byKey(frameEditorOutlineTool), findsOneWidget);
       expect(find.byKey(frameEditorTextTool), findsOneWidget);
       expect(find.text('Cutout'), findsOneWidget);
+      expect(find.text('Crop'), findsOneWidget);
       expect(find.text('Outline'), findsWidgets);
       expect(find.text('Text'), findsOneWidget);
-      expect(find.text('Crop'), findsNothing);
 
       await _endTest(tester);
     },
@@ -748,12 +765,13 @@ void main() {
   });
 
   testWidgets(
-    'rail finds Transform Cutout Outline Draw; Draw shows slider, Transform shows hint',
+    'rail finds Transform Cutout Crop Outline Draw; Draw shows slider, Transform shows flip',
     (tester) async {
       final harness = await _pumpFrameEditor(tester, frameImage: frameImage);
 
       expect(find.byKey(frameEditorTransformTool), findsOneWidget);
       expect(find.byKey(frameEditorCutoutTool), findsOneWidget);
+      expect(find.byKey(frameEditorCropTool), findsOneWidget);
       expect(find.byKey(frameEditorOutlineTool), findsOneWidget);
       expect(find.byKey(frameEditorDrawTool), findsOneWidget);
       expect(find.byKey(frameEditorTextTool), findsOneWidget);
@@ -773,7 +791,118 @@ void main() {
         EditorTool.draw,
         EditorTool.transform,
       ]);
-      expect(find.text('Add an image to move it.'), findsOneWidget);
+      expect(find.text('Add an image to move it.'), findsNothing);
+      expect(find.text('Flip horizontal'), findsOneWidget);
+      expect(find.byKey(const Key('editorResetTransformButton')), findsOneWidget);
+      expect(find.byKey(editorAlignCenterButton), findsOneWidget);
+
+      await _endTest(tester);
+    },
+  );
+
+  testWidgets(
+    'Crop sits between Cutout and Outline; tapping it selects crop and shows Reset crop',
+    (tester) async {
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final harness = await _pumpFrameEditor(tester, frameImage: frameImage);
+
+      expect(find.byKey(frameEditorCropTool), findsOneWidget);
+      expect(find.text('Crop'), findsOneWidget);
+
+      final cutoutX = tester.getTopLeft(find.byKey(frameEditorCutoutTool)).dx;
+      final cropX = tester.getTopLeft(find.byKey(frameEditorCropTool)).dx;
+      final outlineX = tester.getTopLeft(find.byKey(frameEditorOutlineTool)).dx;
+      expect(cutoutX, lessThan(cropX));
+      expect(cropX, lessThan(outlineX));
+
+      await tester.ensureVisible(find.byKey(frameEditorCropTool));
+      await tester.tap(find.byKey(frameEditorCropTool));
+      await tester.pump();
+
+      expect(harness.controller.selectedTools, [EditorTool.crop]);
+      expect(find.byKey(const Key('editorResetCropButton')), findsOneWidget);
+      expect(find.text('Reset crop'), findsOneWidget);
+      expect(
+        find.text('Drag the corners to crop. Two fingers move the view.'),
+        findsOneWidget,
+      );
+
+      await _endTest(tester);
+    },
+  );
+
+  testWidgets(
+    'Align center invokes alignSelectedSubject(SubjectAlign.center)',
+    (tester) async {
+      final harness = await _pumpFrameEditor(
+        tester,
+        frameImage: frameImage,
+        tool: EditorTool.transform,
+      );
+
+      await tester.ensureVisible(find.byKey(editorAlignCenterButton));
+      await tester.tap(find.byKey(editorAlignCenterButton));
+      await tester.pump();
+
+      expect(harness.controller.alignedSubjects, [SubjectAlign.center]);
+
+      await _endTest(tester);
+    },
+  );
+
+  testWidgets(
+    'Reset crop invokes setCropRect(null) when a crop is set',
+    (tester) async {
+      final harness = await _pumpFrameEditor(
+        tester,
+        frameImage: frameImage,
+        session: _session(
+          frameImage: frameImage,
+          tool: EditorTool.crop,
+          cropRect: const CropRect(8, 8, 32, 32),
+        ),
+      );
+
+      final reset = find.byKey(const Key('editorResetCropButton'));
+      expect(tester.widget<OutlinedButton>(reset).onPressed, isNotNull);
+
+      await tester.tap(reset);
+      await tester.pump();
+
+      expect(harness.controller.cropRects, [null]);
+
+      await _endTest(tester);
+    },
+  );
+
+  testWidgets(
+    'frameEditorPrimaryChip selects the primary via selectImageSubject(null)',
+    (tester) async {
+      const extra = ImageSubject(
+        id: 'extra-a',
+        sourceImageName: 'subject_extra-a.png',
+      );
+      final harness = await _pumpFrameEditor(
+        tester,
+        frameImage: frameImage,
+        session: _session(
+          frameImage: frameImage,
+          imageSubjects: const [extra],
+          selectedImageSubjectId: extra.id,
+        ),
+      );
+
+      final primary = find.byKey(frameEditorPrimaryChip);
+      expect(primary, findsOneWidget);
+      expect(find.text('Animation'), findsOneWidget);
+      expect(tester.widget<ChoiceChip>(primary).selected, isFalse);
+
+      await tester.tap(primary);
+      await tester.pump();
+
+      expect(harness.controller.selectedImageSubjectIds, [null]);
 
       await _endTest(tester);
     },

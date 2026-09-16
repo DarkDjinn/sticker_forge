@@ -137,6 +137,24 @@ class AnimatedEditorSession {
 
   OutlineSettings get editingOutline => project.outline;
 
+  /// Selected extra's crop, or the primary [AnimatedEditorProject.cropRect].
+  CropRect? get editingCropRect {
+    final id = selectedImageSubjectId;
+    if (id == null) return project.cropRect;
+    for (final extra in extraSubjects) {
+      if (extra.subject.id == id) return extra.subject.cropRect;
+    }
+    return null;
+  }
+
+  /// Selected extra's held transform, or the primary
+  /// [AnimatedEditorProject.subjectTransform].
+  LayerTransform get editingTransform {
+    final id = selectedImageSubjectId;
+    if (id == null) return project.subjectTransform;
+    return project.extraTransformOnFrame(id, frameIndex);
+  }
+
   bool get isTrimmed => project.isTrimmed;
 
   bool isExtraVisibleOnCurrentFrame(String id) =>
@@ -344,9 +362,10 @@ class AnimatedEditorController extends AsyncNotifier<AnimatedEditorSession> {
 
   /// Restores the previous history entry for the current frame.
   ///
-  /// Only the current frame's edit state, outline, and mask buffer are
-  /// applied immediately so [canUndo] / adjust are observable without
-  /// awaiting. Other frames are untouched. The mask image regenerates after.
+  /// The current frame's edit state, project-wide outline / playback /
+  /// extras / primary transform / crop, and the mask buffer are applied
+  /// immediately so [canUndo] is observable without awaiting. Other
+  /// frames are untouched. The mask image regenerates after.
   void undo() {
     if (_undoStack.isEmpty) return;
     stopPlayback();
@@ -523,16 +542,21 @@ class AnimatedEditorController extends AsyncNotifier<AnimatedEditorSession> {
     });
   }
 
-  /// Writes the selected extra's transform.
+  /// Writes the selected extra's transform, or the primary
+  /// [AnimatedEditorProject.subjectTransform] when none is selected.
   ///
-  /// Frame 0 updates [ImageSubject.transform] (the inherited default). If a
-  /// placement already exists on frame 0, its transform is updated too —
+  /// Frame 0 extras update [ImageSubject.transform] (the inherited default).
+  /// If a placement already exists on frame 0, its transform is updated too —
   /// a placement is not created for transform alone. Frame N>0 writes or
-  /// updates [ExtraFramePlacement] on that frame only. No-op when no extra
-  /// is selected. One history entry.
+  /// updates [ExtraFramePlacement] on that frame only. One history entry.
   void setSubjectTransform(LayerTransform transform) {
     final id = _selectedImageSubjectId;
-    if (id == null) return;
+    if (id == null) {
+      _mutateProject(
+        (project) => project.copyWith(subjectTransform: transform),
+      );
+      return;
+    }
     _requireImageSubjectIndex(id);
     _mutateProject((project) {
       if (_frameIndex == 0) {
@@ -568,6 +592,77 @@ class AnimatedEditorController extends AsyncNotifier<AnimatedEditorSession> {
       );
       return project.copyWith(frames: frames);
     });
+  }
+
+  /// Writes the selected extra's [ImageSubject.cropRect], or the primary
+  /// [AnimatedEditorProject.cropRect] when none is selected. Validates like
+  /// [EditorController.setCropRect]. One history entry.
+  void setCropRect(CropRect? rect) {
+    if (rect != null &&
+        (!rect.left.isFinite ||
+            !rect.top.isFinite ||
+            !(rect.width > 0) ||
+            !(rect.height > 0))) {
+      throw ArgumentError.value(
+        rect,
+        'rect',
+        'must have finite origin and positive width/height',
+      );
+    }
+    final id = _selectedImageSubjectId;
+    if (id == null) {
+      _mutateProject((project) => project.copyWith(cropRect: () => rect));
+      return;
+    }
+    _requireImageSubjectIndex(id);
+    _mutateProject((project) {
+      final extras = [
+        for (final row in project.imageSubjects)
+          row.id == id ? row.copyWith(cropRect: () => rect) : row,
+      ];
+      return project.copyWith(imageSubjects: extras);
+    });
+  }
+
+  /// Nudges the selected subject's [LayerTransform.offset] so destRect
+  /// aligns to the 512 frame. Primary uses project transform + the current
+  /// frame image; extras use extra source + held transform. Copy still
+  /// [EditorController.alignSelectedSubject]. No-op when already aligned.
+  void alignSelectedSubject(SubjectAlign align) {
+    final extraId = _selectedImageSubjectId;
+    if (extraId != null) {
+      final extra = _selectedExtraView();
+      if (extra == null) {
+        throw StateError('No decoded extra "$extraId" to align');
+      }
+      final current = _requireProject().extraTransformOnFrame(
+        extraId,
+        _frameIndex,
+      );
+      final geometry = SubjectGeometry(
+        sourceWidth: extra.sourceImage.width,
+        sourceHeight: extra.sourceImage.height,
+        cropRect: extra.subject.cropRect,
+        transform: current,
+      );
+      final next = current.copyWith(
+        offset: _alignedOffset(current, geometry, align),
+      );
+      if (_sameOffset(next.offset, current.offset)) return;
+      setSubjectTransform(next);
+      return;
+    }
+
+    final project = _requireProject();
+    final geometry = SubjectGeometry.of(
+      project.toEditorProject(_frameIndex),
+      _requireFrameImage(),
+    );
+    final next = project.subjectTransform.copyWith(
+      offset: _alignedOffset(project.subjectTransform, geometry, align),
+    );
+    if (_sameOffset(next.offset, project.subjectTransform.offset)) return;
+    setSubjectTransform(next);
   }
 
   void setDrawBrushKind(DrawBrushKind kind) {
@@ -1610,6 +1705,8 @@ class AnimatedEditorController extends AsyncNotifier<AnimatedEditorSession> {
               ? null
               : Uint8List.fromList(entry.value!),
       },
+      subjectTransform: project.subjectTransform,
+      cropRect: project.cropRect,
     );
   }
 
@@ -1623,6 +1720,8 @@ class AnimatedEditorController extends AsyncNotifier<AnimatedEditorSession> {
       imageSubjects: entry.imageSubjects,
       playbackMode: entry.playbackMode,
       playbackSpeed: entry.playbackSpeed,
+      subjectTransform: entry.subjectTransform,
+      cropRect: () => entry.cropRect,
     );
     final mask = entry.mask;
     _mask = mask == null ? null : Uint8List.fromList(mask);
@@ -2036,10 +2135,39 @@ class AnimatedEditorController extends AsyncNotifier<AnimatedEditorSession> {
     }
     return null;
   }
+
+  /// Unrotated destRect approximation: [center] zeros the offset; edges
+  /// set the axis so destRect + offset touches that side of the 512 frame.
+  ui.Offset _alignedOffset(
+    LayerTransform current,
+    SubjectGeometry geometry,
+    SubjectAlign align,
+  ) {
+    if (align == SubjectAlign.center) return ui.Offset.zero;
+    final dest = geometry.destRect;
+    var dx = current.offset.dx;
+    var dy = current.offset.dy;
+    switch (align) {
+      case SubjectAlign.center:
+        return ui.Offset.zero;
+      case SubjectAlign.left:
+        dx = 0 - dest.left;
+      case SubjectAlign.right:
+        dx = SubjectGeometry.canvasSide - dest.right;
+      case SubjectAlign.top:
+        dy = 0 - dest.top;
+      case SubjectAlign.bottom:
+        dy = SubjectGeometry.canvasSide - dest.bottom;
+    }
+    return ui.Offset(dx, dy);
+  }
+
+  bool _sameOffset(ui.Offset a, ui.Offset b) => a.dx == b.dx && a.dy == b.dy;
 }
 
 /// One undo/redo step for the active frame only: its [FrameEditState],
-/// the project-wide [OutlineSettings], and a copy of the mask buffer.
+/// the project-wide outline / extras / primary transform / crop, and a
+/// copy of the mask buffer.
 class _HistorySnapshot {
   const _HistorySnapshot({
     required this.frame,
@@ -2049,6 +2177,8 @@ class _HistorySnapshot {
     required this.mask,
     required this.imageSubjects,
     required this.extraMasks,
+    required this.subjectTransform,
+    required this.cropRect,
   });
 
   final FrameEditState frame;
@@ -2058,6 +2188,8 @@ class _HistorySnapshot {
   final Uint8List? mask;
   final List<ImageSubject> imageSubjects;
   final Map<String, Uint8List?> extraMasks;
+  final LayerTransform subjectTransform;
+  final CropRect? cropRect;
 }
 
 /// Stashed undo/redo stacks for one frame while another is active.

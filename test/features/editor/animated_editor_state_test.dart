@@ -1216,4 +1216,141 @@ void main() {
     expect(session.project.playbackSpeed, 1.0);
     expect(session.canUndo, isFalse);
   });
+
+  test('setSubjectTransform with no extra writes primary and is undoable', () async {
+    final container = buildContainer();
+    final controller = await openEditor(container);
+
+    const moved = LayerTransform(scale: 2, offset: ui.Offset(10, 20));
+    controller.setSubjectTransform(moved);
+
+    var session = sessionOf(container);
+    expect(session.project.subjectTransform, moved);
+    expect(session.editingTransform, moved);
+    expect(session.canUndo, isTrue);
+    expect(session.project.frames[0].extraPlacements, isEmpty);
+    expect(session.project.frames[1].extraPlacements, isEmpty);
+
+    controller.undo();
+    session = sessionOf(container);
+    expect(session.project.subjectTransform.scale, 1.0);
+    expect(session.project.subjectTransform.offset, ui.Offset.zero);
+    expect(session.editingTransform.scale, 1.0);
+    expect(session.canUndo, isFalse);
+    expect(session.canRedo, isTrue);
+  });
+
+  test('setCropRect writes primary or extra crop, null clears, invalid throws', () async {
+    final container = buildContainer();
+    final controller = await openEditor(container);
+    const primaryCrop = CropRect(0, 0, 6, 6);
+
+    controller.setCropRect(primaryCrop);
+    var session = sessionOf(container);
+    expect(session.project.cropRect, isNotNull);
+    expect(session.project.cropRect!.left, primaryCrop.left);
+    expect(session.project.cropRect!.top, primaryCrop.top);
+    expect(session.project.cropRect!.width, primaryCrop.width);
+    expect(session.project.cropRect!.height, primaryCrop.height);
+    expect(session.editingCropRect!.left, primaryCrop.left);
+    expect(session.canUndo, isTrue);
+
+    controller.setCropRect(null);
+    session = sessionOf(container);
+    expect(session.project.cropRect, isNull);
+    expect(session.editingCropRect, isNull);
+
+    final id = await controller.addImageSubject(await _buildPngBytes(4, 4));
+    const extraCrop = CropRect(1, 1, 2, 2);
+    controller.setCropRect(extraCrop);
+    session = sessionOf(container);
+    expect(session.selectedImageSubjectId, id);
+    expect(session.project.cropRect, isNull);
+    expect(session.project.imageSubjects.single.cropRect, isNotNull);
+    expect(session.project.imageSubjects.single.cropRect!.left, extraCrop.left);
+    expect(session.project.imageSubjects.single.cropRect!.width, extraCrop.width);
+    expect(session.editingCropRect!.left, extraCrop.left);
+
+    controller.setCropRect(null);
+    session = sessionOf(container);
+    expect(session.project.imageSubjects.single.cropRect, isNull);
+    expect(session.editingCropRect, isNull);
+
+    expect(
+      () => controller.setCropRect(const CropRect(double.nan, 0, 4, 4)),
+      throwsArgumentError,
+    );
+    expect(
+      () => controller.setCropRect(const CropRect(0, 0, 0, 4)),
+      throwsArgumentError,
+    );
+    expect(
+      () => controller.setCropRect(const CropRect(0, 0, -2, 4)),
+      throwsArgumentError,
+    );
+  });
+
+  test('alignSelectedSubject(center) zeros a translated primary; already-centered is a no-op', () async {
+    final container = buildContainer();
+    final controller = await openEditor(container);
+
+    controller.setSubjectTransform(
+      const LayerTransform(offset: ui.Offset(40, -18)),
+    );
+    expect(sessionOf(container).project.subjectTransform.offset.dx, 40);
+
+    controller.alignSelectedSubject(SubjectAlign.center);
+    var offset = sessionOf(container).project.subjectTransform.offset;
+    expect(offset.dx, closeTo(0, 0.001));
+    expect(offset.dy, closeTo(0, 0.001));
+    expect(sessionOf(container).canUndo, isTrue);
+
+    final canUndoAfterAlign = sessionOf(container).canUndo;
+    controller.alignSelectedSubject(SubjectAlign.center);
+    offset = sessionOf(container).project.subjectTransform.offset;
+    expect(offset.dx, closeTo(0, 0.001));
+    expect(offset.dy, closeTo(0, 0.001));
+    expect(sessionOf(container).canUndo, canUndoAfterAlign);
+
+    controller.undo();
+    offset = sessionOf(container).project.subjectTransform.offset;
+    expect(offset.dx, 40);
+    expect(offset.dy, -18);
+  });
+
+  test('editingTransform and editingCropRect follow primary vs selected extra', () async {
+    final container = buildContainer();
+    final controller = await openEditor(container);
+    const primaryTransform = LayerTransform(scale: 0.8, offset: ui.Offset(4, 5));
+    const primaryCrop = CropRect(0, 0, 6, 6);
+
+    controller.setSubjectTransform(primaryTransform);
+    controller.setCropRect(primaryCrop);
+    var session = sessionOf(container);
+    expect(session.selectedImageSubjectId, isNull);
+    expect(session.editingTransform, primaryTransform);
+    expect(session.editingCropRect!.left, primaryCrop.left);
+    expect(session.editingCropRect!.width, primaryCrop.width);
+    expect(session.project.subjectTransform, primaryTransform);
+
+    final id = await controller.addImageSubject(await _buildPngBytes(4, 4));
+    const extraTransform = LayerTransform(scale: 1.5, offset: ui.Offset(10, 20));
+    const extraCrop = CropRect(1, 1, 2, 2);
+    controller.setSubjectTransform(extraTransform);
+    controller.setCropRect(extraCrop);
+    session = sessionOf(container);
+    expect(session.selectedImageSubjectId, id);
+    expect(session.editingTransform, extraTransform);
+    expect(session.editingCropRect!.left, extraCrop.left);
+    expect(session.editingCropRect!.width, extraCrop.width);
+    expect(session.project.subjectTransform, primaryTransform);
+    expect(session.project.cropRect!.left, primaryCrop.left);
+    expect(session.project.imageSubjects.single.transform, extraTransform);
+
+    controller.selectImageSubject(null);
+    session = sessionOf(container);
+    expect(session.editingTransform, primaryTransform);
+    expect(session.editingCropRect!.left, primaryCrop.left);
+    expect(session.project.imageSubjects.single.transform, extraTransform);
+  });
 }

@@ -5,9 +5,10 @@
 /// extras, then [AnimatedEditorSession.textLayers], then per-frame draw
 /// strokes. Cutout and draw drags commit 512-space strokes; a second finger
 /// cancels so two-finger gestures never paint. Transform pans/scales/rotates
-/// the selected extra or selected text layer. Text / Transform taps hit-test
-/// session text boxes in 512-space. Pointers are ignored while
-/// [AnimatedEditorSession.isPlaying].
+/// the primary (when no extra is selected), the selected extra, or the
+/// selected text layer. Crop drags a source-space rect on the primary or
+/// the selected extra. Text / Transform taps hit-test session text boxes
+/// in 512-space. Pointers are ignored while [AnimatedEditorSession.isPlaying].
 library;
 
 import 'dart:async';
@@ -61,6 +62,50 @@ const Rect _canvasFrame = Rect.fromLTWH(
 );
 
 const AppColors _canvasColors = AppColors.dark;
+
+/// Crop overlay chrome: border weight and corner-handle radius in screen
+/// pixels (divided by the view scale where they are used), plus the scrim that
+/// dims the part of the source the crop throws away.
+const double _cropBorderWidth = 2.0;
+const double _cropHandleRadius = 6.0;
+const Color _cropScrimColor = Color(0x99000000);
+
+/// How much of the cropped-away surroundings survives once the crop itself
+/// fills the frame: 0x59/0xFF = 35% of the photo, so an outward drag has
+/// something to aim at. Applied as a layer opacity, so only the alpha of this
+/// color is ever used.
+const Color _cropContextTint = Color(0x59000000);
+
+/// How close to a corner or an edge of the crop rect, in SCREEN pixels, one
+/// finger has to land to grab it rather than move the whole rect.
+const double _cropHandleTouchSlop = 24.0;
+
+/// What a single-finger crop drag grabbed: a corner (both of its edges move,
+/// so the opposite corner stays anchored), one edge (that edge only), or the
+/// rect itself (position moves, size does not).
+enum _CropHandle {
+  topLeft(movesLeft: true, movesTop: true),
+  top(movesTop: true),
+  topRight(movesRight: true, movesTop: true),
+  right(movesRight: true),
+  bottomRight(movesRight: true, movesBottom: true),
+  bottom(movesBottom: true),
+  bottomLeft(movesLeft: true, movesBottom: true),
+  left(movesLeft: true),
+  move();
+
+  const _CropHandle({
+    this.movesLeft = false,
+    this.movesTop = false,
+    this.movesRight = false,
+    this.movesBottom = false,
+  });
+
+  final bool movesLeft;
+  final bool movesTop;
+  final bool movesRight;
+  final bool movesBottom;
+}
 
 /// What the cached outline silhouette was rasterised from. [sourceRadius]
 /// folds in the outline width, the crop and the subject scale (it is
@@ -126,11 +171,21 @@ class _FrameEditorCanvasSurfaceState extends State<_FrameEditorCanvasSurface> {
   Offset? _imageTapCandidate;
   String? _draggedExtraId;
   LayerTransform? _pendingExtraTransform;
+  LayerTransform? _pendingPrimaryTransform;
   String? _draggedTextLayerId;
   LayerTransform? _pendingTextTransform;
   LayerTransform? _startTransform;
   LayerTransform? _gestureOriginTransform;
   Offset _startFocal = Offset.zero;
+  Offset _startFocalCanvas = Offset.zero;
+
+  /// The crop rect being dragged, in SOURCE pixel space, and what the finger
+  /// grabbed. [_gestureOriginCropRect] is the commit baseline and is never
+  /// rebased; [_startCropRect] is this sub-gesture's baseline.
+  Rect? _pendingCrop;
+  Rect? _startCropRect;
+  Rect? _gestureOriginCropRect;
+  _CropHandle? _cropHandle;
 
   /// True while the live extra rotation is inside a cardinal snap, so haptic
   /// fires once on enter and the axis guide stays up until we leave.
@@ -220,6 +275,14 @@ class _FrameEditorCanvasSurfaceState extends State<_FrameEditorCanvasSurface> {
                   onionNextImage: widget.session.onionSkinEnabled
                       ? widget.session.onionNextImage
                       : null,
+                  primaryCropRect: _livePrimaryCropRect(),
+                  primaryTransform:
+                      _pendingPrimaryTransform ??
+                      widget.session.project.subjectTransform,
+                  cropSourceImage: _cropSourceImage(),
+                  editingCropRect: widget.session.editingCropRect,
+                  pendingCropRect: _pendingCrop,
+                  cropViewRect: _cropViewRect(),
                 ),
                 child: const SizedBox.expand(),
               ),
@@ -240,6 +303,49 @@ class _FrameEditorCanvasSurfaceState extends State<_FrameEditorCanvasSurface> {
   }
 
   double _viewScale() => _viewport.shortestSide / SubjectGeometry.canvasSide;
+
+  Offset _toScreen(Offset canvasPoint) {
+    final fit = _viewScale();
+    final origin = Offset(
+      (_viewport.width - SubjectGeometry.canvasSide * fit) / 2,
+      (_viewport.height - SubjectGeometry.canvasSide * fit) / 2,
+    );
+    return origin + canvasPoint * fit;
+  }
+
+  /// Live primary crop: in-gesture preview when the primary is the crop
+  /// target, otherwise the committed project crop.
+  CropRect? _livePrimaryCropRect() {
+    final pending = _pendingCrop;
+    if (pending != null && widget.session.selectedImageSubjectId == null) {
+      return CropRect(pending.left, pending.top, pending.width, pending.height);
+    }
+    return widget.session.project.cropRect;
+  }
+
+  SubjectGeometry _primaryGeometry({required bool live}) {
+    final session = widget.session;
+    return SubjectGeometry(
+      sourceWidth: session.frameImage.width,
+      sourceHeight: session.frameImage.height,
+      cropRect: live ? _livePrimaryCropRect() : session.project.cropRect,
+      transform: live
+          ? (_pendingPrimaryTransform ?? session.project.subjectTransform)
+          : session.project.subjectTransform,
+    );
+  }
+
+  ui.Image _cropSourceImage() {
+    final extra = _selectedExtra();
+    return extra?.sourceImage ?? widget.session.frameImage;
+  }
+
+  Rect _sessionCropRect() =>
+      _subjectCropRect(widget.session.editingCropRect, _cropSourceImage());
+
+  Rect _workingCropRect() => _pendingCrop ?? _sessionCropRect();
+
+  Rect _cropViewRect() => _gestureOriginCropRect ?? _sessionCropRect();
 
   ImageSubjectView? _selectedExtra() =>
       _extraById(widget.session.selectedImageSubjectId);
@@ -333,11 +439,14 @@ class _FrameEditorCanvasSurfaceState extends State<_FrameEditorCanvasSurface> {
   void _handlePointerDown(PointerDownEvent event) {
     _activePointers++;
     if (_activePointers > 1) {
-      if (_liveStroke != null || _liveDrawStroke != null) {
+      if (_liveStroke != null ||
+          _liveDrawStroke != null ||
+          _pendingCrop != null) {
         setState(() {
           _liveStroke = null;
           _liveDrawStroke = null;
         });
+        _clearCropGesture();
       }
       _imageTapCandidate = null;
       return;
@@ -346,12 +455,15 @@ class _FrameEditorCanvasSurfaceState extends State<_FrameEditorCanvasSurface> {
     final tool = widget.session.tool;
     if (tool == EditorTool.transform ||
         tool == EditorTool.cutout ||
-        tool == EditorTool.text) {
+        tool == EditorTool.text ||
+        tool == EditorTool.crop) {
       _imageTapCandidate = event.localPosition;
     } else {
       _imageTapCandidate = null;
     }
-    if (tool == EditorTool.transform || tool == EditorTool.text) {
+    if (tool == EditorTool.transform ||
+        tool == EditorTool.text ||
+        tool == EditorTool.crop) {
       return;
     }
 
@@ -422,12 +534,14 @@ class _FrameEditorCanvasSurfaceState extends State<_FrameEditorCanvasSurface> {
       }
       if (tap != null &&
           (widget.session.tool == EditorTool.transform ||
-              widget.session.tool == EditorTool.cutout)) {
+              widget.session.tool == EditorTool.cutout ||
+              widget.session.tool == EditorTool.crop)) {
         final nextId = _extraIdAt(tap);
         if (nextId != widget.session.selectedImageSubjectId) {
           if (widget.session.tool == EditorTool.transform) {
             _discardPendingExtraTransform();
           }
+          _clearCropGesture();
           if (_liveStroke != null) {
             setState(() => _liveStroke = null);
           }
@@ -448,8 +562,20 @@ class _FrameEditorCanvasSurfaceState extends State<_FrameEditorCanvasSurface> {
         _discardPendingExtraTransform();
         return;
       }
+      final pendingExtra = _pendingExtraTransform;
+      if (widget.session.tool == EditorTool.transform &&
+          tap != null &&
+          _extraIdAt(tap) == null &&
+          pendingExtra != null &&
+          origin != null &&
+          _sameTransform(pendingExtra, origin)) {
+        _discardPendingExtraTransform();
+        widget.controller.selectImageSubject(null);
+        return;
+      }
     }
 
+    _commitCropRect();
     _commitPendingExtraTransform();
 
     final cutout = _liveStroke;
@@ -471,6 +597,18 @@ class _FrameEditorCanvasSurfaceState extends State<_FrameEditorCanvasSurface> {
 
   void _handleScaleStart(ScaleStartDetails details) {
     final tool = widget.session.tool;
+    if (tool == EditorTool.crop) {
+      if (details.pointerCount != 1) {
+        _clearCropGesture();
+        return;
+      }
+      final hitId = _extraIdAt(details.localFocalPoint);
+      if (hitId != null && hitId != widget.session.selectedImageSubjectId) {
+        return;
+      }
+      _beginCropDrag(details);
+      return;
+    }
     if (tool == EditorTool.text) {
       if (widget.session.selectedTextLayerId == null) return;
       if (_draggedTextLayerId == null &&
@@ -504,7 +642,24 @@ class _FrameEditorCanvasSurfaceState extends State<_FrameEditorCanvasSurface> {
     }
     if (widget.session.selectedTextLayerId != null) {
       _beginTextDrag(details);
+      return;
     }
+    if (_textLayerIdAt(details.localFocalPoint) != null) {
+      return;
+    }
+    _beginPrimaryTransform(details);
+  }
+
+  void _beginPrimaryTransform(ScaleStartDetails details) {
+    final session = widget.session;
+    setState(() {
+      _startFocal = details.localFocalPoint;
+      _startTransform =
+          _pendingPrimaryTransform ?? session.project.subjectTransform;
+      _gestureOriginTransform ??= session.project.subjectTransform;
+      _pendingPrimaryTransform = _startTransform;
+      _primeRotationSnap(_startTransform!.rotationRad, showGuide: false);
+    });
   }
 
   void _beginTextDrag(ScaleStartDetails details) {
@@ -521,8 +676,17 @@ class _FrameEditorCanvasSurfaceState extends State<_FrameEditorCanvasSurface> {
   }
 
   void _handleScaleUpdate(ScaleUpdateDetails details) {
-    if (widget.session.tool != EditorTool.transform &&
-        widget.session.tool != EditorTool.text) {
+    final tool = widget.session.tool;
+    if (tool == EditorTool.crop) {
+      final tap = _imageTapCandidate;
+      if (tap != null &&
+          (details.localFocalPoint - tap).distance > kTouchSlop) {
+        _imageTapCandidate = null;
+      }
+      _updateCropRect(details.localFocalPoint);
+      return;
+    }
+    if (tool != EditorTool.transform && tool != EditorTool.text) {
       return;
     }
     if (_startTransform == null) return;
@@ -534,8 +698,10 @@ class _FrameEditorCanvasSurfaceState extends State<_FrameEditorCanvasSurface> {
       final next = _draggedTransform(details);
       if (_draggedTextLayerId != null) {
         _pendingTextTransform = next;
-      } else {
+      } else if (_draggedExtraId != null) {
         _pendingExtraTransform = next;
+      } else {
+        _pendingPrimaryTransform = next;
       }
     });
   }
@@ -567,6 +733,14 @@ class _FrameEditorCanvasSurfaceState extends State<_FrameEditorCanvasSurface> {
         !_sameTransform(pendingExtra, origin)) {
       widget.controller.setSubjectTransform(pendingExtra);
     }
+    final pendingPrimary = _pendingPrimaryTransform;
+    if (origin != null &&
+        pendingPrimary != null &&
+        extraId == null &&
+        _draggedTextLayerId == null &&
+        !_sameTransform(pendingPrimary, origin)) {
+      widget.controller.setSubjectTransform(pendingPrimary);
+    }
     final pendingText = _pendingTextTransform;
     final textId = _draggedTextLayerId;
     if (origin != null &&
@@ -590,6 +764,7 @@ class _FrameEditorCanvasSurfaceState extends State<_FrameEditorCanvasSurface> {
   void _clearExtraGesture() {
     final hadGesture =
         _pendingExtraTransform != null ||
+        _pendingPrimaryTransform != null ||
         _pendingTextTransform != null ||
         _startTransform != null ||
         _draggedExtraId != null ||
@@ -598,12 +773,87 @@ class _FrameEditorCanvasSurfaceState extends State<_FrameEditorCanvasSurface> {
     if (!hadGesture && !hadSnap) return;
     setState(() {
       _pendingExtraTransform = null;
+      _pendingPrimaryTransform = null;
       _pendingTextTransform = null;
       _startTransform = null;
       _gestureOriginTransform = null;
       _draggedExtraId = null;
       _draggedTextLayerId = null;
       _clearRotationSnap();
+    });
+  }
+
+  void _beginCropDrag(ScaleStartDetails details) {
+    final handle = _cropHandleAt(details.localFocalPoint);
+    if (handle == null) return;
+    setState(() {
+      _cropHandle = handle;
+      _startFocal = details.localFocalPoint;
+      _startFocalCanvas = _toCanvas(details.localFocalPoint);
+      _startCropRect = _pendingCrop ?? _sessionCropRect();
+      _gestureOriginCropRect ??= _sessionCropRect();
+      _pendingCrop = _startCropRect;
+    });
+  }
+
+  _CropHandle? _cropHandleAt(Offset localPoint) {
+    final geometry = _cropViewGeometry(_cropSourceImage(), _cropViewRect());
+    if (!geometry.isValid) return null;
+    final canvasRect = _cropSourceToCanvasRect(_workingCropRect(), geometry);
+    final screenRect = Rect.fromPoints(
+      _toScreen(canvasRect.topLeft),
+      _toScreen(canvasRect.bottomRight),
+    );
+    return _cropHandleFor(localPoint, screenRect);
+  }
+
+  void _updateCropRect(Offset localFocalPoint) {
+    final handle = _cropHandle;
+    final start = _startCropRect;
+    if (handle == null || start == null) return;
+    final source = _cropSourceImage();
+    final geometry = _cropViewGeometry(source, _cropViewRect());
+    if (!geometry.isValid) return;
+
+    final from = _cropCanvasToSourcePoint(_startFocalCanvas, geometry);
+    final to = _cropCanvasToSourcePoint(_toCanvas(localFocalPoint), geometry);
+    final dragged = _cropRectAfterDrag(
+      start,
+      handle,
+      to - from,
+      Size(source.width.toDouble(), source.height.toDouble()),
+    );
+    if (dragged == _pendingCrop) return;
+    setState(() => _pendingCrop = dragged);
+  }
+
+  void _commitCropRect() {
+    final origin = _gestureOriginCropRect;
+    if (origin == null) return;
+    final pending = _pendingCrop;
+    if (pending != null &&
+        pending != origin &&
+        pending.width > 0 &&
+        pending.height > 0) {
+      widget.controller.setCropRect(
+        CropRect(pending.left, pending.top, pending.width, pending.height),
+      );
+    }
+    _clearCropGesture();
+  }
+
+  void _clearCropGesture() {
+    if (_pendingCrop == null &&
+        _startCropRect == null &&
+        _gestureOriginCropRect == null &&
+        _cropHandle == null) {
+      return;
+    }
+    setState(() {
+      _pendingCrop = null;
+      _startCropRect = null;
+      _gestureOriginCropRect = null;
+      _cropHandle = null;
     });
   }
 
@@ -633,9 +883,9 @@ class _FrameEditorCanvasSurfaceState extends State<_FrameEditorCanvasSurface> {
   // --- Outline silhouette cache ------------------------------------------
 
   /// Rebuilds the cached silhouette only when what it is made of changed.
-  /// The pending (in-gesture) extra transform is deliberately ignored: a
-  /// pinch would otherwise dilate on every pointer event. The primary frame
-  /// transform is identity.
+  /// The pending (in-gesture) transform is deliberately ignored: a pinch
+  /// would otherwise dilate on every pointer event. The committed project
+  /// crop and subject transform are used.
   void _syncOutline() {
     final session = widget.session;
     final outline = session.project.outline;
@@ -644,12 +894,7 @@ class _FrameEditorCanvasSurfaceState extends State<_FrameEditorCanvasSurface> {
       _dropOutline();
       return;
     }
-    final geometry = SubjectGeometry(
-      sourceWidth: session.frameImage.width,
-      sourceHeight: session.frameImage.height,
-      cropRect: null,
-      transform: const LayerTransform(),
-    );
+    final geometry = _primaryGeometry(live: false);
     if (!geometry.isInvertible) {
       _dropOutline();
       return;
@@ -884,12 +1129,7 @@ class _FrameEditorCanvasSurfaceState extends State<_FrameEditorCanvasSurface> {
     final canvas = _toCanvas(tap);
     final extra = _selectedExtra();
     final geometry = extra == null
-        ? SubjectGeometry(
-            sourceWidth: widget.session.frameImage.width,
-            sourceHeight: widget.session.frameImage.height,
-            cropRect: null,
-            transform: const LayerTransform(),
-          )
+        ? _primaryGeometry(live: true)
         : SubjectGeometry(
             sourceWidth: extra.sourceImage.width,
             sourceHeight: extra.sourceImage.height,
@@ -985,9 +1225,187 @@ _TextLayerBox _textLayerBox(TextLayer layer, LayerTransform transform) {
   return _TextLayerBox(textLayerBoxSize(layer), transform);
 }
 
-/// Identity-geometry paint of one frame: checkerboard, onion ghosts,
-/// then the source stencilled through [maskImage], then extras, then
-/// session text layers, then draw strokes. Live cutout punches the
+// --- Crop overlay --------------------------------------------------------
+
+/// The geometry the crop tool previews through: the RAW source, untransformed,
+/// contain-fitted into the frame through [viewRect] — the crop the last commit
+/// left. The overlay and its gestures both go through this, so the rect sits
+/// exactly on the photo the user sees.
+SubjectGeometry _cropViewGeometry(ui.Image source, Rect viewRect) =>
+    SubjectGeometry(
+      sourceWidth: source.width,
+      sourceHeight: source.height,
+      cropRect: CropRect(
+        viewRect.left,
+        viewRect.top,
+        viewRect.width,
+        viewRect.height,
+      ),
+      transform: const LayerTransform(),
+    );
+
+Offset _cropSourceToCanvasPoint(Offset sourcePoint, SubjectGeometry geometry) {
+  final dest = geometry.destRect;
+  final source = geometry.sourceRect;
+  return Offset(
+    dest.left + (sourcePoint.dx - source.left) * geometry.baseScale,
+    dest.top + (sourcePoint.dy - source.top) * geometry.baseScale,
+  );
+}
+
+Offset _cropCanvasToSourcePoint(Offset canvasPoint, SubjectGeometry geometry) =>
+    geometry.canvasToSource(canvasPoint);
+
+Rect _cropSourceToCanvasRect(Rect sourceRect, SubjectGeometry geometry) =>
+    Rect.fromPoints(
+      _cropSourceToCanvasPoint(sourceRect.topLeft, geometry),
+      _cropSourceToCanvasPoint(sourceRect.bottomRight, geometry),
+    );
+
+/// [crop] as a source-space rect; the whole [source] when there is no crop.
+Rect _subjectCropRect(CropRect? crop, ui.Image source) {
+  if (crop == null) {
+    return Rect.fromLTWH(
+      0,
+      0,
+      source.width.toDouble(),
+      source.height.toDouble(),
+    );
+  }
+  return Rect.fromLTWH(crop.left, crop.top, crop.width, crop.height);
+}
+
+/// The rect the overlay draws, in source pixels: the in-gesture preview when
+/// there is one, else the selected subject's crop, else the whole source.
+Rect _cropRectFor(CropRect? crop, ui.Image source, Rect? pending) =>
+    pending ?? _subjectCropRect(crop, source);
+
+/// [start] after a drag of [delta] source pixels on [handle], clamped: the
+/// rect stays inside the source, every side stays at least [minCropSourcePx]
+/// long (or the whole source side, when the source itself is smaller than
+/// that), a move keeps its size and a resize keeps its anchor.
+Rect _cropRectAfterDrag(
+  Rect start,
+  _CropHandle handle,
+  Offset delta,
+  Size source,
+) {
+  if (handle == _CropHandle.move) {
+    return Rect.fromLTWH(
+      (start.left + delta.dx).clamp(
+        0.0,
+        math.max(source.width - start.width, 0.0),
+      ),
+      (start.top + delta.dy).clamp(
+        0.0,
+        math.max(source.height - start.height, 0.0),
+      ),
+      start.width,
+      start.height,
+    );
+  }
+
+  final minWidth = math.min(minCropSourcePx, source.width);
+  final minHeight = math.min(minCropSourcePx, source.height);
+  var left = start.left;
+  var top = start.top;
+  var right = start.right;
+  var bottom = start.bottom;
+  if (handle.movesLeft) {
+    left = _clampLowerCropEdge(start.left + delta.dx, right, minWidth);
+  } else if (handle.movesRight) {
+    right = _clampUpperCropEdge(
+      start.right + delta.dx,
+      left,
+      source.width,
+      minWidth,
+    );
+  }
+  if (handle.movesTop) {
+    top = _clampLowerCropEdge(start.top + delta.dy, bottom, minHeight);
+  } else if (handle.movesBottom) {
+    bottom = _clampUpperCropEdge(
+      start.bottom + delta.dy,
+      top,
+      source.height,
+      minHeight,
+    );
+  }
+  return Rect.fromLTRB(left, top, right, bottom);
+}
+
+double _clampLowerCropEdge(double moving, double anchor, double minSide) =>
+    moving.clamp(0.0, math.max(anchor - minSide, 0.0));
+
+double _clampUpperCropEdge(
+  double moving,
+  double anchor,
+  double limit,
+  double minSide,
+) => moving.clamp(math.min(anchor + minSide, limit), limit);
+
+_CropHandle? _cropHandleFor(Offset localPoint, Rect screenRect) {
+  final corner = _nearestCropTarget({
+    _CropHandle.topLeft: (localPoint - screenRect.topLeft).distance,
+    _CropHandle.topRight: (localPoint - screenRect.topRight).distance,
+    _CropHandle.bottomRight: (localPoint - screenRect.bottomRight).distance,
+    _CropHandle.bottomLeft: (localPoint - screenRect.bottomLeft).distance,
+  });
+  if (corner != null) return corner;
+
+  final edge = _nearestCropTarget({
+    _CropHandle.left: _distanceToSegment(
+      localPoint,
+      screenRect.topLeft,
+      screenRect.bottomLeft,
+    ),
+    _CropHandle.top: _distanceToSegment(
+      localPoint,
+      screenRect.topLeft,
+      screenRect.topRight,
+    ),
+    _CropHandle.right: _distanceToSegment(
+      localPoint,
+      screenRect.topRight,
+      screenRect.bottomRight,
+    ),
+    _CropHandle.bottom: _distanceToSegment(
+      localPoint,
+      screenRect.bottomLeft,
+      screenRect.bottomRight,
+    ),
+  });
+  if (edge != null) return edge;
+
+  return screenRect.contains(localPoint) ? _CropHandle.move : null;
+}
+
+_CropHandle? _nearestCropTarget(Map<_CropHandle, double> distances) {
+  _CropHandle? nearest;
+  var shortest = _cropHandleTouchSlop;
+  for (final entry in distances.entries) {
+    if (entry.value <= shortest) {
+      nearest = entry.key;
+      shortest = entry.value;
+    }
+  }
+  return nearest;
+}
+
+double _distanceToSegment(Offset point, Offset from, Offset to) {
+  final span = to - from;
+  final spanLengthSquared = span.dx * span.dx + span.dy * span.dy;
+  if (spanLengthSquared <= 0) return (point - from).distance;
+  final relative = point - from;
+  final along =
+      ((relative.dx * span.dx + relative.dy * span.dy) / spanLengthSquared)
+          .clamp(0.0, 1.0);
+  return (relative - span * along).distance;
+}
+
+/// Frame paint: checkerboard, onion ghosts, then the source stencilled through
+/// [maskImage] via project crop + transform (plus live pending), then extras,
+/// then session text layers, then draw strokes. Live cutout punches the
 /// selected subject (primary when none is selected). Never puts
 /// `colorFilter` and `srcIn` on the same [Paint].
 class _FrameEditorPainter extends CustomPainter {
@@ -1014,6 +1432,12 @@ class _FrameEditorPainter extends CustomPainter {
     required this.showRotateSnapGuide,
     required this.onionPreviousImage,
     required this.onionNextImage,
+    required this.primaryCropRect,
+    required this.primaryTransform,
+    required this.cropSourceImage,
+    required this.editingCropRect,
+    required this.pendingCropRect,
+    required this.cropViewRect,
   });
 
   final ui.Image frameImage;
@@ -1038,6 +1462,12 @@ class _FrameEditorPainter extends CustomPainter {
   final bool showRotateSnapGuide;
   final ui.Image? onionPreviousImage;
   final ui.Image? onionNextImage;
+  final CropRect? primaryCropRect;
+  final LayerTransform primaryTransform;
+  final ui.Image cropSourceImage;
+  final CropRect? editingCropRect;
+  final Rect? pendingCropRect;
+  final Rect cropViewRect;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -1064,6 +1494,9 @@ class _FrameEditorPainter extends CustomPainter {
     paintDrawStrokes(canvas, drawStrokes, live: liveDrawStroke);
     for (final layer in textLayers) {
       _paintTextLayer(canvas, layer, fit);
+    }
+    if (tool == EditorTool.crop) {
+      _paintCropPreview(canvas, fit);
     }
 
     canvas.restore();
@@ -1128,8 +1561,8 @@ class _FrameEditorPainter extends CustomPainter {
     final geometry = SubjectGeometry(
       sourceWidth: frameImage.width,
       sourceHeight: frameImage.height,
-      cropRect: null,
-      transform: const LayerTransform(),
+      cropRect: primaryCropRect,
+      transform: primaryTransform,
     );
     if (!geometry.isValid) return;
 
@@ -1246,10 +1679,15 @@ class _FrameEditorPainter extends CustomPainter {
     final transform = extra.subject.id == extraOverrideId
         ? extraOverrideTransform ?? extra.subject.transform
         : extra.subject.transform;
+    final pending = pendingCropRect;
+    final cropRect =
+        extra.subject.id == selectedImageSubjectId && pending != null
+        ? CropRect(pending.left, pending.top, pending.width, pending.height)
+        : extra.subject.cropRect;
     final geometry = SubjectGeometry(
       sourceWidth: extra.sourceImage.width,
       sourceHeight: extra.sourceImage.height,
-      cropRect: extra.subject.cropRect,
+      cropRect: cropRect,
       transform: transform,
     );
     if (!geometry.isValid) return;
@@ -1339,6 +1777,16 @@ class _FrameEditorPainter extends CustomPainter {
     Offset origin,
     double viewScale,
   ) {
+    final geometry = _snapGuideGeometry();
+    if (geometry == null || !geometry.isValid) return;
+    canvas.save();
+    canvas.translate(origin.dx, origin.dy);
+    canvas.scale(viewScale);
+    _paintRotateSnapAxis(canvas, geometry, viewScale);
+    canvas.restore();
+  }
+
+  SubjectGeometry? _snapGuideGeometry() {
     ImageSubjectView? extra;
     for (final candidate in extraSubjects) {
       if (candidate.subject.id == selectedImageSubjectId) {
@@ -1346,22 +1794,84 @@ class _FrameEditorPainter extends CustomPainter {
         break;
       }
     }
-    if (extra == null) return;
-    final transform = extra.subject.id == extraOverrideId
-        ? extraOverrideTransform ?? extra.subject.transform
-        : extra.subject.transform;
-    final geometry = SubjectGeometry(
-      sourceWidth: extra.sourceImage.width,
-      sourceHeight: extra.sourceImage.height,
-      cropRect: extra.subject.cropRect,
-      transform: transform,
+    if (extra != null) {
+      final transform = extra.subject.id == extraOverrideId
+          ? extraOverrideTransform ?? extra.subject.transform
+          : extra.subject.transform;
+      return SubjectGeometry(
+        sourceWidth: extra.sourceImage.width,
+        sourceHeight: extra.sourceImage.height,
+        cropRect: extra.subject.cropRect,
+        transform: transform,
+      );
+    }
+    if (selectedImageSubjectId != null) return null;
+    return SubjectGeometry(
+      sourceWidth: frameImage.width,
+      sourceHeight: frameImage.height,
+      cropRect: primaryCropRect,
+      transform: primaryTransform,
     );
+  }
+
+  void _paintCropPreview(Canvas canvas, double viewScale) {
+    final geometry = _cropViewGeometry(cropSourceImage, cropViewRect);
     if (!geometry.isValid) return;
-    canvas.save();
-    canvas.translate(origin.dx, origin.dy);
-    canvas.scale(viewScale);
-    _paintRotateSnapAxis(canvas, geometry, viewScale);
+
+    final sourceBounds = Rect.fromLTWH(
+      0,
+      0,
+      cropSourceImage.width.toDouble(),
+      cropSourceImage.height.toDouble(),
+    );
+    final contextRect = _cropSourceToCanvasRect(sourceBounds, geometry);
+    canvas.saveLayer(contextRect, Paint()..color = _cropContextTint);
+    canvas.drawImageRect(
+      cropSourceImage,
+      sourceBounds,
+      contextRect,
+      _imagePaint(),
+    );
     canvas.restore();
+
+    final workingSourceRect = _cropRectFor(
+      editingCropRect,
+      cropSourceImage,
+      pendingCropRect,
+    );
+    final rect = _cropSourceToCanvasRect(workingSourceRect, geometry);
+    canvas.drawImageRect(
+      cropSourceImage,
+      workingSourceRect,
+      rect,
+      _imagePaint(),
+    );
+
+    canvas.drawPath(
+      Path.combine(
+        PathOperation.difference,
+        Path()..addRect(contextRect),
+        Path()..addRect(rect),
+      ),
+      Paint()..color = _cropScrimColor,
+    );
+    canvas.drawRect(
+      rect,
+      Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = _cropBorderWidth / viewScale
+        ..color = _canvasColors.accent,
+    );
+    final handlePaint = Paint()..color = _canvasColors.accent;
+    final handleRadius = _cropHandleRadius / viewScale;
+    for (final corner in [
+      rect.topLeft,
+      rect.topRight,
+      rect.bottomRight,
+      rect.bottomLeft,
+    ]) {
+      canvas.drawCircle(corner, handleRadius, handlePaint);
+    }
   }
 
   /// One accent line through the extra centre: horizontal at 0/±π,
@@ -1511,7 +2021,13 @@ class _FrameEditorPainter extends CustomPainter {
         !identical(liveDrawStroke, oldDelegate.liveDrawStroke) ||
         showRotateSnapGuide != oldDelegate.showRotateSnapGuide ||
         !identical(onionPreviousImage, oldDelegate.onionPreviousImage) ||
-        !identical(onionNextImage, oldDelegate.onionNextImage);
+        !identical(onionNextImage, oldDelegate.onionNextImage) ||
+        editingCropRect != oldDelegate.editingCropRect ||
+        !_sameOptionalTransform(primaryTransform, oldDelegate.primaryTransform) ||
+        primaryCropRect != oldDelegate.primaryCropRect ||
+        !identical(cropSourceImage, oldDelegate.cropSourceImage) ||
+        pendingCropRect != oldDelegate.pendingCropRect ||
+        cropViewRect != oldDelegate.cropViewRect;
   }
 
   bool _sameOptionalTransform(LayerTransform? a, LayerTransform? b) {

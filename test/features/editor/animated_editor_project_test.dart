@@ -1,3 +1,5 @@
+import 'dart:ui' show Offset;
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sticker_forge/features/editor/animated_editor_project.dart';
 import 'package:sticker_forge/features/editor/editor_project.dart';
@@ -677,5 +679,125 @@ void main() {
       ],
     );
     expect(encoded.playbackMode, PlaybackMode.reverse);
+  });
+
+  test('encode/decode round-trips primary subject transform and crop', () {
+    const transform = LayerTransform(
+      offset: Offset(15, -8),
+      scale: 1.25,
+      rotationRad: 0.75,
+      flipH: true,
+    );
+    const crop = CropRect(10, 20, 200, 180);
+    final original = AnimatedEditorProject(
+      durationsMs: const [80, 120],
+      frames: [
+        FrameEditState(sourceImageName: animatedFrameAssetName(0)),
+        FrameEditState(sourceImageName: animatedFrameAssetName(1)),
+      ],
+      subjectTransform: transform,
+      cropRect: crop,
+    );
+
+    final decoded = AnimatedEditorProject.decode(original.encode());
+    expect(decoded.subjectTransform.offset, const Offset(15, -8));
+    expect(decoded.subjectTransform.scale, 1.25);
+    expect(decoded.subjectTransform.rotationRad, 0.75);
+    expect(decoded.subjectTransform.flipH, isTrue);
+    expect(decoded.cropRect, isNotNull);
+    expect(decoded.cropRect!.left, 10);
+    expect(decoded.cropRect!.top, 20);
+    expect(decoded.cropRect!.width, 200);
+    expect(decoded.cropRect!.height, 180);
+    expect(decoded.schemaVersion, 1);
+  });
+
+  test('toEditorProject passes primary subject transform and crop', () {
+    const transform = LayerTransform(
+      offset: Offset(15, -8),
+      scale: 1.25,
+      rotationRad: 0.75,
+      flipH: true,
+    );
+    const crop = CropRect(10, 20, 200, 180);
+    final project = AnimatedEditorProject(
+      durationsMs: const [100],
+      frames: [FrameEditState(sourceImageName: animatedFrameAssetName(0))],
+      subjectTransform: transform,
+      cropRect: crop,
+    );
+
+    final synthetic = project.toEditorProject(0);
+    expect(synthetic.subjectTransform.offset, const Offset(15, -8));
+    expect(synthetic.subjectTransform.scale, 1.25);
+    expect(synthetic.subjectTransform.rotationRad, 0.75);
+    expect(synthetic.subjectTransform.flipH, isTrue);
+    expect(synthetic.cropRect, crop);
+  });
+
+  test('legacy JSON without subject_transform or crop_rect decodes as identity', () {
+    const encoded = '''
+{
+  "kind": "animated_frames",
+  "schema_version": 1,
+  "durations_ms": [100, 100],
+  "frames": [
+    {"source_image_name": "frame_000.png"},
+    {"source_image_name": "frame_001.png"}
+  ]
+}''';
+    final decoded = AnimatedEditorProject.decode(encoded);
+    expect(decoded.subjectTransform, const LayerTransform());
+    expect(decoded.cropRect, isNull);
+  });
+
+  test('copyWith cropRect callback clears an existing crop', () {
+    final project = AnimatedEditorProject(
+      durationsMs: const [100],
+      frames: [FrameEditState(sourceImageName: animatedFrameAssetName(0))],
+      cropRect: const CropRect(10, 20, 200, 180),
+    );
+    expect(project.cropRect, isNotNull);
+
+    final cleared = project.copyWith(cropRect: () => null);
+    expect(cleared.cropRect, isNull);
+    expect(project.cropRect, isNotNull);
+  });
+
+  test('trimmedToRange and applyPlaybackTransform keep transform and crop', () {
+    const transform = LayerTransform(
+      offset: Offset(4, 6),
+      scale: 0.9,
+      rotationRad: 0.1,
+      flipH: true,
+    );
+    const crop = CropRect(10, 20, 200, 180);
+    final project = AnimatedEditorProject(
+      durationsMs: const [100, 100, 100, 100],
+      frames: [
+        FrameEditState(sourceImageName: animatedFrameAssetName(0)),
+        FrameEditState(sourceImageName: animatedFrameAssetName(1)),
+        FrameEditState(sourceImageName: animatedFrameAssetName(2)),
+        FrameEditState(sourceImageName: animatedFrameAssetName(3)),
+      ],
+      subjectTransform: transform,
+      cropRect: crop,
+      playbackMode: PlaybackMode.reverse,
+      playbackSpeed: 2.0,
+    );
+
+    final trimmed = project.trimmedToRange(startMs: 100, endMs: 300);
+    expect(trimmed.subjectTransform.offset, transform.offset);
+    expect(trimmed.subjectTransform.scale, transform.scale);
+    expect(trimmed.subjectTransform.rotationRad, transform.rotationRad);
+    expect(trimmed.subjectTransform.flipH, transform.flipH);
+    expect(trimmed.cropRect, crop);
+
+    final played = project.applyPlaybackTransform();
+    expect(played.subjectTransform.offset, transform.offset);
+    expect(played.subjectTransform.scale, transform.scale);
+    expect(played.subjectTransform.rotationRad, transform.rotationRad);
+    expect(played.subjectTransform.flipH, transform.flipH);
+    expect(played.cropRect, crop);
   });
 }

@@ -1,4 +1,4 @@
-/// Frame-by-frame editor for animated stickers: transform (extras), cutout,
+/// Frame-by-frame editor for animated stickers: transform, crop, cutout,
 /// outline, text, draw, play/pause, and a timeline. Talks only through
 /// [animatedEditorControllerProvider].
 library;
@@ -16,6 +16,7 @@ import 'editor_screen.dart'
         editorAdjustBrightnessSlider,
         editorAdjustContrastSlider,
         editorAdjustSaturationSlider,
+        editorAlignCenterButton,
         editorFeatherMaskButton,
         editorInvertMaskButton;
 import 'editor_state.dart';
@@ -29,6 +30,8 @@ const frameEditorTimeline = Key('frameEditorTimeline');
 const frameEditorSaveButton = Key('frameEditorSaveButton');
 const frameEditorPlayButton = Key('frameEditorPlayButton');
 const frameEditorCutoutTool = Key('frameEditorCutoutTool');
+const frameEditorCropTool = Key('frameEditorCropTool');
+const frameEditorPrimaryChip = Key('frameEditorPrimaryChip');
 const frameEditorOutlineTool = Key('frameEditorOutlineTool');
 const frameEditorDrawTool = Key('frameEditorDrawTool');
 const frameEditorTransformTool = Key('frameEditorTransformTool');
@@ -657,6 +660,7 @@ class _ToolRail extends StatelessWidget {
   static const _railTools = {
     EditorTool.transform,
     EditorTool.cutout,
+    EditorTool.crop,
     EditorTool.outline,
     EditorTool.text,
     EditorTool.draw,
@@ -675,6 +679,12 @@ class _ToolRail extends StatelessWidget {
           icon: Icons.content_cut,
           label: 'Cutout',
           key: frameEditorCutoutTool,
+        ),
+        (
+          tool: EditorTool.crop,
+          icon: Icons.crop,
+          label: 'Crop',
+          key: frameEditorCropTool,
         ),
         (
           tool: EditorTool.outline,
@@ -841,6 +851,8 @@ class _ToolPanel extends StatelessWidget {
     switch (session.tool) {
       case EditorTool.transform:
         return _TransformPanel(session: session, controller: controller);
+      case EditorTool.crop:
+        return _CropPanel(session: session, controller: controller);
       case EditorTool.outline:
         return _OutlinePanel(session: session, controller: controller);
       case EditorTool.draw:
@@ -848,7 +860,6 @@ class _ToolPanel extends StatelessWidget {
       case EditorTool.text:
         return _TextPanel(session: session, controller: controller);
       case EditorTool.cutout:
-      case EditorTool.crop:
       case EditorTool.image:
         return _CutoutPanel(session: session, controller: controller);
     }
@@ -889,6 +900,13 @@ class _ImageChrome extends ConsumerWidget {
                 : () => _addImage(ref, controller),
             icon: const Icon(Icons.add_photo_alternate_outlined),
             label: const Text('Add image'),
+          ),
+          ChoiceChip(
+            key: frameEditorPrimaryChip,
+            label: const Text('Animation'),
+            selected: selected == null,
+            showCheckmark: false,
+            onSelected: (_) => controller.selectImageSubject(null),
           ),
           for (var index = 0; index < extras.length; index++)
             _extraChip(
@@ -957,19 +975,7 @@ class _TransformPanel extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final extraId = session.selectedImageSubjectId;
-    if (extraId == null) {
-      return Padding(
-        padding: const EdgeInsets.all(AppSpacing.x4),
-        child: Text(
-          'Add an image to move it.',
-          style: Theme.of(context).textTheme.bodyMedium,
-        ),
-      );
-    }
-
-    final extra = _extraById(session, extraId);
-    final transform = extra?.subject.transform ?? const LayerTransform();
+    final transform = session.editingTransform;
 
     return SingleChildScrollView(
       padding: const EdgeInsets.all(AppSpacing.x4),
@@ -1014,17 +1020,80 @@ class _TransformPanel extends StatelessWidget {
             icon: const Icon(Icons.restart_alt),
             label: const Text('Reset'),
           ),
+          const SizedBox(height: AppSpacing.x3),
+          Text('Align', style: Theme.of(context).textTheme.labelMedium),
+          const SizedBox(height: AppSpacing.x2),
+          OutlinedButton.icon(
+            key: editorAlignCenterButton,
+            onPressed: () =>
+                controller.alignSelectedSubject(SubjectAlign.center),
+            icon: const Icon(Icons.center_focus_strong),
+            label: const Text('Align center'),
+          ),
+          Wrap(
+            children: [
+              IconButton(
+                tooltip: 'Align left',
+                icon: const Icon(Icons.align_horizontal_left),
+                onPressed: () =>
+                    controller.alignSelectedSubject(SubjectAlign.left),
+              ),
+              IconButton(
+                tooltip: 'Align right',
+                icon: const Icon(Icons.align_horizontal_right),
+                onPressed: () =>
+                    controller.alignSelectedSubject(SubjectAlign.right),
+              ),
+              IconButton(
+                tooltip: 'Align top',
+                icon: const Icon(Icons.vertical_align_top),
+                onPressed: () =>
+                    controller.alignSelectedSubject(SubjectAlign.top),
+              ),
+              IconButton(
+                tooltip: 'Align bottom',
+                icon: const Icon(Icons.vertical_align_bottom),
+                onPressed: () =>
+                    controller.alignSelectedSubject(SubjectAlign.bottom),
+              ),
+            ],
+          ),
         ],
       ),
     );
   }
 }
 
-ImageSubjectView? _extraById(AnimatedEditorSession session, String id) {
-  for (final extra in session.extraSubjects) {
-    if (extra.subject.id == id) return extra;
+class _CropPanel extends StatelessWidget {
+  const _CropPanel({required this.session, required this.controller});
+
+  final AnimatedEditorSession session;
+  final AnimatedEditorController controller;
+
+  @override
+  Widget build(BuildContext context) {
+    final hasCrop = session.editingCropRect != null;
+
+    return SingleChildScrollView(
+      padding: const EdgeInsets.all(AppSpacing.x4),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            'Drag the corners to crop. Two fingers move the view.',
+            style: Theme.of(context).textTheme.bodyMedium,
+          ),
+          const SizedBox(height: AppSpacing.x3),
+          OutlinedButton.icon(
+            key: const Key('editorResetCropButton'),
+            onPressed: hasCrop ? () => controller.setCropRect(null) : null,
+            icon: const Icon(Icons.restart_alt),
+            label: const Text('Reset crop'),
+          ),
+        ],
+      ),
+    );
   }
-  return null;
 }
 
 class _DrawPanel extends StatelessWidget {

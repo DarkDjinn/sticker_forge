@@ -101,6 +101,16 @@ ImageSubjectView _extra({
   );
 }
 
+Future<ui.Image> _sizedImage(int side) async {
+  final recorder = ui.PictureRecorder();
+  final canvas = Canvas(recorder);
+  canvas.drawRect(
+    Rect.fromLTWH(0, 0, side.toDouble(), side.toDouble()),
+    Paint()..color = const Color(0xFF00AAFF),
+  );
+  return recorder.endRecording().toImage(side, side);
+}
+
 AnimatedEditorSession _session({
   required ui.Image frameImage,
   required List<ImageSubjectView> extraSubjects,
@@ -113,6 +123,8 @@ AnimatedEditorSession _session({
   List<TextLayer> textLayers = const [],
   String? selectedTextLayerId,
   List<DrawStroke> drawStrokes = const [],
+  LayerTransform subjectTransform = const LayerTransform(),
+  CropRect? cropRect,
 }) {
   return AnimatedEditorSession(
     project: AnimatedEditorProject(
@@ -124,6 +136,8 @@ AnimatedEditorSession _session({
       imageSubjects: [
         for (final extra in extraSubjects) extra.subject,
       ],
+      subjectTransform: subjectTransform,
+      cropRect: cropRect,
     ),
     frameIndex: 0,
     frameImage: frameImage,
@@ -154,6 +168,7 @@ class _FakeAnimatedEditorController extends AnimatedEditorController {
   AnimatedEditorSession _session;
   final selectedImageSubjectIds = <String?>[];
   final subjectTransforms = <LayerTransform>[];
+  final cropRects = <CropRect?>[];
   final committedStrokes = <List<double>>[];
   final keptSeeds = <List<int>>[];
   final selectedTextLayerIds = <String?>[];
@@ -225,6 +240,11 @@ class _FakeAnimatedEditorController extends AnimatedEditorController {
   }
 
   @override
+  void setCropRect(CropRect? rect) {
+    cropRects.add(rect);
+  }
+
+  @override
   Future<void> commitStroke(List<double> points) async {
     committedStrokes.add(List<double>.from(points));
   }
@@ -279,6 +299,8 @@ Future<_Harness> _pumpCanvas(
   List<TextLayer> textLayers = const [],
   String? selectedTextLayerId,
   List<DrawStroke> drawStrokes = const [],
+  LayerTransform subjectTransform = const LayerTransform(),
+  CropRect? cropRect,
 }) async {
   tester.view.physicalSize = _viewport;
   tester.view.devicePixelRatio = 1.0;
@@ -298,6 +320,8 @@ Future<_Harness> _pumpCanvas(
       textLayers: textLayers,
       selectedTextLayerId: selectedTextLayerId,
       drawStrokes: drawStrokes,
+      subjectTransform: subjectTransform,
+      cropRect: cropRect,
     ),
   );
   final container = ProviderContainer(
@@ -432,6 +456,27 @@ void main() {
         isNot(0),
       );
       expect(harness.controller.selectedImageSubjectIds, isEmpty);
+
+      await _endTest(tester);
+    },
+  );
+
+  testWidgets(
+    'transform tap on empty canvas selects the primary',
+    (tester) async {
+      final harness = await _pumpCanvas(
+        tester,
+        frameImage: frameImage,
+        extraSubjects: twoExtras(),
+        selectedImageSubjectId: 'extra-a',
+        tool: EditorTool.transform,
+      );
+
+      await tester.tapAt(_onEmpty);
+      await tester.pump();
+
+      expect(harness.controller.selectedImageSubjectIds, [null]);
+      expect(harness.controller.subjectTransforms, isEmpty);
 
       await _endTest(tester);
     },
@@ -673,6 +718,116 @@ void main() {
       expect(harness.controller.selectedTextLayerIds, isEmpty);
       expect(harness.controller.beginEditingTextLayerIds, isEmpty);
       expect(harness.controller.subjectTransforms, isEmpty);
+
+      await _endTest(tester);
+    },
+  );
+
+  testWidgets(
+    'transform drag with no extra selected commits setSubjectTransform',
+    (tester) async {
+      final harness = await _pumpCanvas(
+        tester,
+        frameImage: frameImage,
+        extraSubjects: const [],
+        selectedImageSubjectId: null,
+        tool: EditorTool.transform,
+      );
+
+      await _dragUnderSlop(tester, _onEmpty);
+
+      expect(harness.controller.subjectTransforms, isNotEmpty);
+      expect(
+        harness.controller.subjectTransforms.single.offset.dx,
+        isNot(0),
+      );
+      expect(harness.controller.selectedImageSubjectIds, isEmpty);
+
+      await _endTest(tester);
+    },
+  );
+
+  testWidgets(
+    'crop-tool drag on the primary commits a smaller setCropRect',
+    (tester) async {
+      final cropImage = await _sizedImage(64);
+      addTearDown(cropImage.dispose);
+
+      final harness = await _pumpCanvas(
+        tester,
+        frameImage: cropImage,
+        extraSubjects: const [],
+        selectedImageSubjectId: null,
+        tool: EditorTool.crop,
+      );
+
+      final gesture = await tester.startGesture(const Offset(8, 8));
+      await tester.pump();
+      await gesture.moveBy(const Offset(160, 160));
+      await tester.pump();
+      await gesture.up();
+      await tester.pump();
+
+      expect(harness.controller.cropRects, hasLength(1));
+      final crop = harness.controller.cropRects.single;
+      expect(crop, isNotNull);
+      expect(crop!.width, lessThan(64));
+      expect(crop.height, lessThan(64));
+      expect(harness.controller.selectedImageSubjectIds, isEmpty);
+
+      await _endTest(tester);
+    },
+  );
+
+  testWidgets(
+    'crop tap on empty canvas selects the primary',
+    (tester) async {
+      final harness = await _pumpCanvas(
+        tester,
+        frameImage: frameImage,
+        extraSubjects: twoExtras(),
+        selectedImageSubjectId: 'extra-a',
+        tool: EditorTool.crop,
+      );
+
+      await tester.tapAt(_onEmpty);
+      await tester.pump();
+
+      expect(harness.controller.selectedImageSubjectIds, [null]);
+      expect(harness.controller.cropRects, isEmpty);
+
+      await _endTest(tester);
+    },
+  );
+
+  testWidgets(
+    'armed cutout tap maps through project subject transform',
+    (tester) async {
+      const transform = LayerTransform(offset: Offset(40, 0), scale: 2);
+      final harness = await _pumpCanvas(
+        tester,
+        frameImage: frameImage,
+        extraSubjects: const [],
+        selectedImageSubjectId: null,
+        tool: EditorTool.cutout,
+        keepComponentArmed: true,
+        subjectTransform: transform,
+      );
+
+      const tap = Offset(256, 256);
+      await tester.tapAt(tap);
+      await tester.pump();
+
+      final source = SubjectGeometry(
+        sourceWidth: frameImage.width,
+        sourceHeight: frameImage.height,
+        cropRect: null,
+        transform: transform,
+      ).canvasToSource(tap);
+      expect(harness.controller.keptSeeds, [
+        [source.dx.round(), source.dy.round()],
+      ]);
+      expect(harness.controller.committedStrokes, isEmpty);
 
       await _endTest(tester);
     },

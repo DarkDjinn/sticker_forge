@@ -256,6 +256,8 @@ class AnimatedEditorProject {
     required this.frames,
     this.outline = const OutlineSettings(enabled: false),
     this.imageSubjects = const [],
+    this.subjectTransform = const LayerTransform(),
+    this.cropRect,
     this.trimStartMs = 0,
     this.trimEndMs,
     this.playbackMode = PlaybackMode.forward,
@@ -271,6 +273,14 @@ class AnimatedEditorProject {
   /// transform and visibility live on [FrameEditState.extraPlacements].
   /// [toEditorProject] uses [subjectsForFrame].
   final List<ImageSubject> imageSubjects;
+
+  /// Project-wide move/scale/rotate/flip of the primary animation. Applies
+  /// to every frame. Per-frame extras stay on [FrameEditState.extraPlacements].
+  final LayerTransform subjectTransform;
+
+  /// Project-wide crop of each frame PNG, in that PNG's source pixels.
+  /// Null = full frame. Same [CropRect] contract as [EditorProject.cropRect].
+  final CropRect? cropRect;
 
   /// Inclusive in-point on the full timeline. Default 0. Does not delete
   /// frames — [slicedForExport] / playback honor this window.
@@ -540,6 +550,8 @@ class AnimatedEditorProject {
     List<FrameEditState>? frames,
     OutlineSettings? outline,
     List<ImageSubject>? imageSubjects,
+    LayerTransform? subjectTransform,
+    CropRect? Function()? cropRect,
     int? trimStartMs,
     int? Function()? trimEndMs,
     PlaybackMode? playbackMode,
@@ -551,6 +563,8 @@ class AnimatedEditorProject {
       frames: frames ?? this.frames,
       outline: outline ?? this.outline,
       imageSubjects: imageSubjects ?? this.imageSubjects,
+      subjectTransform: subjectTransform ?? this.subjectTransform,
+      cropRect: cropRect != null ? cropRect() : this.cropRect,
       trimStartMs: trimStartMs ?? this.trimStartMs,
       trimEndMs: trimEndMs != null ? trimEndMs() : this.trimEndMs,
       playbackMode: playbackMode ?? this.playbackMode,
@@ -559,8 +573,8 @@ class AnimatedEditorProject {
   }
 
   /// Synthetic static project for [EditorExportService.renderRgba] on
-  /// [frameIndex]. Identity transform on the primary frame; extras come
-  /// from [subjectsForFrame].
+  /// [frameIndex]. Primary [cropRect] / [subjectTransform] pass through so
+  /// export matches the editor; extras come from [subjectsForFrame].
   EditorProject toEditorProject(int frameIndex) {
     if (frameIndex < 0 || frameIndex >= frames.length) {
       throw RangeError.index(frameIndex, frames, 'frameIndex');
@@ -569,6 +583,8 @@ class AnimatedEditorProject {
     return EditorProject(
       sourceImageName: frame.sourceImageName,
       maskImageName: frame.maskImageName,
+      cropRect: cropRect,
+      subjectTransform: subjectTransform,
       outline: outline,
       adjust: frame.adjust,
       drawStrokes: drawStrokesOnFrame(frameIndex),
@@ -584,6 +600,8 @@ class AnimatedEditorProject {
     'frames': frames.map((f) => f.toJson()).toList(),
     'outline': outline.toJson(),
     'image_subjects': imageSubjects.map((s) => s.toJson()).toList(),
+    'subject_transform': subjectTransform.toJson(),
+    'crop_rect': cropRect?.toJson(),
     'trim_start_ms': trimStartMs,
     'trim_end_ms': trimEndMs,
     'playback_mode': playbackMode.toJson(),
@@ -678,6 +696,27 @@ class AnimatedEditorProject {
       trimEndMs = rawTrimEnd.toInt();
     }
 
+    LayerTransform subjectTransform = const LayerTransform();
+    if (json.containsKey('subject_transform') &&
+        json['subject_transform'] != null) {
+      final raw = json['subject_transform'];
+      if (raw is! Map) {
+        throw const FormatException('invalid value for key: subject_transform');
+      }
+      subjectTransform = LayerTransform.fromJson(
+        Map<String, Object?>.from(raw),
+      );
+    }
+
+    CropRect? cropRect;
+    if (json.containsKey('crop_rect') && json['crop_rect'] != null) {
+      final raw = json['crop_rect'];
+      if (raw is! Map) {
+        throw const FormatException('invalid value for key: crop_rect');
+      }
+      cropRect = CropRect.fromJson(Map<String, Object?>.from(raw));
+    }
+
     final playbackMode = PlaybackMode.fromJson(json['playback_mode']);
     var playbackSpeed = 1.0;
     final rawSpeed = json['playback_speed'];
@@ -694,6 +733,8 @@ class AnimatedEditorProject {
       frames: frames,
       outline: outline,
       imageSubjects: imageSubjects,
+      subjectTransform: subjectTransform,
+      cropRect: cropRect,
       trimStartMs: trimStartMs,
       trimEndMs: trimEndMs,
       playbackMode: playbackMode,
