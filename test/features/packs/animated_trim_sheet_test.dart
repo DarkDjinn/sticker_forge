@@ -66,6 +66,20 @@ void main() {
     GoogleFonts.config.allowRuntimeFetching = false;
   });
 
+  for (final size in [const Size(320, 568), const Size(740, 360)]) {
+    testWidgets('dialog actions remain reachable at $size', (tester) async {
+      tester.view.physicalSize = size;
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      await _openSheet(tester, 800);
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(tester.takeException(), isNull);
+      final action = find.byKey(animatedTrimConfirm);
+      expect(action.hitTestable(), findsOneWidget);
+      await _endTest(tester);
+    });
+  }
+
   group('showAnimatedTrimSheet', () {
     testWidgets('opening finds sheet, sliders, cancel, and confirm', (
       tester,

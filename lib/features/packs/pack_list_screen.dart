@@ -7,7 +7,6 @@ import 'package:go_router/go_router.dart';
 
 import '../../app/di.dart';
 import '../../app/theme/tokens.dart';
-import '../../common/widgets/die_cut_thumbnail.dart';
 import '../../domain/models.dart';
 import '../../domain/sticker_specs.dart';
 import 'providers.dart';
@@ -23,15 +22,17 @@ class PackListScreen extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final packsAsync = ref.watch(packListProvider);
     final themeMode = ref.watch(themeModeProvider);
-    final reduceMotion = MediaQuery.maybeOf(context)?.disableAnimations ?? false;
-    final fadeDuration =
-        reduceMotion ? Duration.zero : const Duration(milliseconds: 200);
+    final reduceMotion =
+        MediaQuery.maybeOf(context)?.disableAnimations ?? false;
+    final fadeDuration = reduceMotion
+        ? Duration.zero
+        : const Duration(milliseconds: 200);
 
     return Scaffold(
       appBar: AppBar(
         title: Text(
-          'Stickers',
-          style: Theme.of(context).textTheme.headlineMedium,
+          'Sticker Forge',
+          style: Theme.of(context).textTheme.titleLarge,
         ),
         actions: [
           IconButton(
@@ -85,57 +86,122 @@ ThemeMode _nextThemeMode(ThemeMode mode) => switch (mode) {
   ThemeMode.dark => ThemeMode.system,
 };
 
-class _PackGrid extends StatelessWidget {
+class _PackGrid extends StatefulWidget {
   const _PackGrid({required this.packs, super.key});
-
   final List<StickerPack> packs;
+  @override
+  State<_PackGrid> createState() => _PackGridState();
+}
+
+class _PackGridState extends State<_PackGrid> {
+  final _search = TextEditingController();
+  @override
+  void dispose() {
+    _search.dispose();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
-    final showLimitBanner = packs.length >= StickerSpecs.softMaxPacksPerApp;
-    final colors = context.colors;
-    final textTheme = Theme.of(context).textTheme;
-
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        if (showLimitBanner)
-          Padding(
-            key: packListPackLimitBanner,
-            padding: const EdgeInsets.fromLTRB(
-              AppSpacing.x5,
-              AppSpacing.x5,
-              AppSpacing.x5,
-              0,
-            ),
-            child: DecoratedBox(
-              decoration: BoxDecoration(
-                color: colors.surfaceRaised,
-                borderRadius: BorderRadius.circular(AppRadii.card),
-              ),
-              child: Padding(
-                padding: const EdgeInsets.all(AppRadii.card),
-                child: Text(
-                  'WhatsApp suggests at most 10 packs in one app — you can still add more.',
-                  style: textTheme.bodyMedium?.copyWith(color: colors.inkMuted),
+    final query = _search.text.trim().toLowerCase();
+    final packs = widget.packs
+        .where(
+          (pack) =>
+              pack.name.toLowerCase().contains(query) ||
+              pack.publisher.toLowerCase().contains(query),
+        )
+        .toList();
+    return Center(
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: AppLayout.contentWidth),
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            final columns = (constraints.maxWidth / 280).floor().clamp(1, 4);
+            final scale = MediaQuery.textScalerOf(context).scale(14) / 14;
+            return CustomScrollView(
+              slivers: [
+                SliverPadding(
+                  padding: const EdgeInsets.all(AppSpacing.x5),
+                  sliver: SliverToBoxAdapter(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'Library',
+                          style: Theme.of(context).textTheme.headlineMedium,
+                        ),
+                        const SizedBox(height: AppSpacing.x2),
+                        Text(
+                          '${widget.packs.length} packs · Made by you, ready to share.',
+                          style: Theme.of(context).textTheme.bodyMedium
+                              ?.copyWith(color: context.colors.inkMuted),
+                        ),
+                        const SizedBox(height: AppSpacing.x5),
+                        TextField(
+                          controller: _search,
+                          onChanged: (_) => setState(() {}),
+                          decoration: InputDecoration(
+                            labelText: 'Search packs',
+                            hintText: 'Name or publisher',
+                            prefixIcon: const Icon(Icons.search),
+                            suffixIcon: query.isEmpty
+                                ? null
+                                : IconButton(
+                                    tooltip: 'Clear search',
+                                    icon: const Icon(Icons.close),
+                                    onPressed: () => setState(_search.clear),
+                                  ),
+                          ),
+                        ),
+                        if (widget.packs.length >=
+                            StickerSpecs.softMaxPacksPerApp)
+                          Padding(
+                            key: packListPackLimitBanner,
+                            padding: const EdgeInsets.only(top: AppSpacing.x4),
+                            child: Text(
+                              'WhatsApp suggests at most 10 packs in one app — you can still add more.',
+                              style: Theme.of(context).textTheme.bodyMedium,
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
                 ),
-              ),
-            ),
-          ),
-        Expanded(
-          child: GridView.builder(
-            padding: const EdgeInsets.all(AppSpacing.x5),
-            gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
-              maxCrossAxisExtent: 220,
-              mainAxisSpacing: AppSpacing.x4,
-              crossAxisSpacing: AppSpacing.x4,
-              childAspectRatio: 0.78,
-            ),
-            itemCount: packs.length,
-            itemBuilder: (context, index) => PackCard(pack: packs[index]),
-          ),
+                if (packs.isEmpty)
+                  const SliverToBoxAdapter(
+                    child: Padding(
+                      padding: EdgeInsets.all(AppSpacing.x6),
+                      child: Text(
+                        'No packs found. Try another name or publisher.',
+                        textAlign: TextAlign.center,
+                      ),
+                    ),
+                  )
+                else
+                  SliverPadding(
+                    padding: const EdgeInsets.fromLTRB(
+                      AppSpacing.x5,
+                      0,
+                      AppSpacing.x5,
+                      100,
+                    ),
+                    sliver: SliverGrid.builder(
+                      gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                        crossAxisCount: columns,
+                        mainAxisSpacing: AppSpacing.x4,
+                        crossAxisSpacing: AppSpacing.x4,
+                        mainAxisExtent: 290 + (scale - 1) * 160,
+                      ),
+                      itemCount: packs.length,
+                      itemBuilder: (context, index) =>
+                          PackCard(pack: packs[index]),
+                    ),
+                  ),
+              ],
+            );
+          },
         ),
-      ],
+      ),
     );
   }
 }
@@ -145,10 +211,11 @@ class _NewPackFab extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return FloatingActionButton(
+    return FloatingActionButton.extended(
       onPressed: () => context.pushNamed('packCreate'),
       tooltip: 'New pack',
-      child: const Icon(Icons.add),
+      icon: const Icon(Icons.add),
+      label: const Text('New pack'),
     );
   }
 }
@@ -169,21 +236,6 @@ class _EmptyState extends StatelessWidget {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            SizedBox(
-              width: AppSpacing.x12 * 3,
-              height: AppSpacing.x12 * 3,
-              child: DieCutThumbnail(
-                seedId: 'empty-state-illustration',
-                child: Center(
-                  child: Icon(
-                    Icons.auto_awesome,
-                    size: AppSpacing.x12,
-                    color: colors.accent,
-                  ),
-                ),
-              ),
-            ),
-            const SizedBox(height: AppSpacing.x6),
             Text(
               'Make your first sticker',
               style: textTheme.headlineMedium,
@@ -232,7 +284,11 @@ class _ErrorState extends StatelessWidget {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Icon(Icons.error_outline, size: AppSpacing.x10, color: colors.danger),
+            Icon(
+              Icons.error_outline,
+              size: AppSpacing.x10,
+              color: colors.danger,
+            ),
             const SizedBox(height: AppSpacing.x4),
             Text(
               'Something broke loading your packs',

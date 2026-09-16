@@ -68,6 +68,20 @@ void main() {
     GoogleFonts.config.allowRuntimeFetching = false;
   });
 
+  for (final size in [const Size(320, 568), const Size(740, 360)]) {
+    testWidgets('dialog actions remain reachable at $size', (tester) async {
+      tester.view.physicalSize = size;
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      await _openPicker(tester, initialArgb: 0xFFFF0000);
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(tester.takeException(), isNull);
+      final action = find.byKey(editorColorPickerConfirmKey);
+      expect(action.hitTestable(), findsOneWidget);
+      await _endTest(tester);
+    });
+  }
+
   group('showEditorColorPicker', () {
     testWidgets('opens with initial RGB values and visual chrome', (
       tester,
@@ -93,18 +107,9 @@ void main() {
     ) async {
       final session = await _openPicker(tester, initialArgb: 0xFFFF0000);
 
-      await tester.enterText(
-        find.byKey(editorColorPickerRedFieldKey),
-        '0',
-      );
-      await tester.enterText(
-        find.byKey(editorColorPickerGreenFieldKey),
-        '255',
-      );
-      await tester.enterText(
-        find.byKey(editorColorPickerBlueFieldKey),
-        '0',
-      );
+      await tester.enterText(find.byKey(editorColorPickerRedFieldKey), '0');
+      await tester.enterText(find.byKey(editorColorPickerGreenFieldKey), '255');
+      await tester.enterText(find.byKey(editorColorPickerBlueFieldKey), '0');
       await tester.pump();
 
       await tester.tap(find.byKey(editorColorPickerConfirmKey));

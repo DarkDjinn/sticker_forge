@@ -1,7 +1,7 @@
 // Widget tests for FrameEditorCanvas transform-release, cutout tap-dab,
-// onion-skin session wiring, and armed keep-component taps.
-// A handwritten fake AnimatedEditorController seeds AsyncData so no dart:ui
-// decode happens under the widget-test clock.
+// onion-skin session wiring, armed keep-component taps, and session text
+// paint / hit-test. A handwritten fake AnimatedEditorController seeds
+// AsyncData so no dart:ui decode happens under the widget-test clock.
 //
 // Bounded pumps only, never pumpAndSettle. Every test ends with _endTest.
 
@@ -43,6 +43,33 @@ const Offset _onExtraA = Offset(76, 256);
 const Offset _onExtraB = Offset(436, 256);
 const Offset _onEmpty = Offset(256, 50);
 
+/// Explicit box so hit-testing does not depend on font metrics.
+const Offset _textCentre = Offset(256, 256);
+const double _textBoxWidth = 200;
+const double _textBoxHeight = 80;
+
+const DrawStroke _heldDrawStroke = DrawStroke(
+  id: 'draw-1',
+  kind: DrawBrushKind.pen,
+  colorArgb: 0xFFFFFFFF,
+  width: 12,
+  points: [10, 10, 20, 20],
+);
+
+TextLayer _heldTextLayer({
+  String id = 'text-1',
+  LayerTransform transform = const LayerTransform(offset: _textCentre),
+}) {
+  return TextLayer(
+    id: id,
+    text: 'Hello',
+    fontFamily: EditorFonts.families.first,
+    boxWidth: _textBoxWidth,
+    boxHeight: _textBoxHeight,
+    transform: transform,
+  );
+}
+
 Future<ui.Image> _tinyImage() async {
   final recorder = ui.PictureRecorder();
   final canvas = Canvas(recorder);
@@ -83,6 +110,9 @@ AnimatedEditorSession _session({
   bool onionSkinEnabled = false,
   ui.Image? onionPreviousImage,
   ui.Image? onionNextImage,
+  List<TextLayer> textLayers = const [],
+  String? selectedTextLayerId,
+  List<DrawStroke> drawStrokes = const [],
 }) {
   return AnimatedEditorSession(
     project: AnimatedEditorProject(
@@ -108,6 +138,9 @@ AnimatedEditorSession _session({
     isSaving: false,
     extraSubjects: extraSubjects,
     selectedImageSubjectId: selectedImageSubjectId,
+    drawStrokes: drawStrokes,
+    textLayers: textLayers,
+    selectedTextLayerId: selectedTextLayerId,
     keepComponentArmed: keepComponentArmed,
     onionSkinEnabled: onionSkinEnabled,
     onionPreviousImage: onionPreviousImage,
@@ -123,10 +156,55 @@ class _FakeAnimatedEditorController extends AnimatedEditorController {
   final subjectTransforms = <LayerTransform>[];
   final committedStrokes = <List<double>>[];
   final keptSeeds = <List<int>>[];
+  final selectedTextLayerIds = <String?>[];
+  final beginEditingTextLayerIds = <String>[];
+  final updatedTextLayers = <TextLayer>[];
 
   void _emit(AnimatedEditorSession next) {
     _session = next;
     state = AsyncData(next);
+  }
+
+  AnimatedEditorSession _copySession({
+    String? Function()? selectedImageSubjectId,
+    String? Function()? selectedTextLayerId,
+    String? Function()? editingTextLayerId,
+  }) {
+    return AnimatedEditorSession(
+      project: _session.project,
+      frameIndex: _session.frameIndex,
+      frameImage: _session.frameImage,
+      maskImage: _session.maskImage,
+      tool: _session.tool,
+      brushMode: _session.brushMode,
+      brushRadius: _session.brushRadius,
+      canUndo: _session.canUndo,
+      canRedo: _session.canRedo,
+      isSegmenting: _session.isSegmenting,
+      isDirty: _session.isDirty,
+      isSaving: _session.isSaving,
+      lastError: _session.lastError,
+      isPlaying: _session.isPlaying,
+      extraSubjects: _session.extraSubjects,
+      selectedImageSubjectId: selectedImageSubjectId != null
+          ? selectedImageSubjectId()
+          : _session.selectedImageSubjectId,
+      drawStrokes: _session.drawStrokes,
+      textLayers: _session.textLayers,
+      selectedTextLayerId: selectedTextLayerId != null
+          ? selectedTextLayerId()
+          : _session.selectedTextLayerId,
+      editingTextLayerId: editingTextLayerId != null
+          ? editingTextLayerId()
+          : _session.editingTextLayerId,
+      drawBrushKind: _session.drawBrushKind,
+      drawBrushWidth: _session.drawBrushWidth,
+      drawColorArgb: _session.drawColorArgb,
+      onionSkinEnabled: _session.onionSkinEnabled,
+      keepComponentArmed: _session.keepComponentArmed,
+      onionPreviousImage: _session.onionPreviousImage,
+      onionNextImage: _session.onionNextImage,
+    );
   }
 
   @override
@@ -138,33 +216,7 @@ class _FakeAnimatedEditorController extends AnimatedEditorController {
   @override
   void selectImageSubject(String? id) {
     selectedImageSubjectIds.add(id);
-    _emit(
-      AnimatedEditorSession(
-        project: _session.project,
-        frameIndex: _session.frameIndex,
-        frameImage: _session.frameImage,
-        maskImage: _session.maskImage,
-        tool: _session.tool,
-        brushMode: _session.brushMode,
-        brushRadius: _session.brushRadius,
-        canUndo: _session.canUndo,
-        canRedo: _session.canRedo,
-        isSegmenting: _session.isSegmenting,
-        isDirty: _session.isDirty,
-        isSaving: _session.isSaving,
-        lastError: _session.lastError,
-        isPlaying: _session.isPlaying,
-        extraSubjects: _session.extraSubjects,
-        selectedImageSubjectId: id,
-        drawBrushKind: _session.drawBrushKind,
-        drawBrushWidth: _session.drawBrushWidth,
-        drawColorArgb: _session.drawColorArgb,
-        onionSkinEnabled: _session.onionSkinEnabled,
-        keepComponentArmed: _session.keepComponentArmed,
-        onionPreviousImage: _session.onionPreviousImage,
-        onionNextImage: _session.onionNextImage,
-      ),
-    );
+    _emit(_copySession(selectedImageSubjectId: () => id));
   }
 
   @override
@@ -184,6 +236,28 @@ class _FakeAnimatedEditorController extends AnimatedEditorController {
 
   @override
   void addDrawStroke(DrawStroke stroke) {}
+
+  @override
+  void selectTextLayer(String? id) {
+    selectedTextLayerIds.add(id);
+    _emit(_copySession(selectedTextLayerId: () => id));
+  }
+
+  @override
+  void beginEditingTextLayer(String id) {
+    beginEditingTextLayerIds.add(id);
+    _emit(
+      _copySession(
+        selectedTextLayerId: () => id,
+        editingTextLayerId: () => id,
+      ),
+    );
+  }
+
+  @override
+  void updateTextLayer(TextLayer layer) {
+    updatedTextLayers.add(layer);
+  }
 }
 
 class _Harness {
@@ -202,6 +276,9 @@ Future<_Harness> _pumpCanvas(
   bool onionSkinEnabled = false,
   ui.Image? onionPreviousImage,
   ui.Image? onionNextImage,
+  List<TextLayer> textLayers = const [],
+  String? selectedTextLayerId,
+  List<DrawStroke> drawStrokes = const [],
 }) async {
   tester.view.physicalSize = _viewport;
   tester.view.devicePixelRatio = 1.0;
@@ -218,6 +295,9 @@ Future<_Harness> _pumpCanvas(
       onionSkinEnabled: onionSkinEnabled,
       onionPreviousImage: onionPreviousImage,
       onionNextImage: onionNextImage,
+      textLayers: textLayers,
+      selectedTextLayerId: selectedTextLayerId,
+      drawStrokes: drawStrokes,
     ),
   );
   final container = ProviderContainer(
@@ -494,6 +574,105 @@ void main() {
 
       expect(harness.controller.keptSeeds, isEmpty);
       expect(harness.controller.committedStrokes, isEmpty);
+
+      await _endTest(tester);
+    },
+  );
+
+  testWidgets(
+    'text tool tap on a session text layer records selectTextLayer',
+    (tester) async {
+      final harness = await _pumpCanvas(
+        tester,
+        frameImage: frameImage,
+        extraSubjects: const [],
+        selectedImageSubjectId: null,
+        tool: EditorTool.text,
+        textLayers: [_heldTextLayer()],
+        drawStrokes: const [_heldDrawStroke],
+      );
+
+      await tester.tapAt(_textCentre);
+      await tester.pump();
+
+      expect(harness.controller.selectedTextLayerIds, ['text-1']);
+      expect(harness.controller.beginEditingTextLayerIds, isEmpty);
+      expect(harness.controller.updatedTextLayers, isEmpty);
+
+      await _endTest(tester);
+    },
+  );
+
+  testWidgets(
+    'text tool second tap on a selected layer records beginEditingTextLayer',
+    (tester) async {
+      final harness = await _pumpCanvas(
+        tester,
+        frameImage: frameImage,
+        extraSubjects: const [],
+        selectedImageSubjectId: null,
+        tool: EditorTool.text,
+        textLayers: [_heldTextLayer()],
+        selectedTextLayerId: 'text-1',
+      );
+
+      await tester.tapAt(_textCentre);
+      await tester.pump();
+
+      expect(harness.controller.beginEditingTextLayerIds, ['text-1']);
+      expect(harness.controller.selectedTextLayerIds, isEmpty);
+      expect(harness.controller.updatedTextLayers, isEmpty);
+
+      await _endTest(tester);
+    },
+  );
+
+  testWidgets(
+    'transform tool tap on a session text layer records selectTextLayer',
+    (tester) async {
+      final harness = await _pumpCanvas(
+        tester,
+        frameImage: frameImage,
+        extraSubjects: twoExtras(),
+        selectedImageSubjectId: null,
+        tool: EditorTool.transform,
+        textLayers: [_heldTextLayer()],
+      );
+
+      await tester.tapAt(_textCentre);
+      await tester.pump();
+
+      expect(harness.controller.selectedTextLayerIds, ['text-1']);
+      expect(harness.controller.beginEditingTextLayerIds, isEmpty);
+      expect(harness.controller.selectedImageSubjectIds, isEmpty);
+
+      await _endTest(tester);
+    },
+  );
+
+  testWidgets(
+    'transform drag on a selected text layer commits updateTextLayer',
+    (tester) async {
+      final harness = await _pumpCanvas(
+        tester,
+        frameImage: frameImage,
+        extraSubjects: const [],
+        selectedImageSubjectId: null,
+        tool: EditorTool.transform,
+        textLayers: [_heldTextLayer()],
+        selectedTextLayerId: 'text-1',
+      );
+
+      await _dragUnderSlop(tester, _textCentre);
+
+      expect(harness.controller.updatedTextLayers, isNotEmpty);
+      expect(
+        harness.controller.updatedTextLayers.single.transform.offset.dx,
+        isNot(_textCentre.dx),
+      );
+      expect(harness.controller.selectedTextLayerIds, isEmpty);
+      expect(harness.controller.beginEditingTextLayerIds, isEmpty);
+      expect(harness.controller.subjectTransforms, isEmpty);
 
       await _endTest(tester);
     },

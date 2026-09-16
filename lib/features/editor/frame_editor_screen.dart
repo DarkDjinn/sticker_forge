@@ -1,5 +1,5 @@
 /// Frame-by-frame editor for animated stickers: transform (extras), cutout,
-/// outline, draw, play/pause, and a timeline. Talks only through
+/// outline, text, draw, play/pause, and a timeline. Talks only through
 /// [animatedEditorControllerProvider].
 library;
 
@@ -21,6 +21,7 @@ import 'editor_screen.dart'
 import 'editor_state.dart';
 import 'mask_ops.dart' show BrushMode;
 import 'playback_mode.dart';
+import 'widgets/editor_color_picker.dart';
 import 'widgets/export_size_meter.dart';
 import 'widgets/frame_editor_canvas.dart';
 
@@ -47,15 +48,12 @@ const frameEditorPlaybackMode = Key('frameEditorPlaybackMode');
 const frameEditorPlaybackSpeed = Key('frameEditorPlaybackSpeed');
 const frameEditorOnionSkinToggle = Key('frameEditorOnionSkinToggle');
 const frameEditorKeepComponentButton = Key('frameEditorKeepComponentButton');
+const frameEditorTextTool = Key('frameEditorTextTool');
+const frameEditorAddTextButton = Key('frameEditorAddTextButton');
 
 Key frameEditorExtraChip(String id) => Key('frameEditorExtraChip_$id');
 
 Key frameEditorFrameKey(int index) => Key('frameEditorFrame_$index');
-
-/// Tool panel height as a fraction of the body's available height.
-const double _toolPanelHeightFraction = 0.28;
-const double _minToolPanelHeight = 180.0;
-const double _maxToolPanelHeight = 232.0;
 
 List<int> _swatchPalette(BuildContext context) {
   final colors = context.colors;
@@ -223,46 +221,85 @@ class _FrameEditorScaffoldState extends ConsumerState<_FrameEditorScaffold> {
   Widget build(BuildContext context) {
     final args = widget.args;
     final session = widget.session;
-    final controller = ref.read(animatedEditorControllerProvider(args).notifier);
+    final controller = ref.read(
+      animatedEditorControllerProvider(args).notifier,
+    );
     final lastError = session.lastError;
     final sliderValues = _trimSliderValues;
 
+    final transport = Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        _PlaybackChrome(session: session, controller: controller),
+        _Timeline(
+          session: session,
+          controller: controller,
+          trimStartMs: _displayStartMs,
+          trimEndMs: _displayEndMs,
+        ),
+        _TrimBar(
+          startMs: _displayStartMs,
+          endMs: _displayEndMs,
+          sliderValues: sliderValues,
+          totalMs: session.project.totalDurationMs,
+          enabled:
+              session.project.totalDurationMs > 0 &&
+              !session.isSaving &&
+              !session.isPlaying,
+          resetEnabled: session.isTrimmed || _previewIsNarrowed,
+          onChanged: _onTrimChanged,
+          onChangeEnd: (values) => _onTrimChangeEnd(values, controller),
+          onReset: () => _onResetTrim(controller),
+        ),
+      ],
+    );
+    final canvas = Column(
+      key: const Key('frameEditorCanvasWorkspace'),
+      children: [
+        Expanded(
+          child: Stack(
+            children: [
+              FrameEditorCanvas(args: args),
+              if (session.isSegmenting) const _SegmentingOverlay(),
+            ],
+          ),
+        ),
+        Material(color: context.colors.surfaceRaised, child: transport),
+      ],
+    );
+    final inspector = Material(
+      key: const Key('frameEditorInspector'),
+      color: context.colors.surfaceRaised,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          _ToolRail(session: session, controller: controller),
+          Expanded(
+            child: SingleChildScrollView(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  _ImageChrome(session: session, controller: controller),
+                  _ToolPanel(session: session, controller: controller),
+                ],
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
     return Scaffold(
       appBar: AppBar(
+        leading: IconButton(
+          tooltip: 'Close editor',
+          icon: const Icon(Icons.close),
+          onPressed: () => context.pop(),
+        ),
         title: const Text('Edit frames'),
         actions: [
-          IconButton(
-            key: frameEditorPlayButton,
-            icon: Icon(session.isPlaying ? Icons.pause : Icons.play_arrow),
-            tooltip: session.isPlaying ? 'Pause' : 'Play',
-            onPressed: controller.togglePlayback,
-          ),
-          IconButton(
-            key: frameEditorOnionSkinToggle,
-            tooltip: 'Onion skin',
-            isSelected: session.onionSkinEnabled,
-            icon: const Icon(Icons.layers_outlined),
-            selectedIcon: const Icon(Icons.layers),
-            onPressed: () =>
-                controller.setOnionSkinEnabled(!session.onionSkinEnabled),
-          ),
-          IconButton(
-            icon: const Icon(Icons.undo),
-            tooltip: 'Undo',
-            onPressed: session.canUndo ? controller.undo : null,
-          ),
-          IconButton(
-            icon: const Icon(Icons.redo),
-            tooltip: 'Redo',
-            onPressed: session.canRedo ? controller.redo : null,
-          ),
-          ExportSizeMeter(
-            encodedBytes: session.lastEncodedBytes,
-            maxBytes: ExportSizeMeter.animatedCap(),
-          ),
           Padding(
-            padding: const EdgeInsets.only(right: AppSpacing.x2),
-            child: TextButton(
+            padding: const EdgeInsets.only(right: AppSpacing.x3),
+            child: FilledButton(
               key: frameEditorSaveButton,
               onPressed: (!session.isDirty || session.isSaving)
                   ? null
@@ -271,93 +308,92 @@ class _FrameEditorScaffoldState extends ConsumerState<_FrameEditorScaffold> {
             ),
           ),
         ],
-        bottom: PreferredSize(
-          preferredSize: const Size.fromHeight(AppSizes.minTouchTarget),
-          child: _PlaybackChrome(session: session, controller: controller),
-        ),
       ),
-      body: LayoutBuilder(
-        builder: (context, constraints) {
-          final panelHeight = (constraints.maxHeight * _toolPanelHeightFraction)
-              .clamp(_minToolPanelHeight, _maxToolPanelHeight);
-          return Column(
-            children: [
-              if (lastError != null)
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(
-                    AppSpacing.x4,
-                    AppSpacing.x2,
-                    AppSpacing.x4,
-                    0,
-                  ),
-                  child: Text(lastError),
-                ),
-              Expanded(
-                child: Stack(
+      body: SafeArea(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Material(
+              color: context.colors.surfaceRaised,
+              child: SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                child: Row(
                   children: [
-                    FrameEditorCanvas(args: args),
-                    if (session.isSegmenting) const _SegmentingOverlay(),
+                    IconButton(
+                      icon: const Icon(Icons.undo),
+                      tooltip: 'Undo',
+                      onPressed: session.canUndo ? controller.undo : null,
+                    ),
+                    IconButton(
+                      icon: const Icon(Icons.redo),
+                      tooltip: 'Redo',
+                      onPressed: session.canRedo ? controller.redo : null,
+                    ),
+                    IconButton(
+                      key: frameEditorOnionSkinToggle,
+                      tooltip: 'Onion skin',
+                      isSelected: session.onionSkinEnabled,
+                      icon: const Icon(Icons.layers_outlined),
+                      selectedIcon: const Icon(Icons.layers),
+                      onPressed: () => controller.setOnionSkinEnabled(
+                        !session.onionSkinEnabled,
+                      ),
+                    ),
+                    ExportSizeMeter(
+                      encodedBytes: session.lastEncodedBytes,
+                      maxBytes: ExportSizeMeter.animatedCap(),
+                    ),
                   ],
                 ),
               ),
-              SafeArea(
-                top: false,
-                child: Material(
-                  color: context.colors.surfaceRaised,
-                  borderRadius: const BorderRadius.vertical(
-                    top: Radius.circular(AppRadii.sheet),
-                  ),
-                  clipBehavior: Clip.antiAlias,
-                  child: DecoratedBox(
-                    decoration: BoxDecoration(
-                      border: Border(
-                        top: BorderSide(
-                          color: context.colors.ink.withValues(alpha: 0.06),
-                        ),
-                      ),
-                    ),
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        _Timeline(
-                          session: session,
-                          controller: controller,
-                          trimStartMs: _displayStartMs,
-                          trimEndMs: _displayEndMs,
-                        ),
-                        _TrimBar(
-                          startMs: _displayStartMs,
-                          endMs: _displayEndMs,
-                          sliderValues: sliderValues,
-                          totalMs: session.project.totalDurationMs,
-                          enabled:
-                              session.project.totalDurationMs > 0 &&
-                              !session.isSaving &&
-                              !session.isPlaying,
-                          resetEnabled:
-                              session.isTrimmed || _previewIsNarrowed,
-                          onChanged: _onTrimChanged,
-                          onChangeEnd: (values) =>
-                              _onTrimChangeEnd(values, controller),
-                          onReset: () => _onResetTrim(controller),
-                        ),
-                        _ImageChrome(session: session, controller: controller),
-                        _ToolRail(session: session, controller: controller),
-                        SizedBox(
-                          height: panelHeight,
-                          child: _ToolPanel(
-                            session: session,
-                            controller: controller,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
+            ),
+            if (lastError != null)
+              Padding(
+                padding: const EdgeInsets.all(AppSpacing.x2),
+                child: Text(lastError),
               ),
-            ],
-          );
-        },
+            Expanded(
+              child: LayoutBuilder(
+                builder: (context, constraints) {
+                  final sideInspector =
+                      constraints.maxWidth >= AppLayout.editorBreakpoint ||
+                      (constraints.maxWidth >= 700 &&
+                          constraints.maxHeight < 500);
+                  final textScale =
+                      MediaQuery.textScalerOf(context).scale(14) / 14;
+                  final minimumHeight = sideInspector
+                      ? 420.0
+                      : 620.0 + (textScale - 1).clamp(0, 2) * 90;
+                  final workspace = sideInspector
+                      ? Row(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            Expanded(child: canvas),
+                            const VerticalDivider(width: 1),
+                            SizedBox(
+                              width: AppLayout.inspectorWidth,
+                              child: inspector,
+                            ),
+                          ],
+                        )
+                      : Column(
+                          children: [
+                            Expanded(flex: 5, child: canvas),
+                            const Divider(height: 1),
+                            Expanded(flex: 4, child: inspector),
+                          ],
+                        );
+                  if (constraints.maxHeight < minimumHeight) {
+                    return SingleChildScrollView(
+                      child: SizedBox(height: minimumHeight, child: workspace),
+                    );
+                  }
+                  return workspace;
+                },
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -509,7 +545,7 @@ class _TrimBar extends StatelessWidget {
       child: Row(
         children: [
           SizedBox(
-            width: AppSpacing.x10,
+            width: 44,
             child: Text(
               _formatTrimSeconds(startMs),
               style: Theme.of(context).textTheme.labelMedium,
@@ -526,7 +562,7 @@ class _TrimBar extends StatelessWidget {
             ),
           ),
           SizedBox(
-            width: AppSpacing.x10,
+            width: 44,
             child: Text(
               _formatTrimSeconds(endMs),
               textAlign: TextAlign.end,
@@ -553,12 +589,20 @@ class _PlaybackChrome extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return SizedBox(
-      height: AppSizes.minTouchTarget,
+      height: 56 * MediaQuery.textScalerOf(context).scale(1).clamp(1, 2),
       child: SingleChildScrollView(
         scrollDirection: Axis.horizontal,
         padding: const EdgeInsets.symmetric(horizontal: AppSpacing.x4),
         child: Row(
           children: [
+            IconButton(
+              key: frameEditorPlayButton,
+              tooltip: session.isPlaying ? 'Pause' : 'Play',
+              icon: Icon(session.isPlaying ? Icons.pause : Icons.play_arrow),
+              onPressed: controller.togglePlayback,
+            ),
+            const Text('Playback'),
+            const SizedBox(width: AppSpacing.x2),
             SegmentedButton<PlaybackMode>(
               key: frameEditorPlaybackMode,
               showSelectedIcon: false,
@@ -581,6 +625,8 @@ class _PlaybackChrome extends StatelessWidget {
                   controller.setPlaybackMode(selection.first),
             ),
             const SizedBox(width: AppSpacing.x3),
+            const Text('Speed'),
+            const SizedBox(width: AppSpacing.x2),
             SegmentedButton<double>(
               key: frameEditorPlaybackSpeed,
               showSelectedIcon: false,
@@ -612,46 +658,63 @@ class _ToolRail extends StatelessWidget {
     EditorTool.transform,
     EditorTool.cutout,
     EditorTool.outline,
+    EditorTool.text,
     EditorTool.draw,
   };
 
-  static const _railItems = <({
-    EditorTool tool,
-    IconData icon,
-    String label,
-    Key key,
-  })>[
-    (
-      tool: EditorTool.transform,
-      icon: Icons.open_with,
-      label: 'Transform',
-      key: frameEditorTransformTool,
-    ),
-    (
-      tool: EditorTool.cutout,
-      icon: Icons.content_cut,
-      label: 'Cutout',
-      key: frameEditorCutoutTool,
-    ),
-    (
-      tool: EditorTool.outline,
-      icon: Icons.border_all,
-      label: 'Outline',
-      key: frameEditorOutlineTool,
-    ),
-    (
-      tool: EditorTool.draw,
-      icon: Icons.brush,
-      label: 'Draw',
-      key: frameEditorDrawTool,
-    ),
-  ];
+  static const _railItems =
+      <({EditorTool tool, IconData icon, String label, Key key})>[
+        (
+          tool: EditorTool.transform,
+          icon: Icons.open_with,
+          label: 'Transform',
+          key: frameEditorTransformTool,
+        ),
+        (
+          tool: EditorTool.cutout,
+          icon: Icons.content_cut,
+          label: 'Cutout',
+          key: frameEditorCutoutTool,
+        ),
+        (
+          tool: EditorTool.outline,
+          icon: Icons.border_all,
+          label: 'Outline',
+          key: frameEditorOutlineTool,
+        ),
+        (
+          tool: EditorTool.text,
+          icon: Icons.text_fields,
+          label: 'Text',
+          key: frameEditorTextTool,
+        ),
+        (
+          tool: EditorTool.draw,
+          icon: Icons.brush,
+          label: 'Draw',
+          key: frameEditorDrawTool,
+        ),
+      ];
 
   @override
   Widget build(BuildContext context) {
     final selected = _railTools.contains(session.tool)
         ? session.tool
         : EditorTool.cutout;
+    final tools = [
+      for (final item in _railItems)
+        _ToolChip(
+          toolKey: item.key,
+          icon: item.icon,
+          label: item.label,
+          selected: selected == item.tool,
+          onTap: () {
+            if (session.isPlaying) controller.stopPlayback();
+            controller.selectTool(item.tool);
+          },
+        ),
+    ];
+    final wide = MediaQuery.sizeOf(context).width >= AppLayout.editorBreakpoint;
     return Material(
       color: context.colors.surfaceRaised,
       child: Padding(
@@ -659,26 +722,23 @@ class _ToolRail extends StatelessWidget {
           horizontal: AppSpacing.x4,
           vertical: AppSpacing.x3,
         ),
-        child: SingleChildScrollView(
-          scrollDirection: Axis.horizontal,
-          child: Row(
-            children: [
-              for (var i = 0; i < _railItems.length; i++) ...[
-                if (i > 0) const SizedBox(width: AppSpacing.x2),
-                _ToolChip(
-                  toolKey: _railItems[i].key,
-                  icon: _railItems[i].icon,
-                  label: _railItems[i].label,
-                  selected: selected == _railItems[i].tool,
-                  onTap: () {
-                    if (session.isPlaying) controller.stopPlayback();
-                    controller.selectTool(_railItems[i].tool);
-                  },
+        child: wide
+            ? Wrap(
+                spacing: AppSpacing.x2,
+                runSpacing: AppSpacing.x2,
+                children: tools,
+              )
+            : SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                child: Row(
+                  children: [
+                    for (var i = 0; i < tools.length; i++) ...[
+                      if (i > 0) const SizedBox(width: AppSpacing.x2),
+                      tools[i],
+                    ],
+                  ],
                 ),
-              ],
-            ],
-          ),
-        ),
+              ),
       ),
     );
   }
@@ -701,38 +761,25 @@ class _ToolChip extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final colors = context.colors;
-    final foreground = selected ? Colors.white : colors.ink;
-    return Material(
-      color: selected ? colors.accent : colors.surfaceRaised,
-      shape: StadiumBorder(
-        side: BorderSide(
-          color: selected ? colors.accent : colors.ink.withValues(alpha: 0.10),
-        ),
-      ),
-      clipBehavior: Clip.antiAlias,
-      child: InkWell(
-        onTap: onTap,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(
-            horizontal: AppSpacing.x3,
-            vertical: AppSpacing.x2,
-          ),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(icon, size: AppSpacing.x5, color: foreground),
-              const SizedBox(width: AppSpacing.x1),
-              Text(
-                label,
-                key: toolKey,
-                style: Theme.of(context).textTheme.labelMedium?.copyWith(
-                  color: foreground,
-                ),
-              ),
-            ],
+    return Semantics(
+      selected: selected,
+      child: OutlinedButton.icon(
+        key: toolKey,
+        onPressed: onTap,
+        style: OutlinedButton.styleFrom(
+          minimumSize: const Size(48, 48),
+          foregroundColor: selected
+              ? Theme.of(context).colorScheme.onPrimary
+              : context.colors.ink,
+          backgroundColor: selected ? context.colors.accent : null,
+          side: BorderSide(
+            color: selected
+                ? context.colors.accent
+                : context.colors.ink.withValues(alpha: 0.14),
           ),
         ),
+        icon: Icon(icon, size: 20),
+        label: Text(label),
       ),
     );
   }
@@ -752,7 +799,9 @@ class _FrameWell extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colors = context.colors;
-    final foreground = selected ? Colors.white : colors.ink;
+    final foreground = selected
+        ? Theme.of(context).colorScheme.onPrimary
+        : colors.ink;
     return Material(
       color: selected ? colors.accent : colors.surface,
       shape: RoundedRectangleBorder(
@@ -771,9 +820,8 @@ class _FrameWell extends StatelessWidget {
           child: Center(
             child: Text(
               '${index + 1}',
-              style: Theme.of(context).textTheme.labelMedium?.copyWith(
-                color: foreground,
-              ),
+              style: Theme.of(context).textTheme.labelMedium
+                  ?.copyWith(color: foreground),
             ),
           ),
         ),
@@ -797,9 +845,10 @@ class _ToolPanel extends StatelessWidget {
         return _OutlinePanel(session: session, controller: controller);
       case EditorTool.draw:
         return _DrawPanel(session: session, controller: controller);
+      case EditorTool.text:
+        return _TextPanel(session: session, controller: controller);
       case EditorTool.cutout:
       case EditorTool.crop:
-      case EditorTool.text:
       case EditorTool.image:
         return _CutoutPanel(session: session, controller: controller);
     }
@@ -1152,9 +1201,8 @@ class _CutoutPanel extends StatelessWidget {
             width: double.infinity,
             child: OutlinedButton.icon(
               key: frameEditorKeepComponentButton,
-              onPressed: () => controller.setKeepComponentArmed(
-                !session.keepComponentArmed,
-              ),
+              onPressed: () =>
+                  controller.setKeepComponentArmed(!session.keepComponentArmed),
               icon: const Icon(Icons.filter_center_focus),
               label: Text(
                 session.keepComponentArmed
@@ -1170,9 +1218,8 @@ class _CutoutPanel extends StatelessWidget {
             min: -1,
             max: 1,
             value: adjust.brightness.clamp(-1, 1),
-            onChanged: (value) => controller.setSubjectAdjust(
-              adjust.copyWith(brightness: value),
-            ),
+            onChanged: (value) =>
+                controller.setSubjectAdjust(adjust.copyWith(brightness: value)),
           ),
           Text('Contrast', style: Theme.of(context).textTheme.labelMedium),
           Slider(
@@ -1189,9 +1236,8 @@ class _CutoutPanel extends StatelessWidget {
             min: 0,
             max: 2,
             value: adjust.saturation.clamp(0, 2),
-            onChanged: (value) => controller.setSubjectAdjust(
-              adjust.copyWith(saturation: value),
-            ),
+            onChanged: (value) =>
+                controller.setSubjectAdjust(adjust.copyWith(saturation: value)),
           ),
         ],
       ),
@@ -1262,11 +1308,13 @@ class _ColorSwatchRow extends StatelessWidget {
     required this.colorsArgb,
     required this.selected,
     required this.onSelected,
+    this.trailing,
   });
 
   final List<int> colorsArgb;
   final int selected;
   final ValueChanged<int>? onSelected;
+  final Widget? trailing;
 
   @override
   Widget build(BuildContext context) {
@@ -1292,7 +1340,9 @@ class _ColorSwatchRow extends StatelessWidget {
                       color: Color(argb),
                       shape: BoxShape.circle,
                       border: Border.all(
-                        color: argb == selected ? colors.accent : colors.inkMuted,
+                        color: argb == selected
+                            ? colors.accent
+                            : colors.inkMuted,
                         width: argb == selected ? 3 : 1,
                       ),
                     ),
@@ -1301,6 +1351,264 @@ class _ColorSwatchRow extends StatelessWidget {
               ),
             ),
           ),
+        ?trailing,
+      ],
+    );
+  }
+}
+
+const List<({TextBackgroundKind kind, String key, String label})>
+_textBackgroundOptions = [
+  (
+    kind: TextBackgroundKind.none,
+    key: 'frameEditorTextBackgroundNone',
+    label: 'None',
+  ),
+  (
+    kind: TextBackgroundKind.white,
+    key: 'frameEditorTextBackgroundWhite',
+    label: 'White',
+  ),
+  (
+    kind: TextBackgroundKind.dark,
+    key: 'frameEditorTextBackgroundDark',
+    label: 'Dark',
+  ),
+  (
+    kind: TextBackgroundKind.textColor,
+    key: 'frameEditorTextBackgroundTextColor',
+    label: 'Text color',
+  ),
+  (
+    kind: TextBackgroundKind.custom,
+    key: 'frameEditorTextBackgroundCustom',
+    label: 'Custom',
+  ),
+];
+
+class _TextPanel extends StatelessWidget {
+  const _TextPanel({required this.session, required this.controller});
+
+  final AnimatedEditorSession session;
+  final AnimatedEditorController controller;
+
+  TextLayer? _selectedLayer() {
+    final id = session.selectedTextLayerId;
+    if (id == null) return null;
+    for (final layer in session.textLayers) {
+      if (layer.id == id) return layer;
+    }
+    return null;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final layer = _selectedLayer();
+    final addLocked = session.isPlaying || session.isSaving;
+
+    return SingleChildScrollView(
+      padding: const EdgeInsets.all(AppSpacing.x4),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          OutlinedButton.icon(
+            key: frameEditorAddTextButton,
+            onPressed: addLocked ? null : () => controller.addTextLayer(),
+            icon: const Icon(Icons.text_fields),
+            label: const Text('Add text'),
+          ),
+          const SizedBox(height: AppSpacing.x3),
+          if (layer == null)
+            Text(
+              'Select a text layer on the canvas to edit it',
+              style: Theme.of(context).textTheme.bodyMedium
+                  ?.copyWith(color: context.colors.inkMuted),
+            )
+          else
+            _TextLayerEditor(layer: layer, controller: controller),
+        ],
+      ),
+    );
+  }
+}
+
+class _TextLayerEditor extends StatelessWidget {
+  const _TextLayerEditor({required this.layer, required this.controller});
+
+  final TextLayer layer;
+  final AnimatedEditorController controller;
+
+  @override
+  Widget build(BuildContext context) {
+    final hasStroke = layer.strokeColorArgb != null && layer.strokeWidth > 0;
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          children: [
+            Expanded(child: Text(layer.text, overflow: TextOverflow.ellipsis)),
+            IconButton(
+              key: const Key('frameEditorEditTextButton'),
+              icon: const Icon(Icons.edit_outlined),
+              tooltip: 'Edit text',
+              onPressed: () => _editText(context),
+            ),
+            IconButton(
+              key: const Key('frameEditorDeleteTextButton'),
+              icon: const Icon(Icons.delete_outline),
+              tooltip: 'Delete layer',
+              onPressed: () => controller.removeTextLayer(layer.id),
+            ),
+          ],
+        ),
+        Text('Font', style: Theme.of(context).textTheme.labelMedium),
+        Wrap(
+          spacing: AppSpacing.x2,
+          children: [
+            for (final family in EditorFonts.families)
+              ChoiceChip(
+                key: Key('frameEditorFontChoice_$family'),
+                label: Text(family),
+                selected: layer.fontFamily == family,
+                onSelected: (_) => controller.updateTextLayer(
+                  layer.copyWith(fontFamily: family),
+                ),
+              ),
+          ],
+        ),
+        const SizedBox(height: AppSpacing.x2),
+        Text('Color', style: Theme.of(context).textTheme.labelMedium),
+        _ColorSwatchRow(
+          colorsArgb: _swatchPalette(context),
+          selected: layer.colorArgb,
+          onSelected: (argb) =>
+              controller.updateTextLayer(layer.copyWith(colorArgb: argb)),
+          trailing: EditorColorPickerButton(
+            key: const Key('frameEditorTextFillColorPicker'),
+            colorArgb: layer.colorArgb,
+            onPicked: (argb) =>
+                controller.updateTextLayer(layer.copyWith(colorArgb: argb)),
+          ),
+        ),
+        Row(
+          children: [
+            Expanded(
+              child: Text(
+                'Stroke',
+                style: Theme.of(context).textTheme.labelMedium,
+              ),
+            ),
+            Switch(
+              key: const Key('frameEditorStrokeSwitch'),
+              value: hasStroke,
+              onChanged: (value) => controller.updateTextLayer(
+                layer.copyWith(
+                  strokeColorArgb: () => value ? 0xFF000000 : null,
+                  strokeWidth: value ? 4.0 : 0.0,
+                ),
+              ),
+            ),
+          ],
+        ),
+        if (hasStroke)
+          _ColorSwatchRow(
+            colorsArgb: _swatchPalette(context),
+            selected: layer.strokeColorArgb!,
+            onSelected: (argb) => controller.updateTextLayer(
+              layer.copyWith(strokeColorArgb: () => argb),
+            ),
+            trailing: EditorColorPickerButton(
+              colorArgb: layer.strokeColorArgb!,
+              onPicked: (argb) => controller.updateTextLayer(
+                layer.copyWith(strokeColorArgb: () => argb),
+              ),
+            ),
+          ),
+        const SizedBox(height: AppSpacing.x2),
+        Text('Background', style: Theme.of(context).textTheme.labelMedium),
+        Wrap(
+          spacing: AppSpacing.x2,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            for (final option in _textBackgroundOptions)
+              ChoiceChip(
+                key: Key(option.key),
+                label: Text(option.label),
+                selected: layer.backgroundKind == option.kind,
+                onSelected: (_) => controller.updateTextLayer(
+                  layer.copyWith(backgroundKind: option.kind),
+                ),
+              ),
+            EditorColorPickerButton(
+              colorArgb: layer.backgroundArgb,
+              onPicked: (argb) => controller.updateTextLayer(
+                layer.copyWith(
+                  backgroundKind: TextBackgroundKind.custom,
+                  backgroundArgb: argb,
+                ),
+              ),
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+
+  Future<void> _editText(BuildContext context) async {
+    final result = await showDialog<String>(
+      context: context,
+      builder: (dialogContext) => _TextEditDialog(initialText: layer.text),
+    );
+    if (result != null) {
+      controller.updateTextLayer(layer.copyWith(text: result));
+    }
+  }
+}
+
+class _TextEditDialog extends StatefulWidget {
+  const _TextEditDialog({required this.initialText});
+
+  final String initialText;
+
+  @override
+  State<_TextEditDialog> createState() => _TextEditDialogState();
+}
+
+class _TextEditDialogState extends State<_TextEditDialog> {
+  late final TextEditingController _controller;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = TextEditingController(text: widget.initialText);
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      scrollable: true,
+      title: const Text('Edit text'),
+      content: TextField(
+        key: const Key('frameEditorTextLayerField'),
+        controller: _controller,
+        autofocus: true,
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('Cancel'),
+        ),
+        FilledButton(
+          onPressed: () => Navigator.of(context).pop(_controller.text),
+          child: const Text('Save'),
+        ),
       ],
     );
   }

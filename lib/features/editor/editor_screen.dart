@@ -145,9 +145,8 @@ class _ErrorScaffold extends StatelessWidget {
   }
 }
 
-/// The loaded editor: app bar (close/layers/chat-preview/undo/redo/save), the
-/// embedded canvas, the tool rail, and the active tool's panel (height
-/// adapts to the viewport; see [_toolPanelHeightFraction]).
+/// The loaded editor: a quiet header, contextual canvas toolbar, and a
+/// responsive inspector. Tool panels keep their independent scroll position.
 class _EditorScaffold extends ConsumerStatefulWidget {
   const _EditorScaffold({required this.args, required this.session});
 
@@ -185,111 +184,170 @@ class _EditorScaffoldState extends ConsumerState<_EditorScaffold> {
           tooltip: 'Close editor',
           onPressed: () => _handleClose(context, session),
         ),
-        title: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            const Text('Edit sticker'),
-            ExportSizeMeter(
-              encodedBytes: session.lastEncodedBytes,
-              maxBytes: ExportSizeMeter.stillCap(),
-            ),
-          ],
-        ),
+        title: const Text('Edit sticker'),
         actions: [
-          IconButton(
-            key: editorLayersButton,
-            icon: const Icon(Icons.layers_outlined),
-            tooltip: 'Layers',
-            onPressed: () => _showLayersSheet(context, controller),
-          ),
-          IconButton(
-            key: editorChatPreviewButton,
-            icon: Icon(
-              _chatPreview ? Icons.chat_bubble : Icons.chat_bubble_outline,
-            ),
-            tooltip: 'Chat preview',
-            onPressed: () => setState(() => _chatPreview = !_chatPreview),
-          ),
-          IconButton(
-            key: const Key('editorUndoButton'),
-            icon: const Icon(Icons.undo),
-            tooltip: 'Undo',
-            onPressed: session.canUndo ? () => controller.undo() : null,
-          ),
-          IconButton(
-            key: const Key('editorRedoButton'),
-            icon: const Icon(Icons.redo),
-            tooltip: 'Redo',
-            onPressed: session.canRedo ? () => controller.redo() : null,
-          ),
           Padding(
             padding: const EdgeInsets.only(right: AppSpacing.x2),
             child: _SaveButton(args: args),
           ),
         ],
       ),
-      body: LayoutBuilder(
-        builder: (context, constraints) {
-          final panelHeight = (constraints.maxHeight * _toolPanelHeightFraction)
-              .clamp(_minToolPanelHeight, _maxToolPanelHeight);
-          return Column(
-            children: [
-              Expanded(
-                child: Stack(
-                  children: [
-                    canvas,
-                    if (session.isSegmenting) const _SegmentingOverlay(),
-                  ],
+      body: SafeArea(
+        top: false,
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            final sideInspector =
+                constraints.maxWidth >= AppLayout.editorBreakpoint ||
+                (constraints.maxWidth >= 700 && constraints.maxHeight < 500);
+            final panelHeight =
+                (constraints.maxHeight * _toolPanelHeightFraction).clamp(
+                  _minToolPanelHeight,
+                  _maxToolPanelHeight,
+                );
+            Widget workspace = Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Material(
+                  color: context.colors.surfaceRaised,
+                  child: SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: AppSpacing.x3,
+                    ),
+                    child: Row(
+                      children: [
+                        IconButton(
+                          key: editorLayersButton,
+                          icon: const Icon(Icons.layers_outlined),
+                          tooltip: 'Layers',
+                          onPressed: () =>
+                              _showLayersSheet(context, controller),
+                        ),
+                        IconButton(
+                          key: editorChatPreviewButton,
+                          icon: Icon(
+                            _chatPreview
+                                ? Icons.chat_bubble
+                                : Icons.chat_bubble_outline,
+                          ),
+                          tooltip: 'Chat preview',
+                          onPressed: () =>
+                              setState(() => _chatPreview = !_chatPreview),
+                        ),
+                        IconButton(
+                          key: const Key('editorUndoButton'),
+                          icon: const Icon(Icons.undo),
+                          tooltip: 'Undo',
+                          onPressed: session.canUndo
+                              ? () => controller.undo()
+                              : null,
+                        ),
+                        IconButton(
+                          key: const Key('editorRedoButton'),
+                          icon: const Icon(Icons.redo),
+                          tooltip: 'Redo',
+                          onPressed: session.canRedo
+                              ? () => controller.redo()
+                              : null,
+                        ),
+                      ],
+                    ),
+                  ),
                 ),
-              ),
-              // Bottom chrome only: the canvas above must not pick up extra
-              // insets, so SafeArea wraps just the rail + panel column.
-              SafeArea(
-                top: false,
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    _ImageChrome(args: args, session: session),
-                    ClipRRect(
-                      borderRadius: const BorderRadius.vertical(
-                        top: Radius.circular(AppRadii.sheet),
-                      ),
-                      child: ColoredBox(
-                        color: context.colors.surfaceRaised,
-                        child: Column(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            _ToolRail(
-                              tool: session.tool,
-                              onSelect: controller.selectTool,
-                            ),
-                            DecoratedBox(
-                              decoration: BoxDecoration(
-                                border: Border(
-                                  top: BorderSide(
-                                    color: context.colors.ink.withValues(
-                                      alpha: 0.06,
-                                    ),
-                                  ),
-                                ),
-                              ),
-                              child: SizedBox(
-                                key: const Key('editorToolPanelHeightBox'),
-                                height: panelHeight,
-                                child: _ToolPanel(args: args, session: session),
-                              ),
-                            ),
-                          ],
+                _ImageChrome(args: args, session: session),
+                Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: AppSpacing.x4,
+                    vertical: AppSpacing.x2,
+                  ),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          'Pinch to zoom · Drag to position',
+                          style: Theme.of(context).textTheme.bodySmall,
                         ),
                       ),
-                    ),
-                  ],
+                      ExportSizeMeter(
+                        encodedBytes: session.lastEncodedBytes,
+                        maxBytes: ExportSizeMeter.stillCap(),
+                      ),
+                    ],
+                  ),
                 ),
+                Expanded(
+                  child: Padding(
+                    padding: const EdgeInsets.all(AppSpacing.x4),
+                    child: Stack(
+                      children: [
+                        canvas,
+                        if (session.isSegmenting) const _SegmentingOverlay(),
+                      ],
+                    ),
+                  ),
+                ),
+              ],
+            );
+            final inspector = Material(
+              key: sideInspector ? const Key('editorSideInspector') : null,
+              color: context.colors.surfaceRaised,
+              child: Column(
+                mainAxisSize: sideInspector
+                    ? MainAxisSize.max
+                    : MainAxisSize.min,
+                children: [
+                  _ToolRail(
+                    tool: session.tool,
+                    onSelect: controller.selectTool,
+                    expanded: sideInspector,
+                  ),
+                  const Divider(height: 1),
+                  if (sideInspector)
+                    Expanded(
+                      child: _ToolPanel(args: args, session: session),
+                    )
+                  else
+                    SizedBox(
+                      key: const Key('editorToolPanelHeightBox'),
+                      height: panelHeight,
+                      child: _ToolPanel(args: args, session: session),
+                    ),
+                ],
               ),
-            ],
-          );
-        },
+            );
+            if (sideInspector) {
+              return Row(
+                children: [
+                  Expanded(child: workspace),
+                  const VerticalDivider(width: 1),
+                  SizedBox(width: AppLayout.inspectorWidth, child: inspector),
+                ],
+              );
+            }
+            // Preserve a usable canvas on short windows: the entire mobile
+            // workspace can scroll instead of handing a negative height to it.
+            final minHeight = panelHeight + 380;
+            if (constraints.maxHeight < minHeight) {
+              return SingleChildScrollView(
+                child: SizedBox(
+                  height: minHeight,
+                  child: Column(
+                    children: [
+                      Expanded(child: workspace),
+                      inspector,
+                    ],
+                  ),
+                ),
+              );
+            }
+            return Column(
+              children: [
+                Expanded(child: workspace),
+                inspector,
+              ],
+            );
+          },
+        ),
       ),
     );
   }
@@ -357,7 +415,13 @@ class _SegmentingOverlay extends StatelessWidget {
 // --- Tool rail --------------------------------------------------------------
 
 class _ToolRail extends StatelessWidget {
-  const _ToolRail({required this.tool, required this.onSelect});
+  const _ToolRail({
+    required this.tool,
+    required this.onSelect,
+    this.expanded = false,
+  });
+
+  final bool expanded;
 
   final EditorTool tool;
   final ValueChanged<EditorTool> onSelect;
@@ -368,38 +432,48 @@ class _ToolRail extends StatelessWidget {
     (tool: EditorTool.crop, label: 'Crop', icon: Icons.crop),
     (tool: EditorTool.outline, label: 'Outline', icon: Icons.border_all),
     (tool: EditorTool.text, label: 'Text', icon: Icons.text_fields),
-    (tool: EditorTool.draw, label: 'Draw', icon: Icons.brush),
+    (tool: EditorTool.draw, label: 'Draw', icon: Icons.brush_outlined),
   ];
 
   @override
   Widget build(BuildContext context) {
-    return SingleChildScrollView(
+    final tools = [
+      for (final item in _tools)
+        _ToolChip(
+          label: item.label,
+          icon: item.icon,
+          selected: tool == item.tool,
+          onTap: () {
+            if (tool != item.tool) onSelect(item.tool);
+          },
+        ),
+    ];
+    return Padding(
       key: const Key('editorToolRail'),
-      scrollDirection: Axis.horizontal,
-      padding: const EdgeInsets.symmetric(
-        horizontal: AppSpacing.x3,
-        vertical: AppSpacing.x1,
-      ),
-      child: Row(
-        children: [
-          for (var i = 0; i < _tools.length; i++) ...[
-            if (i > 0) const SizedBox(width: AppSpacing.x1),
-            _ToolChip(
-              label: _tools[i].label,
-              icon: _tools[i].icon,
-              selected: tool == _tools[i].tool,
-              onTap: () {
-                if (tool != _tools[i].tool) onSelect(_tools[i].tool);
-              },
+      padding: const EdgeInsets.all(AppSpacing.x2),
+      child: expanded
+          ? Wrap(
+              spacing: AppSpacing.x1,
+              runSpacing: AppSpacing.x1,
+              children: tools,
+            )
+          : SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Row(
+                children: [
+                  for (final item in tools)
+                    Padding(
+                      padding: const EdgeInsets.only(right: AppSpacing.x1),
+                      child: item,
+                    ),
+                ],
+              ),
             ),
-          ],
-        ],
-      ),
     );
   }
 }
 
-/// Pill chip for one editor tool. Selected = accent fill + white icon/label.
+/// A keyboard-focusable tool with a clear selected state.
 class _ToolChip extends StatelessWidget {
   const _ToolChip({
     required this.label,
@@ -416,28 +490,36 @@ class _ToolChip extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colors = context.colors;
-    final foreground = selected ? Colors.white : colors.ink;
-    return Material(
-      color: selected ? colors.accent : Colors.transparent,
-      borderRadius: BorderRadius.circular(AppRadii.pill),
-      child: InkWell(
-        onTap: onTap,
-        borderRadius: BorderRadius.circular(AppRadii.pill),
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(minHeight: AppSizes.minTouchTarget),
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: AppSpacing.x3),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Icon(icon, size: AppSpacing.x5, color: foreground),
-                const SizedBox(width: AppSpacing.x2),
-                Text(
-                  label,
-                  style: Theme.of(context).textTheme.labelMedium
-                      ?.copyWith(color: foreground),
-                ),
-              ],
+    final foreground = selected
+        ? Theme.of(context).colorScheme.onPrimary
+        : colors.ink;
+    return Semantics(
+      selected: selected,
+      button: true,
+      child: Material(
+        color: selected ? colors.accent : Colors.transparent,
+        borderRadius: BorderRadius.circular(8),
+        child: InkWell(
+          onTap: onTap,
+          borderRadius: BorderRadius.circular(8),
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(
+              minHeight: AppSizes.minTouchTarget,
+            ),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: AppSpacing.x3),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(icon, size: AppSpacing.x5, color: foreground),
+                  const SizedBox(width: AppSpacing.x2),
+                  Text(
+                    label,
+                    style: Theme.of(context).textTheme.labelMedium
+                        ?.copyWith(color: foreground),
+                  ),
+                ],
+              ),
             ),
           ),
         ),
@@ -993,7 +1075,9 @@ class _ImageChrome extends ConsumerWidget {
         AppSpacing.x4,
         0,
       ),
-      child: Row(
+      child: Wrap(
+        spacing: AppSpacing.x3,
+        runSpacing: AppSpacing.x2,
         children: [
           OutlinedButton.icon(
             key: const Key('editorAddImageButton'),
@@ -1004,7 +1088,6 @@ class _ImageChrome extends ConsumerWidget {
             label: const Text('Add image'),
           ),
           if (selected != null) ...[
-            const SizedBox(width: AppSpacing.x3),
             OutlinedButton(
               key: const Key('editorRemoveImageButton'),
               onPressed: () => controller.removeImageSubject(selected),
@@ -1390,7 +1473,7 @@ class _SaveButtonState extends ConsumerState<_SaveButton> {
 
   @override
   Widget build(BuildContext context) {
-    return TextButton(
+    return FilledButton(
       key: const Key('editorSaveButton'),
       onPressed: _handleTap,
       child: const Text('Save'),

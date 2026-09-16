@@ -161,7 +161,12 @@ class _EditorColorPickerDialogState extends State<_EditorColorPickerDialog> {
     final blue = _parseChannel(_blueController.text);
     if (red == null || green == null || blue == null) return;
     final next = HSVColor.fromColor(
-      Color.fromARGB(((_alpha * 255.0).round()).clamp(0, 255), red, green, blue),
+      Color.fromARGB(
+        ((_alpha * 255.0).round()).clamp(0, 255),
+        red,
+        green,
+        blue,
+      ),
     );
     setState(() => _hsv = next);
   }
@@ -196,7 +201,7 @@ class _EditorColorPickerDialogState extends State<_EditorColorPickerDialog> {
       title: Text('Pick a color', style: textTheme.titleLarge),
       content: SingleChildScrollView(
         child: SizedBox(
-          width: double.maxFinite,
+          width: 360,
           child: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -430,9 +435,8 @@ class _SvPadPainter extends CustomPainter {
     canvas.drawRect(
       rect,
       Paint()
-        ..shader = LinearGradient(
-          colors: [const Color(0xFFFFFFFF), hueColor],
-        ).createShader(rect),
+        ..shader = LinearGradient(colors: [const Color(0xFFFFFFFF), hueColor])
+            .createShader(rect),
     );
     canvas.drawRect(
       rect,

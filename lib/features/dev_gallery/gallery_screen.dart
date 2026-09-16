@@ -20,55 +20,60 @@ class GalleryScreen extends ConsumerWidget {
 
     return Scaffold(
       appBar: AppBar(title: const Text('Components')),
-      body: ListView(
-        padding: const EdgeInsets.all(AppSpacing.x4),
-        children: [
-          _SectionTitle('Theme mode'),
-          const SizedBox(height: AppSpacing.x3),
-          _ThemeModeToggle(
-            themeMode: themeMode,
-            onChanged: (mode) =>
-                ref.read(themeModeProvider.notifier).set(mode),
+      body: Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: AppLayout.formWidth),
+          child: ListView(
+            padding: const EdgeInsets.all(AppSpacing.x4),
+            children: [
+              _SectionTitle('Theme mode'),
+              const SizedBox(height: AppSpacing.x3),
+              _ThemeModeToggle(
+                themeMode: themeMode,
+                onChanged: (mode) =>
+                    ref.read(themeModeProvider.notifier).set(mode),
+              ),
+              const SizedBox(height: AppSpacing.x8),
+
+              _SectionTitle('Colors'),
+              const SizedBox(height: AppSpacing.x3),
+              _ColorSwatchGrid(colors: colors),
+              const SizedBox(height: AppSpacing.x8),
+
+              _SectionTitle('Typography'),
+              const SizedBox(height: AppSpacing.x3),
+              _TypographySamples(textTheme: textTheme),
+              const SizedBox(height: AppSpacing.x8),
+
+              _SectionTitle('Spacing & radii'),
+              const SizedBox(height: AppSpacing.x3),
+              _SpacingBars(colors: colors),
+              const SizedBox(height: AppSpacing.x4),
+              _RadiiSamples(colors: colors),
+              const SizedBox(height: AppSpacing.x8),
+
+              _SectionTitle('Buttons'),
+              const SizedBox(height: AppSpacing.x3),
+              const _ButtonShowcase(),
+              const SizedBox(height: AppSpacing.x8),
+
+              _SectionTitle('Input'),
+              const SizedBox(height: AppSpacing.x3),
+              const _InputSample(),
+              const SizedBox(height: AppSpacing.x8),
+
+              _SectionTitle('Artwork previews'),
+              const SizedBox(height: AppSpacing.x3),
+              const _StickerSheetGrid(),
+              const SizedBox(height: AppSpacing.x8),
+
+              _SectionTitle('Feedback'),
+              const SizedBox(height: AppSpacing.x3),
+              const _FeedbackSample(),
+              const SizedBox(height: AppSpacing.x8),
+            ],
           ),
-          const SizedBox(height: AppSpacing.x8),
-
-          _SectionTitle('Colors'),
-          const SizedBox(height: AppSpacing.x3),
-          _ColorSwatchGrid(colors: colors),
-          const SizedBox(height: AppSpacing.x8),
-
-          _SectionTitle('Typography'),
-          const SizedBox(height: AppSpacing.x3),
-          _TypographySamples(textTheme: textTheme),
-          const SizedBox(height: AppSpacing.x8),
-
-          _SectionTitle('Spacing & radii'),
-          const SizedBox(height: AppSpacing.x3),
-          _SpacingBars(colors: colors),
-          const SizedBox(height: AppSpacing.x4),
-          _RadiiSamples(colors: colors),
-          const SizedBox(height: AppSpacing.x8),
-
-          _SectionTitle('Buttons'),
-          const SizedBox(height: AppSpacing.x3),
-          const _ButtonShowcase(),
-          const SizedBox(height: AppSpacing.x8),
-
-          _SectionTitle('Input'),
-          const SizedBox(height: AppSpacing.x3),
-          const _InputSample(),
-          const SizedBox(height: AppSpacing.x8),
-
-          _SectionTitle('Sticker sheet'),
-          const SizedBox(height: AppSpacing.x3),
-          const _StickerSheetGrid(),
-          const SizedBox(height: AppSpacing.x8),
-
-          _SectionTitle('Feedback'),
-          const SizedBox(height: AppSpacing.x3),
-          const _FeedbackSample(),
-          const SizedBox(height: AppSpacing.x8),
-        ],
+        ),
       ),
     );
   }
@@ -163,8 +168,9 @@ class _ColorSwatch extends StatelessWidget {
   Widget build(BuildContext context) {
     // Theme-independent contrast: a light swatch always gets dark text, even
     // when the current theme's own ink is near-white (dark mode "Ink" swatch).
-    final textColor =
-        color.computeLuminance() > 0.5 ? AppColors.light.ink : Colors.white;
+    final textColor = color.computeLuminance() > 0.5
+        ? AppColors.light.ink
+        : Colors.white;
     final hex = _hexOf(color);
     final textTheme = Theme.of(context).textTheme;
 
@@ -183,7 +189,10 @@ class _ColorSwatch extends StatelessWidget {
           mainAxisSize: MainAxisSize.min,
           children: [
             const SizedBox(height: AppSpacing.x10),
-            Text(name, style: textTheme.labelMedium?.copyWith(color: textColor)),
+            Text(
+              name,
+              style: textTheme.labelMedium?.copyWith(color: textColor),
+            ),
             Text(hex, style: textTheme.labelSmall?.copyWith(color: textColor)),
           ],
         ),
@@ -200,11 +209,11 @@ class _TypographySamples extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final rows = <(String, TextStyle?, String)>[
-      ('32', textTheme.headlineLarge, 'Bricolage'),
-      ('24', textTheme.headlineMedium, 'Bricolage'),
-      ('18', textTheme.titleLarge, 'Schibsted'),
-      ('15', textTheme.bodyMedium, 'Schibsted'),
-      ('13', textTheme.bodySmall, 'Schibsted'),
+      ('32', textTheme.headlineLarge, 'System sans'),
+      ('24', textTheme.headlineMedium, 'System sans'),
+      ('18', textTheme.titleLarge, 'System sans'),
+      ('14', textTheme.bodyMedium, 'System sans'),
+      ('12', textTheme.bodySmall, 'System sans'),
     ];
     final captionStyle = textTheme.labelSmall?.copyWith(
       color: context.colors.inkMuted,
@@ -416,14 +425,23 @@ class _StickerSheetGrid extends StatelessWidget {
         'sticker-a',
         Icon(Icons.emoji_emotions, size: AppSpacing.x10, color: colors.accent),
       ),
-      ('sticker-b', Icon(Icons.favorite, size: AppSpacing.x10, color: colors.pop)),
-      ('sticker-c', Icon(Icons.star, size: AppSpacing.x10, color: colors.success)),
+      (
+        'sticker-b',
+        Icon(Icons.favorite, size: AppSpacing.x10, color: colors.pop),
+      ),
+      (
+        'sticker-c',
+        Icon(Icons.star, size: AppSpacing.x10, color: colors.success),
+      ),
       (
         'sticker-d',
         Container(
           width: AppSpacing.x10,
           height: AppSpacing.x10,
-          decoration: BoxDecoration(color: colors.accent, shape: BoxShape.circle),
+          decoration: BoxDecoration(
+            color: colors.accent,
+            shape: BoxShape.circle,
+          ),
         ),
       ),
       (
@@ -437,7 +455,10 @@ class _StickerSheetGrid extends StatelessWidget {
           ),
         ),
       ),
-      ('sticker-f', Icon(Icons.pets, size: AppSpacing.x10, color: colors.success)),
+      (
+        'sticker-f',
+        Icon(Icons.pets, size: AppSpacing.x10, color: colors.success),
+      ),
     ];
 
     return GridView.count(
@@ -450,7 +471,10 @@ class _StickerSheetGrid extends StatelessWidget {
         for (final (seedId, art) in demos)
           Semantics(
             label: 'Sticker sheet demo $seedId',
-            child: DieCutThumbnail(seedId: seedId, child: Center(child: art)),
+            child: DieCutThumbnail(
+              seedId: seedId,
+              child: Center(child: art),
+            ),
           ),
       ],
     );
@@ -464,9 +488,8 @@ class _FeedbackSample extends StatelessWidget {
   Widget build(BuildContext context) {
     return FilledButton(
       onPressed: () {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Saved to pack')),
-        );
+        ScaffoldMessenger.of(context)
+            .showSnackBar(const SnackBar(content: Text('Saved to pack')));
       },
       child: const Text('Save sticker'),
     );

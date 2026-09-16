@@ -2,10 +2,12 @@
 ///
 /// Talks only through [animatedEditorControllerProvider] / the session.
 /// Paints a checkerboard, the current frame stencilled through its mask,
-/// extras, then per-frame draw strokes. Cutout and draw drags commit
-/// 512-space strokes; a second finger cancels so two-finger gestures never
-/// paint. Transform pans/scales/rotates the selected extra only. Pointers
-/// are ignored while [AnimatedEditorSession.isPlaying].
+/// extras, then [AnimatedEditorSession.textLayers], then per-frame draw
+/// strokes. Cutout and draw drags commit 512-space strokes; a second finger
+/// cancels so two-finger gestures never paint. Transform pans/scales/rotates
+/// the selected extra or selected text layer. Text / Transform taps hit-test
+/// session text boxes in 512-space. Pointers are ignored while
+/// [AnimatedEditorSession.isPlaying].
 library;
 
 import 'dart:async';
@@ -29,6 +31,7 @@ import '../mask_ops.dart';
 import '../onion_skin.dart';
 import '../segmentation_service.dart' show maskFromDecodedRgba;
 import '../subject_adjust_filter.dart';
+import '../text_layer_paint.dart';
 import '../subject_geometry.dart';
 
 /// Transparency checkerboard cell, in 512-space.
@@ -46,6 +49,9 @@ const double _rotateSnapRad = 4 * math.pi / 180;
 const double _rotateSnapGuideLength = 80.0;
 
 const double _selectionStrokeWidth = 1.5;
+
+/// Matches the still-canvas text hit box ([_selectionPadding] there).
+const double _textSelectionPadding = 6.0;
 
 const Rect _canvasFrame = Rect.fromLTWH(
   0,
@@ -120,6 +126,8 @@ class _FrameEditorCanvasSurfaceState extends State<_FrameEditorCanvasSurface> {
   Offset? _imageTapCandidate;
   String? _draggedExtraId;
   LayerTransform? _pendingExtraTransform;
+  String? _draggedTextLayerId;
+  LayerTransform? _pendingTextTransform;
   LayerTransform? _startTransform;
   LayerTransform? _gestureOriginTransform;
   Offset _startFocal = Offset.zero;
@@ -198,6 +206,10 @@ class _FrameEditorCanvasSurfaceState extends State<_FrameEditorCanvasSurface> {
                   extraOverrideId: _draggedExtraId,
                   extraOverrideTransform: _pendingExtraTransform,
                   selectedImageSubjectId: widget.session.selectedImageSubjectId,
+                  textLayers: widget.session.textLayers,
+                  selectedTextLayerId: widget.session.selectedTextLayerId,
+                  textOverrideId: _draggedTextLayerId,
+                  textOverrideTransform: _pendingTextTransform,
                   tool: widget.session.tool,
                   drawStrokes: widget.session.drawStrokes,
                   liveDrawStroke: _liveDrawStroke,
@@ -261,6 +273,63 @@ class _FrameEditorCanvasSurfaceState extends State<_FrameEditorCanvasSurface> {
         geometry.sourceRect.contains(geometry.canvasToSource(canvasPoint));
   }
 
+  TextLayer? _selectedTextLayer() =>
+      _textLayerById(widget.session.selectedTextLayerId);
+
+  TextLayer? _textLayerById(String? id) {
+    if (id == null) return null;
+    for (final layer in widget.session.textLayers) {
+      if (layer.id == id) return layer;
+    }
+    return null;
+  }
+
+  String? _textLayerIdAt(Offset localPoint) {
+    final point = _toCanvas(localPoint);
+    final layers = widget.session.textLayers;
+    for (var index = layers.length - 1; index >= 0; index--) {
+      final layer = layers[index];
+      final transform = layer.id == _draggedTextLayerId
+          ? _pendingTextTransform ?? layer.transform
+          : layer.transform;
+      if (_textLayerBox(layer, transform).contains(point)) return layer.id;
+    }
+    return null;
+  }
+
+  bool _selectedTextContains(Offset localPoint) {
+    final layer = _selectedTextLayer();
+    if (layer == null) return false;
+    final transform = layer.id == _draggedTextLayerId
+        ? _pendingTextTransform ?? layer.transform
+        : layer.transform;
+    return _textLayerBox(layer, transform).contains(_toCanvas(localPoint));
+  }
+
+  /// First tap selects; a second tap on the already-selected layer begins
+  /// edit. Text-tool misses clear the selection. Transform misses fall
+  /// through so extras can still be selected.
+  bool _handleTextTap(Offset localPoint) {
+    final tool = widget.session.tool;
+    if (tool != EditorTool.text && tool != EditorTool.transform) {
+      return false;
+    }
+    final id = _textLayerIdAt(localPoint);
+    if (id == null) {
+      if (tool == EditorTool.text) {
+        widget.controller.selectTextLayer(null);
+        return true;
+      }
+      return false;
+    }
+    if (id == widget.session.selectedTextLayerId) {
+      widget.controller.beginEditingTextLayer(id);
+    } else {
+      widget.controller.selectTextLayer(id);
+    }
+    return true;
+  }
+
   void _handlePointerDown(PointerDownEvent event) {
     _activePointers++;
     if (_activePointers > 1) {
@@ -275,12 +344,14 @@ class _FrameEditorCanvasSurfaceState extends State<_FrameEditorCanvasSurface> {
     }
 
     final tool = widget.session.tool;
-    if (tool == EditorTool.transform || tool == EditorTool.cutout) {
+    if (tool == EditorTool.transform ||
+        tool == EditorTool.cutout ||
+        tool == EditorTool.text) {
       _imageTapCandidate = event.localPosition;
     } else {
       _imageTapCandidate = null;
     }
-    if (tool == EditorTool.transform) {
+    if (tool == EditorTool.transform || tool == EditorTool.text) {
       return;
     }
 
@@ -346,6 +417,9 @@ class _FrameEditorCanvasSurfaceState extends State<_FrameEditorCanvasSurface> {
         unawaited(_keepComponentAt(tap));
         return;
       }
+      if (tap != null && _handleTextTap(tap)) {
+        return;
+      }
       if (tap != null &&
           (widget.session.tool == EditorTool.transform ||
               widget.session.tool == EditorTool.cutout)) {
@@ -362,7 +436,18 @@ class _FrameEditorCanvasSurfaceState extends State<_FrameEditorCanvasSurface> {
         }
       }
     } else {
+      final tap = _imageTapCandidate;
       _imageTapCandidate = null;
+      final pendingText = _pendingTextTransform;
+      final origin = _gestureOriginTransform;
+      if (tap != null &&
+          pendingText != null &&
+          origin != null &&
+          _sameTransform(pendingText, origin) &&
+          _handleTextTap(tap)) {
+        _discardPendingExtraTransform();
+        return;
+      }
     }
 
     _commitPendingExtraTransform();
@@ -385,33 +470,73 @@ class _FrameEditorCanvasSurfaceState extends State<_FrameEditorCanvasSurface> {
   }
 
   void _handleScaleStart(ScaleStartDetails details) {
-    if (widget.session.tool != EditorTool.transform) return;
-    if (widget.session.selectedImageSubjectId == null) return;
+    final tool = widget.session.tool;
+    if (tool == EditorTool.text) {
+      if (widget.session.selectedTextLayerId == null) return;
+      if (_draggedTextLayerId == null &&
+          !_selectedTextContains(details.localFocalPoint)) {
+        return;
+      }
+      _beginTextDrag(details);
+      return;
+    }
+    if (tool != EditorTool.transform) return;
     final hitId = _extraIdAt(details.localFocalPoint);
     if (hitId != null && hitId != widget.session.selectedImageSubjectId) {
       return;
     }
-    final extra = _extraById(_draggedExtraId) ?? _selectedExtra();
-    if (extra == null) return;
+    if (_selectedTextContains(details.localFocalPoint)) {
+      _beginTextDrag(details);
+      return;
+    }
+    if (widget.session.selectedImageSubjectId != null) {
+      final extra = _extraById(_draggedExtraId) ?? _selectedExtra();
+      if (extra == null) return;
+      setState(() {
+        _draggedExtraId = extra.subject.id;
+        _startFocal = details.localFocalPoint;
+        _startTransform = _pendingExtraTransform ?? extra.subject.transform;
+        _gestureOriginTransform ??= extra.subject.transform;
+        _pendingExtraTransform = _startTransform;
+        _primeRotationSnap(_startTransform!.rotationRad, showGuide: false);
+      });
+      return;
+    }
+    if (widget.session.selectedTextLayerId != null) {
+      _beginTextDrag(details);
+    }
+  }
+
+  void _beginTextDrag(ScaleStartDetails details) {
+    final layer = _textLayerById(_draggedTextLayerId) ?? _selectedTextLayer();
+    if (layer == null) return;
     setState(() {
-      _draggedExtraId = extra.subject.id;
+      _draggedTextLayerId = layer.id;
       _startFocal = details.localFocalPoint;
-      _startTransform = _pendingExtraTransform ?? extra.subject.transform;
-      _gestureOriginTransform ??= extra.subject.transform;
-      _pendingExtraTransform = _startTransform;
+      _startTransform = _pendingTextTransform ?? layer.transform;
+      _gestureOriginTransform ??= layer.transform;
+      _pendingTextTransform = _startTransform;
       _primeRotationSnap(_startTransform!.rotationRad, showGuide: false);
     });
   }
 
   void _handleScaleUpdate(ScaleUpdateDetails details) {
-    if (widget.session.tool != EditorTool.transform) return;
+    if (widget.session.tool != EditorTool.transform &&
+        widget.session.tool != EditorTool.text) {
+      return;
+    }
     if (_startTransform == null) return;
     final tap = _imageTapCandidate;
     if (tap != null && (details.localFocalPoint - tap).distance > kTouchSlop) {
       _imageTapCandidate = null;
     }
     setState(() {
-      _pendingExtraTransform = _draggedTransform(details);
+      final next = _draggedTransform(details);
+      if (_draggedTextLayerId != null) {
+        _pendingTextTransform = next;
+      } else {
+        _pendingExtraTransform = next;
+      }
     });
   }
 
@@ -434,13 +559,26 @@ class _FrameEditorCanvasSurfaceState extends State<_FrameEditorCanvasSurface> {
 
   void _commitPendingExtraTransform() {
     final origin = _gestureOriginTransform;
-    final pending = _pendingExtraTransform;
+    final pendingExtra = _pendingExtraTransform;
     final extraId = _draggedExtraId;
     if (origin != null &&
-        pending != null &&
+        pendingExtra != null &&
         extraId != null &&
-        !_sameTransform(pending, origin)) {
-      widget.controller.setSubjectTransform(pending);
+        !_sameTransform(pendingExtra, origin)) {
+      widget.controller.setSubjectTransform(pendingExtra);
+    }
+    final pendingText = _pendingTextTransform;
+    final textId = _draggedTextLayerId;
+    if (origin != null &&
+        pendingText != null &&
+        textId != null &&
+        !_sameTransform(pendingText, origin)) {
+      final layer = _textLayerById(textId);
+      if (layer != null) {
+        widget.controller.updateTextLayer(
+          layer.copyWith(transform: pendingText),
+        );
+      }
     }
     _clearExtraGesture();
   }
@@ -452,15 +590,19 @@ class _FrameEditorCanvasSurfaceState extends State<_FrameEditorCanvasSurface> {
   void _clearExtraGesture() {
     final hadGesture =
         _pendingExtraTransform != null ||
+        _pendingTextTransform != null ||
         _startTransform != null ||
-        _draggedExtraId != null;
+        _draggedExtraId != null ||
+        _draggedTextLayerId != null;
     final hadSnap = _showRotateSnapGuide || _rotateSnapLatched;
     if (!hadGesture && !hadSnap) return;
     setState(() {
       _pendingExtraTransform = null;
+      _pendingTextTransform = null;
       _startTransform = null;
       _gestureOriginTransform = null;
       _draggedExtraId = null;
+      _draggedTextLayerId = null;
       _clearRotationSnap();
     });
   }
@@ -800,11 +942,54 @@ bool _sameTransform(LayerTransform a, LayerTransform b) =>
     a.flipH == b.flipH &&
     a.flipV == b.flipV;
 
+/// Still-canvas text box in 512-space: glyph bounds plus padding, centred
+/// on [LayerTransform.offset]. Hit-testing and the selection stroke share
+/// this so they agree.
+class _TextLayerBox {
+  _TextLayerBox(Size textSize, this.transform)
+    : halfWidth = textSize.width / 2 + _textSelectionPadding,
+      halfHeight = textSize.height / 2 + _textSelectionPadding;
+
+  final double halfWidth;
+  final double halfHeight;
+  final LayerTransform transform;
+
+  List<Offset> get corners => [
+    _place(-halfWidth, -halfHeight),
+    _place(halfWidth, -halfHeight),
+    _place(halfWidth, halfHeight),
+    _place(-halfWidth, halfHeight),
+  ];
+
+  Offset _place(double localX, double localY) {
+    final x = localX * transform.scale * (transform.flipH ? -1.0 : 1.0);
+    final y = localY * transform.scale * (transform.flipV ? -1.0 : 1.0);
+    final cosine = math.cos(transform.rotationRad);
+    final sine = math.sin(transform.rotationRad);
+    return Offset(x * cosine - y * sine, x * sine + y * cosine) +
+        transform.offset;
+  }
+
+  bool contains(Offset canvasPoint) {
+    if (transform.scale.abs() < 1e-9) return false;
+    final relative = canvasPoint - transform.offset;
+    final cosine = math.cos(-transform.rotationRad);
+    final sine = math.sin(-transform.rotationRad);
+    final x = (relative.dx * cosine - relative.dy * sine) / transform.scale;
+    final y = (relative.dx * sine + relative.dy * cosine) / transform.scale;
+    return x.abs() <= halfWidth && y.abs() <= halfHeight;
+  }
+}
+
+_TextLayerBox _textLayerBox(TextLayer layer, LayerTransform transform) {
+  return _TextLayerBox(textLayerBoxSize(layer), transform);
+}
+
 /// Identity-geometry paint of one frame: checkerboard, onion ghosts,
 /// then the source stencilled through [maskImage], then extras, then
-/// draw strokes. Live cutout punches the selected subject (primary when
-/// none is selected). Never puts `colorFilter` and `srcIn` on the same
-/// [Paint].
+/// session text layers, then draw strokes. Live cutout punches the
+/// selected subject (primary when none is selected). Never puts
+/// `colorFilter` and `srcIn` on the same [Paint].
 class _FrameEditorPainter extends CustomPainter {
   _FrameEditorPainter({
     required this.frameImage,
@@ -819,6 +1004,10 @@ class _FrameEditorPainter extends CustomPainter {
     required this.extraOverrideId,
     required this.extraOverrideTransform,
     required this.selectedImageSubjectId,
+    required this.textLayers,
+    required this.selectedTextLayerId,
+    required this.textOverrideId,
+    required this.textOverrideTransform,
     required this.tool,
     required this.drawStrokes,
     required this.liveDrawStroke,
@@ -839,6 +1028,10 @@ class _FrameEditorPainter extends CustomPainter {
   final String? extraOverrideId;
   final LayerTransform? extraOverrideTransform;
   final String? selectedImageSubjectId;
+  final List<TextLayer> textLayers;
+  final String? selectedTextLayerId;
+  final String? textOverrideId;
+  final LayerTransform? textOverrideTransform;
   final EditorTool tool;
   final List<DrawStroke> drawStrokes;
   final DrawStroke? liveDrawStroke;
@@ -869,6 +1062,9 @@ class _FrameEditorPainter extends CustomPainter {
       _paintExtraLayer(canvas, extra, fit);
     }
     paintDrawStrokes(canvas, drawStrokes, live: liveDrawStroke);
+    for (final layer in textLayers) {
+      _paintTextLayer(canvas, layer, fit);
+    }
 
     canvas.restore();
 
@@ -1008,6 +1204,38 @@ class _FrameEditorPainter extends CustomPainter {
         colorFilter: filter,
       );
     }
+  }
+
+  void _paintTextLayer(Canvas canvas, TextLayer layer, double viewScale) {
+    final transform = layer.id == textOverrideId
+        ? textOverrideTransform ?? layer.transform
+        : layer.transform;
+    paintTextLayer(canvas, layer, transform: transform);
+    if (layer.id == selectedTextLayerId) {
+      _paintTextSelection(canvas, layer, transform, viewScale);
+    }
+  }
+
+  void _paintTextSelection(
+    Canvas canvas,
+    TextLayer layer,
+    LayerTransform transform,
+    double viewScale,
+  ) {
+    final box = _textLayerBox(layer, transform);
+    final corners = box.corners;
+    final path = Path()..moveTo(corners[0].dx, corners[0].dy);
+    for (var i = 1; i < corners.length; i++) {
+      path.lineTo(corners[i].dx, corners[i].dy);
+    }
+    path.close();
+    canvas.drawPath(
+      path,
+      Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = _selectionStrokeWidth / viewScale
+        ..color = _canvasColors.accent,
+    );
   }
 
   void _paintExtraLayer(
@@ -1271,6 +1499,13 @@ class _FrameEditorPainter extends CustomPainter {
           oldDelegate.extraOverrideTransform,
         ) ||
         selectedImageSubjectId != oldDelegate.selectedImageSubjectId ||
+        !identical(textLayers, oldDelegate.textLayers) ||
+        selectedTextLayerId != oldDelegate.selectedTextLayerId ||
+        textOverrideId != oldDelegate.textOverrideId ||
+        !_sameOptionalTransform(
+          textOverrideTransform,
+          oldDelegate.textOverrideTransform,
+        ) ||
         tool != oldDelegate.tool ||
         !identical(drawStrokes, oldDelegate.drawStrokes) ||
         !identical(liveDrawStroke, oldDelegate.liveDrawStroke) ||

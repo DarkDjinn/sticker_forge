@@ -34,6 +34,8 @@ const int _maxSourceDimension = 2048;
 
 const double _defaultBrushRadius = 24.0;
 
+const String _defaultTextLayerText = 'Tap to edit';
+
 /// Brush edge feathering, in the same space as the radius handed to
 /// [bakeStroke]; capped at the radius so a small brush still reaches full
 /// coverage at its centre.
@@ -641,27 +643,88 @@ class AnimatedEditorController extends AsyncNotifier<AnimatedEditorSession> {
   /// default layer ('Tap to edit', first [EditorFonts] family, centered),
   /// selects it for editing. Returns the new id. One history entry.
   String addTextLayer() {
-    throw UnimplementedError('addTextLayer');
+    final id = const Uuid().v4();
+    final layer = TextLayer(
+      id: id,
+      text: _defaultTextLayerText,
+      fontFamily: EditorFonts.families.first,
+      transform: const LayerTransform(
+        offset: ui.Offset(
+          SubjectGeometry.canvasCentre,
+          SubjectGeometry.canvasCentre,
+        ),
+      ),
+    );
+    _selectedTextLayerId = id;
+    _editingTextLayerId = id;
+    _mutateProject((project) {
+      final frames = [...project.frames];
+      frames[_frameIndex] = frames[_frameIndex].copyWith(
+        textLayers: () => [...project.textLayersOnFrame(_frameIndex), layer],
+      );
+      return project.copyWith(frames: frames);
+    });
+    return id;
   }
 
   void updateTextLayer(TextLayer layer) {
-    throw UnimplementedError('updateTextLayer');
+    final index = _requireTextLayerIndex(layer.id);
+    _mutateProject((project) {
+      final frames = [...project.frames];
+      final layers = [...project.textLayersOnFrame(_frameIndex)];
+      layers[index] = layer;
+      frames[_frameIndex] = frames[_frameIndex].copyWith(
+        textLayers: () => layers,
+      );
+      return project.copyWith(frames: frames);
+    });
   }
 
   void removeTextLayer(String id) {
-    throw UnimplementedError('removeTextLayer');
+    final index = _requireTextLayerIndex(id);
+    if (_selectedTextLayerId == id) {
+      _selectedTextLayerId = null;
+    }
+    if (_editingTextLayerId == id) {
+      _editingTextLayerId = null;
+    }
+    _mutateProject((project) {
+      final frames = [...project.frames];
+      final layers = [...project.textLayersOnFrame(_frameIndex)];
+      layers.removeAt(index);
+      frames[_frameIndex] = frames[_frameIndex].copyWith(
+        textLayers: () => layers,
+      );
+      return project.copyWith(frames: frames);
+    });
   }
 
   void selectTextLayer(String? id) {
-    throw UnimplementedError('selectTextLayer');
+    if (id != null) _requireTextLayerIndex(id);
+    final nextEditing = id != null && id == _editingTextLayerId
+        ? _editingTextLayerId
+        : null;
+    if (_selectedTextLayerId == id && _editingTextLayerId == nextEditing) {
+      return;
+    }
+    _selectedTextLayerId = id;
+    _editingTextLayerId = nextEditing;
+    _publish();
   }
 
+  /// Selects [id] and opens the on-canvas text field (keyboard).
   void beginEditingTextLayer(String id) {
-    throw UnimplementedError('beginEditingTextLayer');
+    _requireTextLayerIndex(id);
+    if (_selectedTextLayerId == id && _editingTextLayerId == id) return;
+    _selectedTextLayerId = id;
+    _editingTextLayerId = id;
+    _publish();
   }
 
   void endEditingTextLayer() {
-    throw UnimplementedError('endEditingTextLayer');
+    if (_editingTextLayerId == null) return;
+    _editingTextLayerId = null;
+    _publish();
   }
 
   /// Stores a non-destructive in/out window. Does not slice frames, clear
@@ -1688,6 +1751,16 @@ class AnimatedEditorController extends AsyncNotifier<AnimatedEditorSession> {
       throw StateError('The editor session has no frame image loaded yet');
     }
     return source;
+  }
+
+  int _requireTextLayerIndex(String id) {
+    final index = _requireProject().textLayersOnFrame(_frameIndex).indexWhere(
+      (layer) => layer.id == id,
+    );
+    if (index < 0) {
+      throw StateError('No text layer "$id" in this editor project');
+    }
+    return index;
   }
 
   int _requireImageSubjectIndex(String id) {

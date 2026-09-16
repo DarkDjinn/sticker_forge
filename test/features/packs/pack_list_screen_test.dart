@@ -167,9 +167,9 @@ void main() {
   );
 
   testWidgets(
-    'pack grid stays multi-column on narrow phones at 384x832 textScale 1.3',
+    'pack grid uses substantial single-column tiles at 320px and textScale 1.3',
     (tester) async {
-      tester.view.physicalSize = const Size(384, 832);
+      tester.view.physicalSize = const Size(320, 832);
       tester.view.devicePixelRatio = 1.0;
       addTearDown(tester.view.reset);
 
@@ -188,7 +188,7 @@ void main() {
           ],
           child: MediaQuery(
             data: const MediaQueryData(
-              size: Size(384, 832),
+              size: Size(320, 832),
               textScaler: TextScaler.linear(1.3),
             ),
             child: MaterialApp(
@@ -201,17 +201,17 @@ void main() {
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 400));
 
-      expect(find.byType(PackCard), findsNWidgets(4));
+      expect(find.byType(PackCard), findsWidgets);
 
       final cardFinder = find.byType(PackCard);
       final tops = List.generate(
-        4,
+        cardFinder.evaluate().length,
         (index) => tester.getTopLeft(cardFinder.at(index)).dy,
       );
       final hasSharedRow = tops.any(
         (top) => tops.where((other) => (other - top).abs() < 1.0).length >= 2,
       );
-      expect(hasSharedRow, isTrue);
+      expect(hasSharedRow, isFalse);
 
       await _endTest(tester);
     },
@@ -246,86 +246,82 @@ void main() {
     },
   );
 
-  testWidgets(
-    'theme toggle cycles system to light to dark',
-    (tester) async {
-      final container = ProviderContainer(
+  testWidgets('theme toggle cycles system to light to dark', (tester) async {
+    final container = ProviderContainer(
+      overrides: [
+        _tempThemeStoreOverride(),
+        packListProvider.overrideWith(
+          (ref) => Stream.value(const <StickerPack>[]),
+        ),
+      ],
+    );
+    addTearDown(container.dispose);
+
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: MaterialApp(
+          theme: buildAppTheme(Brightness.light),
+          home: const PackListScreen(),
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+
+    expect(container.read(themeModeProvider), ThemeMode.system);
+    expect(find.byIcon(Icons.brightness_auto), findsOneWidget);
+    expect(find.byTooltip('Theme: system'), findsOneWidget);
+
+    await tester.tap(find.byKey(packListThemeToggle));
+    await tester.pump();
+
+    expect(container.read(themeModeProvider), ThemeMode.light);
+    expect(find.byIcon(Icons.light_mode), findsOneWidget);
+    expect(find.byTooltip('Theme: light'), findsOneWidget);
+
+    await tester.tap(find.byKey(packListThemeToggle));
+    await tester.pump();
+
+    expect(container.read(themeModeProvider), ThemeMode.dark);
+    expect(find.byIcon(Icons.dark_mode), findsOneWidget);
+    expect(find.byTooltip('Theme: dark'), findsOneWidget);
+
+    await _endTest(tester);
+  });
+
+  testWidgets('shows the pack-limit banner and FAB when there are 10 packs', (
+    tester,
+  ) async {
+    final packs = List.generate(10, (i) => buildPack(identifier: 'p$i'));
+
+    await tester.pumpWidget(
+      ProviderScope(
         overrides: [
           _tempThemeStoreOverride(),
-          packListProvider.overrideWith(
-            (ref) => Stream.value(const <StickerPack>[]),
-          ),
+          packListProvider.overrideWith((ref) => Stream.value(packs)),
         ],
-      );
-      addTearDown(container.dispose);
-
-      await tester.pumpWidget(
-        UncontrolledProviderScope(
-          container: container,
-          child: MaterialApp(
-            theme: buildAppTheme(Brightness.light),
-            home: const PackListScreen(),
-          ),
+        child: MaterialApp(
+          theme: buildAppTheme(Brightness.light),
+          home: const PackListScreen(),
         ),
-      );
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 400));
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
 
-      expect(container.read(themeModeProvider), ThemeMode.system);
-      expect(find.byIcon(Icons.brightness_auto), findsOneWidget);
-      expect(find.byTooltip('Theme: system'), findsOneWidget);
+    expect(find.byKey(packListPackLimitBanner), findsOneWidget);
+    expect(
+      find.text(
+        'WhatsApp suggests at most 10 packs in one app — you can still add more.',
+      ),
+      findsOneWidget,
+    );
+    expect(find.byType(FloatingActionButton), findsOneWidget);
+    expect(find.byKey(packListThemeToggle), findsOneWidget);
 
-      await tester.tap(find.byKey(packListThemeToggle));
-      await tester.pump();
-
-      expect(container.read(themeModeProvider), ThemeMode.light);
-      expect(find.byIcon(Icons.light_mode), findsOneWidget);
-      expect(find.byTooltip('Theme: light'), findsOneWidget);
-
-      await tester.tap(find.byKey(packListThemeToggle));
-      await tester.pump();
-
-      expect(container.read(themeModeProvider), ThemeMode.dark);
-      expect(find.byIcon(Icons.dark_mode), findsOneWidget);
-      expect(find.byTooltip('Theme: dark'), findsOneWidget);
-
-      await _endTest(tester);
-    },
-  );
-
-  testWidgets(
-    'shows the pack-limit banner and FAB when there are 10 packs',
-    (tester) async {
-      final packs = List.generate(10, (i) => buildPack(identifier: 'p$i'));
-
-      await tester.pumpWidget(
-        ProviderScope(
-          overrides: [
-            _tempThemeStoreOverride(),
-            packListProvider.overrideWith((ref) => Stream.value(packs)),
-          ],
-          child: MaterialApp(
-            theme: buildAppTheme(Brightness.light),
-            home: const PackListScreen(),
-          ),
-        ),
-      );
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 400));
-
-      expect(find.byKey(packListPackLimitBanner), findsOneWidget);
-      expect(
-        find.text(
-          'WhatsApp suggests at most 10 packs in one app — you can still add more.',
-        ),
-        findsOneWidget,
-      );
-      expect(find.byType(FloatingActionButton), findsOneWidget);
-      expect(find.byKey(packListThemeToggle), findsOneWidget);
-
-      await _endTest(tester);
-    },
-  );
+    await _endTest(tester);
+  });
 
   testWidgets('tapping a pack card navigates to its detail screen', (
     tester,
@@ -359,6 +355,61 @@ void main() {
     expect(find.byType(PackDetailScreen), findsOneWidget);
 
     await _resetGlobalRouterToRoot(tester);
+    await _endTest(tester);
+  });
+
+  testWidgets(
+    'search matches names and publishers, clears, and keeps source packs',
+    (tester) async {
+      final packs = [
+        buildPack(identifier: 'p1', name: 'Cats', publisher: 'Acme'),
+        buildPack(identifier: 'p2', name: 'Dogs', publisher: 'Studio'),
+      ];
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            _tempThemeStoreOverride(),
+            packListProvider.overrideWith((ref) => Stream.value(packs)),
+          ],
+          child: MaterialApp(
+            theme: buildAppTheme(Brightness.light),
+            home: const PackListScreen(),
+          ),
+        ),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      await tester.enterText(find.byType(TextField), 'cAt');
+      await tester.pump();
+      expect(find.text('Cats'), findsOneWidget);
+      expect(find.text('Dogs'), findsNothing);
+      await tester.enterText(find.byType(TextField), 'studio');
+      await tester.pump();
+      expect(find.text('Dogs'), findsOneWidget);
+      expect(find.text('Cats'), findsNothing);
+      await tester.enterText(find.byType(TextField), 'missing');
+      await tester.pump();
+      expect(find.textContaining('No packs found'), findsOneWidget);
+      await tester.tap(find.byTooltip('Clear search'));
+      await tester.pump();
+      expect(find.byType(PackCard), findsNWidgets(2));
+      expect(packs, hasLength(2));
+      await _endTest(tester);
+    },
+  );
+
+  testWidgets('visible overflow opens delete action without opening pack', (
+    tester,
+  ) async {
+    final pack = buildPack(identifier: 'p1', name: 'Cats');
+    final dao = FakePackDao(packsStream: Stream.value([pack]));
+    addTearDown(dao.database.close);
+    await _pumpList(tester, pack: pack, dao: dao);
+    await tester.tap(find.byTooltip('More options for Cats'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.text('Delete pack'), findsOneWidget);
+    expect(dao.deletePackCalls, isEmpty);
     await _endTest(tester);
   });
 

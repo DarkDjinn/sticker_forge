@@ -1,4 +1,4 @@
-/// The pack's sticker sheet: a three-column grid of die-cut thumbnails with
+/// The pack's sticker sheet: a responsive grid of die-cut thumbnails with
 /// long-press drag reordering, error badges, and a trailing "add sticker" tile.
 ///
 /// Deliberately free of Riverpod and dart:io writes: the screen owns the data
@@ -23,10 +23,8 @@ const double _dragFeedbackScale = 1.06;
 const double _dragFeedbackOpacity = 0.9;
 const double _draggingOpacity = 0.3;
 const double _highlightBorderWidth = 2;
-const double _hairlineWidth = 1;
 const double _inkHairlineAlpha = 0.10;
 const String _addTileKeyValue = 'add-sticker-tile';
-const String _emptyHint = 'Add your first sticker — pick a photo';
 
 class StickerGrid extends StatefulWidget {
   const StickerGrid({
@@ -43,7 +41,7 @@ class StickerGrid extends StatefulWidget {
   final List<Sticker> stickers;
 
   /// Ids of stickers that carry at least one validation error; they get a
-  /// danger dot.
+  /// error icon with an accessible label.
   final Set<String> errorStickerIds;
 
   final ValueChanged<Sticker> onStickerTap;
@@ -121,37 +119,32 @@ class _StickerGridState extends State<StickerGrid> {
 
   @override
   Widget build(BuildContext context) {
-    final colors = context.colors;
-    final textTheme = Theme.of(context).textTheme;
-
-    return CustomScrollView(
-      slivers: [
-        SliverPadding(
-          padding: const EdgeInsets.all(AppSpacing.x4),
-          sliver: SliverGrid(
-            gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-              crossAxisCount: 3,
-              mainAxisSpacing: AppSpacing.x3,
-              crossAxisSpacing: AppSpacing.x3,
-            ),
-            delegate: SliverChildBuilderDelegate(
-              _buildCell,
-              childCount: widget.stickers.length + 1,
-              findChildIndexCallback: _indexForKey,
-            ),
-          ),
-        ),
-        if (widget.stickers.isEmpty)
-          SliverToBoxAdapter(
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: AppSpacing.x4),
-              child: Text(
-                _emptyHint,
-                style: textTheme.bodyMedium?.copyWith(color: colors.inkMuted),
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final available = constraints.maxWidth - AppSpacing.x4 * 2;
+        final columns = available < 320
+            ? 2
+            : math.max(3, (available / 160).ceil());
+        return CustomScrollView(
+          slivers: [
+            SliverPadding(
+              padding: const EdgeInsets.all(AppSpacing.x4),
+              sliver: SliverGrid(
+                gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                  crossAxisCount: columns,
+                  mainAxisSpacing: AppSpacing.x3,
+                  crossAxisSpacing: AppSpacing.x3,
+                ),
+                delegate: SliverChildBuilderDelegate(
+                  _buildCell,
+                  childCount: widget.stickers.length + 1,
+                  findChildIndexCallback: _indexForKey,
+                ),
               ),
             ),
-          ),
-      ],
+          ],
+        );
+      },
     );
   }
 }
@@ -231,7 +224,19 @@ class _StickerCell extends StatelessWidget {
                       opacity: _draggingOpacity,
                       child: thumbnail,
                     ),
-                    child: GestureDetector(onTap: onTap, child: thumbnail),
+                    child: Stack(
+                      fit: StackFit.expand,
+                      children: [
+                        thumbnail,
+                        Material(
+                          type: MaterialType.transparency,
+                          child: InkWell(
+                            onTap: onTap,
+                            borderRadius: BorderRadius.circular(AppRadii.card),
+                          ),
+                        ),
+                      ],
+                    ),
                   ),
                 ),
               ),
@@ -289,13 +294,18 @@ class _ErrorDot extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colors = context.colors;
-    return Container(
-      width: AppSpacing.x2,
-      height: AppSpacing.x2,
-      decoration: BoxDecoration(
-        color: colors.danger,
-        shape: BoxShape.circle,
-        border: Border.all(color: colors.surfaceRaised),
+    return Semantics(
+      label: 'Needs fixing',
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          color: colors.surfaceRaised,
+          shape: BoxShape.circle,
+        ),
+        child: Icon(
+          Icons.error_outline,
+          color: colors.danger,
+          size: AppSpacing.x6,
+        ),
       ),
     );
   }
@@ -363,79 +373,19 @@ class _AddStickerTile extends StatelessWidget {
     final colors = context.colors;
 
     return Semantics(
-      button: true,
       label: 'Add sticker',
-      onTap: onTap,
-      child: GestureDetector(
-        onTap: onTap,
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(
-            minWidth: AppSizes.minTouchTarget,
-            minHeight: AppSizes.minTouchTarget,
-          ),
-          child: ClipRRect(
+      button: true,
+      child: OutlinedButton(
+        onPressed: onTap,
+        style: OutlinedButton.styleFrom(
+          padding: EdgeInsets.zero,
+          backgroundColor: colors.surfaceRaised,
+          shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(AppRadii.card),
-            child: ColoredBox(
-              color: colors.surfaceRaised,
-              child: CustomPaint(
-                painter: _DashedBorderPainter(
-                  color: colors.ink.withValues(alpha: _inkHairlineAlpha),
-                ),
-                child: Center(
-                  child: Icon(
-                    Icons.add,
-                    size: AppSpacing.x8,
-                    color: colors.accent,
-                  ),
-                ),
-              ),
-            ),
           ),
         ),
+        child: Icon(Icons.add, size: AppSpacing.x8, color: colors.accent),
       ),
     );
   }
-}
-
-/// Dashed rounded outline, drawn by walking the rounded rect's path metrics —
-/// keeps the "cut here" feel of the add tile without a new dependency.
-class _DashedBorderPainter extends CustomPainter {
-  _DashedBorderPainter({required this.color});
-
-  final Color color;
-
-  static const double strokeWidth = _hairlineWidth;
-  static const double radius = AppRadii.card;
-  static const double dashLength = AppSpacing.x2;
-  static const double gapLength = AppSpacing.x1;
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final inset = strokeWidth / 2;
-    final bounds = Rect.fromLTWH(
-      inset,
-      inset,
-      math.max(0, size.width - strokeWidth),
-      math.max(0, size.height - strokeWidth),
-    );
-    final path = Path()
-      ..addRRect(RRect.fromRectAndRadius(bounds, Radius.circular(radius)));
-    final paint = Paint()
-      ..color = color
-      ..strokeWidth = strokeWidth
-      ..style = PaintingStyle.stroke;
-
-    for (final metric in path.computeMetrics()) {
-      var distance = 0.0;
-      while (distance < metric.length) {
-        final end = math.min(distance + dashLength, metric.length);
-        canvas.drawPath(metric.extractPath(distance, end), paint);
-        distance = end + gapLength;
-      }
-    }
-  }
-
-  @override
-  bool shouldRepaint(covariant _DashedBorderPainter oldDelegate) =>
-      color != oldDelegate.color;
 }

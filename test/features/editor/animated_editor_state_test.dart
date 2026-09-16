@@ -26,6 +26,7 @@ import 'package:sticker_forge/features/editor/editor_state.dart';
 import 'package:sticker_forge/features/editor/mask_ops.dart';
 import 'package:sticker_forge/features/editor/playback_mode.dart';
 import 'package:sticker_forge/features/editor/segmentation_service.dart';
+import 'package:sticker_forge/features/editor/subject_geometry.dart';
 import 'package:sticker_forge/features/export/animated_frame_extractor.dart';
 import 'package:sticker_forge/features/export/animated_webp_encoder.dart';
 import 'package:sticker_forge/features/export/webp_encoder.dart';
@@ -569,7 +570,7 @@ void main() {
 
     controller.clearDrawStrokes();
     expect(sessionOf(container).canUndo, isFalse);
-    expect(sessionOf(container).project.frames[0].drawStrokes, isEmpty);
+    expect(sessionOf(container).project.frames[0].drawStrokes, isNull);
 
     const stroke = DrawStroke(
       id: 's1',
@@ -582,17 +583,166 @@ void main() {
 
     var session = sessionOf(container);
     expect(session.project.frames[0].drawStrokes, hasLength(1));
-    expect(session.project.frames[0].drawStrokes.single.id, 's1');
-    expect(session.project.frames[1].drawStrokes, isEmpty);
+    expect(session.project.frames[0].drawStrokes!.single.id, 's1');
+    expect(session.project.frames[1].drawStrokes, isNull);
+    expect(session.project.drawStrokesOnFrame(1), hasLength(1));
+    expect(session.project.drawStrokesOnFrame(1).single.id, 's1');
+    expect(session.drawStrokes, hasLength(1));
     expect(session.canUndo, isTrue);
 
     controller.undo();
     session = sessionOf(container);
-    expect(session.project.frames[0].drawStrokes, isEmpty);
-    expect(session.project.frames[1].drawStrokes, isEmpty);
+    expect(session.project.frames[0].drawStrokes, isNull);
+    expect(session.project.frames[1].drawStrokes, isNull);
 
+    controller.addDrawStroke(stroke);
+    await controller.selectFrame(1);
+    session = sessionOf(container);
+    expect(session.drawStrokes, hasLength(1));
+    expect(session.drawStrokes.single.id, 's1');
+    expect(session.project.frames[1].drawStrokes, isNull);
+
+    const second = DrawStroke(
+      id: 's2',
+      kind: DrawBrushKind.pen,
+      colorArgb: 0xFF00FF00,
+      width: 4,
+      points: [30.0, 30.0, 40.0, 40.0],
+    );
+    controller.addDrawStroke(second);
+    session = sessionOf(container);
+    expect(session.project.frames[1].drawStrokes, hasLength(2));
+    expect(
+      session.project.frames[1].drawStrokes!.map((row) => row.id),
+      ['s1', 's2'],
+    );
+    expect(session.project.frames[0].drawStrokes, hasLength(1));
+    expect(session.project.frames[0].drawStrokes!.single.id, 's1');
+    expect(session.drawStrokes.map((row) => row.id), ['s1', 's2']);
+  });
+
+  test('clearDrawStrokes on a later frame writes an explicit empty hold', () async {
+    await seedThreeFrameProject();
+    final container = buildContainer();
+    final controller = await openEditor(container);
+
+    const stroke = DrawStroke(
+      id: 's1',
+      kind: DrawBrushKind.pen,
+      colorArgb: 0xFFFF0000,
+      width: 4,
+      points: [10.0, 10.0, 20.0, 20.0],
+    );
+    controller.addDrawStroke(stroke);
+
+    await controller.selectFrame(1);
     controller.clearDrawStrokes();
-    expect(sessionOf(container).canUndo, isFalse);
+
+    var session = sessionOf(container);
+    expect(session.project.frames[1].drawStrokes, isEmpty);
+    expect(session.drawStrokes, isEmpty);
+    expect(session.project.drawStrokesOnFrame(2), isEmpty);
+    expect(session.project.frames[2].drawStrokes, isNull);
+    expect(session.project.frames[0].drawStrokes, hasLength(1));
+    expect(session.project.frames[0].drawStrokes!.single.id, 's1');
+
+    await controller.selectFrame(2);
+    session = sessionOf(container);
+    expect(session.drawStrokes, isEmpty);
+
+    await controller.selectFrame(0);
+    session = sessionOf(container);
+    expect(session.drawStrokes, hasLength(1));
+    expect(session.drawStrokes.single.id, 's1');
+  });
+
+  test('addTextLayer holds onto later frames; updateTextLayer copy-on-writes', () async {
+    final container = buildContainer();
+    final controller = await openEditor(container);
+
+    final id = controller.addTextLayer();
+    var session = sessionOf(container);
+    expect(session.selectedTextLayerId, id);
+    expect(session.editingTextLayerId, id);
+    expect(session.textLayers, hasLength(1));
+    expect(session.textLayers.single.id, id);
+    expect(session.textLayers.single.text, 'Tap to edit');
+    expect(session.textLayers.single.fontFamily, EditorFonts.families.first);
+    expect(
+      session.textLayers.single.transform.offset,
+      const ui.Offset(
+        SubjectGeometry.canvasCentre,
+        SubjectGeometry.canvasCentre,
+      ),
+    );
+    expect(session.project.frames[0].textLayers, hasLength(1));
+    expect(session.project.frames[1].textLayers, isNull);
+    expect(session.project.textLayersOnFrame(1).single.id, id);
+    expect(session.canUndo, isTrue);
+
+    await controller.selectFrame(1);
+    session = sessionOf(container);
+    expect(session.textLayers, hasLength(1));
+    expect(session.textLayers.single.id, id);
+    expect(session.textLayers.single.text, 'Tap to edit');
+    expect(session.project.frames[1].textLayers, isNull);
+
+    controller.updateTextLayer(
+      session.textLayers.single.copyWith(text: 'Hello'),
+    );
+    session = sessionOf(container);
+    expect(session.project.frames[1].textLayers, hasLength(1));
+    expect(session.project.frames[1].textLayers!.single.text, 'Hello');
+    expect(session.project.frames[0].textLayers!.single.text, 'Tap to edit');
+    expect(session.textLayers.single.text, 'Hello');
+    expect(session.canUndo, isTrue);
+  });
+
+  test('removeTextLayer, selectTextLayer, and endEditingTextLayer match still editor', () async {
+    final container = buildContainer();
+    final controller = await openEditor(container);
+
+    final id = controller.addTextLayer();
+    var session = sessionOf(container);
+    expect(session.selectedTextLayerId, id);
+    expect(session.editingTextLayerId, id);
+    expect(session.canUndo, isTrue);
+
+    controller.selectTextLayer(null);
+    session = sessionOf(container);
+    expect(session.selectedTextLayerId, isNull);
+    expect(session.editingTextLayerId, isNull);
+    expect(session.canUndo, isTrue);
+
+    controller.endEditingTextLayer();
+    expect(sessionOf(container).editingTextLayerId, isNull);
+
+    controller.selectTextLayer(id);
+    controller.beginEditingTextLayer(id);
+    session = sessionOf(container);
+    expect(session.selectedTextLayerId, id);
+    expect(session.editingTextLayerId, id);
+
+    await controller.selectFrame(1);
+    controller.removeTextLayer(id);
+    session = sessionOf(container);
+    expect(session.project.frames[1].textLayers, isEmpty);
+    expect(session.project.frames[0].textLayers, hasLength(1));
+    expect(session.project.frames[0].textLayers!.single.id, id);
+    expect(session.textLayers, isEmpty);
+    expect(session.selectedTextLayerId, isNull);
+    expect(session.editingTextLayerId, isNull);
+
+    expect(() => controller.removeTextLayer(id), throwsStateError);
+    expect(() => controller.selectTextLayer(id), throwsStateError);
+    expect(() => controller.beginEditingTextLayer('missing'), throwsStateError);
+    expect(() => controller.updateTextLayer(
+          TextLayer(
+            id: 'missing',
+            text: 'x',
+            fontFamily: EditorFonts.families.first,
+          ),
+        ), throwsStateError);
   });
 
   test('a stroke on a selected extra does not change the frame mask', () async {
@@ -859,20 +1009,24 @@ void main() {
     const moved = LayerTransform(scale: 2, offset: ui.Offset(8, 4));
     controller.setSubjectTransform(moved);
 
+    await controller.selectFrame(1);
+    controller.selectImageSubject(id);
     controller.setExtraVisibleOnCurrentFrame(false);
     var session = sessionOf(container);
     expect(session.extraSubjects, isEmpty);
     expect(session.isExtraVisibleOnCurrentFrame(id), isFalse);
-    expect(session.project.isExtraVisibleOnFrame(id, 0), isFalse);
+    expect(session.project.isExtraVisibleOnFrame(id, 1), isFalse);
     expect(session.selectedImageSubjectId, id);
 
-    await controller.selectFrame(1);
+    await controller.selectFrame(0);
     session = sessionOf(container);
     expect(session.extraSubjects, hasLength(1));
     expect(session.extraSubjects.single.subject.id, id);
-    expect(session.project.isExtraVisibleOnFrame(id, 1), isTrue);
+    expect(session.project.isExtraVisibleOnFrame(id, 0), isTrue);
+    expect(session.extraSubjects.single.subject.transform, moved);
 
-    await controller.selectFrame(0);
+    await controller.selectFrame(1);
+    controller.selectImageSubject(id);
     controller.setExtraVisibleOnCurrentFrame(true);
     session = sessionOf(container);
     expect(session.extraSubjects, hasLength(1));
@@ -882,10 +1036,9 @@ void main() {
     controller.undo();
     session = sessionOf(container);
     expect(session.extraSubjects, isEmpty);
-    expect(session.project.isExtraVisibleOnFrame(id, 0), isFalse);
-    expect(session.project.frames[0].extraPlacements[id]!.transform, moved);
+    expect(session.project.isExtraVisibleOnFrame(id, 1), isFalse);
+    expect(session.project.frames[1].extraPlacements[id]!.transform, moved);
 
-    await controller.selectFrame(1);
     controller.selectImageSubject(id);
     controller.setSubjectTransform(const LayerTransform(scale: 3));
     controller.removeImageSubject(id);

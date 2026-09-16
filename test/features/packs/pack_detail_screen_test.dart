@@ -234,6 +234,30 @@ void main() {
     GoogleFonts.config.allowRuntimeFetching = false;
   });
 
+  for (final animated in [false, true]) {
+    testWidgets('import choices fit narrow large text (animated: $animated)', (
+      tester,
+    ) async {
+      tester.view.physicalSize = const Size(320, 568);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      await _pumpDetail(
+        tester,
+        pack: buildPack(identifier: 'p1', isAnimated: animated),
+        textScaler: const TextScaler.linear(2),
+      );
+      await tester.tap(find.byKey(const ValueKey('add-sticker-tile')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(tester.takeException(), isNull);
+      expect(
+        find.text(animated ? 'Video from photos' : 'Import as-is'),
+        findsOneWidget,
+      );
+      await _endTest(tester);
+    });
+  }
+
   testWidgets('a missing pack shows the gone state with a way back', (
     tester,
   ) async {
@@ -454,7 +478,7 @@ void main() {
           importService: importService,
         );
 
-        await tester.tap(find.byIcon(Icons.add));
+        await tester.tap(find.byKey(const ValueKey('add-sticker-tile')));
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 400));
         await tester.tap(find.text('Import as-is'));
@@ -547,7 +571,7 @@ void main() {
         importService: importService,
       );
 
-      await tester.tap(find.byIcon(Icons.add));
+      await tester.tap(find.byKey(const ValueKey('add-sticker-tile')));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 400));
       await tester.tap(find.text('Import as-is'));
@@ -599,7 +623,7 @@ void main() {
         final pack = buildPack(identifier: 'p1', name: 'Cats', stickerCount: 0);
         await _pumpDetail(tester, pack: pack);
 
-        await tester.tap(find.byIcon(Icons.add));
+        await tester.tap(find.byKey(const ValueKey('add-sticker-tile')));
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 400));
 
@@ -618,7 +642,14 @@ void main() {
       (tester) async {
         final pack = buildPack(identifier: 'p1', name: 'Cats', stickerCount: 0);
         final gifHeader = Uint8List.fromList([
-          0x47, 0x49, 0x46, 0x38, 0x39, 0x61, 0, 0,
+          0x47,
+          0x49,
+          0x46,
+          0x38,
+          0x39,
+          0x61,
+          0,
+          0,
         ]);
         final imagePick = FakeImagePickService(bytesToReturn: gifHeader);
         final importService = FakeStickerImportService();
@@ -630,7 +661,7 @@ void main() {
           importService: importService,
         );
 
-        await tester.tap(find.byIcon(Icons.add));
+        await tester.tap(find.byKey(const ValueKey('add-sticker-tile')));
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 400));
         await tester.tap(find.text('From photos'));
@@ -655,47 +686,51 @@ void main() {
       },
     );
 
-    testWidgets(
-      'a GIF via Import as-is on a still pack shows the refuse sheet '
-      'and never imports',
-      (tester) async {
-        final pack = buildPack(identifier: 'p1', name: 'Cats', stickerCount: 0);
-        final gifHeader = Uint8List.fromList([
-          0x47, 0x49, 0x46, 0x38, 0x39, 0x61, 0, 0,
-        ]);
-        final imagePick = FakeImagePickService(bytesToReturn: gifHeader);
-        final importService = FakeStickerImportService();
+    testWidgets('a GIF via Import as-is on a still pack shows the refuse sheet '
+        'and never imports', (tester) async {
+      final pack = buildPack(identifier: 'p1', name: 'Cats', stickerCount: 0);
+      final gifHeader = Uint8List.fromList([
+        0x47,
+        0x49,
+        0x46,
+        0x38,
+        0x39,
+        0x61,
+        0,
+        0,
+      ]);
+      final imagePick = FakeImagePickService(bytesToReturn: gifHeader);
+      final importService = FakeStickerImportService();
 
-        await _pumpDetail(
-          tester,
-          pack: pack,
-          imagePick: imagePick,
-          importService: importService,
-        );
+      await _pumpDetail(
+        tester,
+        pack: pack,
+        imagePick: imagePick,
+        importService: importService,
+      );
 
-        await tester.tap(find.byIcon(Icons.add));
-        await tester.pump();
-        await tester.pump(const Duration(milliseconds: 400));
-        await tester.tap(find.text('Import as-is'));
-        await tester.pump();
-        await tester.pump(const Duration(milliseconds: 400));
+      await tester.tap(find.byKey(const ValueKey('add-sticker-tile')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      await tester.tap(find.text('Import as-is'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
 
-        expect(find.byKey(packStillPackAnimatedImageSheet), findsOneWidget);
-        expect(find.text('This is an animated image'), findsOneWidget);
-        expect(
-          find.text(
-            'Still packs flatten GIFs to one frame. Create an animated '
-            'pack to keep the motion.',
-          ),
-          findsOneWidget,
-        );
-        expect(find.widgetWithText(FilledButton, 'OK'), findsOneWidget);
-        expect(find.byType(EditorScreen), findsNothing);
-        expect(importService.importCalls, isEmpty);
+      expect(find.byKey(packStillPackAnimatedImageSheet), findsOneWidget);
+      expect(find.text('This is an animated image'), findsOneWidget);
+      expect(
+        find.text(
+          'Still packs flatten GIFs to one frame. Create an animated '
+          'pack to keep the motion.',
+        ),
+        findsOneWidget,
+      );
+      expect(find.widgetWithText(FilledButton, 'OK'), findsOneWidget);
+      expect(find.byType(EditorScreen), findsNothing);
+      expect(importService.importCalls, isEmpty);
 
-        await _endTest(tester);
-      },
-    );
+      await _endTest(tester);
+    });
 
     testWidgets(
       'a gallery pick with bytes opens the editor with a fresh draft id and the bytes as extra',
@@ -706,7 +741,7 @@ void main() {
 
         await _pumpDetailWithRouter(tester, pack: pack, imagePick: imagePick);
 
-        await tester.tap(find.byIcon(Icons.add));
+        await tester.tap(find.byKey(const ValueKey('add-sticker-tile')));
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 400));
         await tester.tap(find.text('From photos'));
@@ -739,7 +774,7 @@ void main() {
 
       await _pumpDetailWithRouter(tester, pack: pack, imagePick: imagePick);
 
-      await tester.tap(find.byIcon(Icons.add));
+      await tester.tap(find.byKey(const ValueKey('add-sticker-tile')));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 400));
       await tester.tap(find.text('From photos'));
@@ -762,7 +797,7 @@ void main() {
 
       await _pumpDetailWithRouter(tester, pack: pack, imagePick: imagePick);
 
-      await tester.tap(find.byIcon(Icons.add));
+      await tester.tap(find.byKey(const ValueKey('add-sticker-tile')));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 400));
       await tester.tap(find.text('Take a photo'));
@@ -790,7 +825,7 @@ void main() {
         );
         await _pumpDetail(tester, pack: pack);
 
-        await tester.tap(find.byIcon(Icons.add));
+        await tester.tap(find.byKey(const ValueKey('add-sticker-tile')));
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 400));
 
@@ -837,7 +872,7 @@ void main() {
           animatedImportService: animatedImportService,
         );
 
-        await tester.tap(find.byIcon(Icons.add));
+        await tester.tap(find.byKey(const ValueKey('add-sticker-tile')));
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 400));
         await tester.tap(find.byKey(packAddAnimatedGifButton));
@@ -887,7 +922,7 @@ void main() {
           animatedImportService: animatedImportService,
         );
 
-        await tester.tap(find.byIcon(Icons.add));
+        await tester.tap(find.byKey(const ValueKey('add-sticker-tile')));
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 400));
         await tester.tap(find.byKey(packAddAnimatedVideoButton));
@@ -930,7 +965,7 @@ void main() {
         animatedImportService: animatedImportService,
       );
 
-      await tester.tap(find.byIcon(Icons.add));
+      await tester.tap(find.byKey(const ValueKey('add-sticker-tile')));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 400));
       await tester.tap(find.byKey(packAddAnimatedGifButton));
@@ -963,7 +998,7 @@ void main() {
         animatedImportService: animatedImportService,
       );
 
-      await tester.tap(find.byIcon(Icons.add));
+      await tester.tap(find.byKey(const ValueKey('add-sticker-tile')));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 400));
       await tester.tap(find.byKey(packAddAnimatedVideoButton));
@@ -1011,7 +1046,7 @@ void main() {
           animatedImportService: animatedImportService,
         );
 
-        await tester.tap(find.byIcon(Icons.add));
+        await tester.tap(find.byKey(const ValueKey('add-sticker-tile')));
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 400));
         await tester.tap(find.byKey(packAddAnimatedGifButton));
@@ -1041,30 +1076,29 @@ void main() {
       },
     );
 
-    testWidgets(
-      'an animated pack offers Edit sticker and never shows Trim',
-      (tester) async {
-        final sticker = buildSticker(id: 'a', sortOrder: 0);
-        final pack = buildPack(
-          identifier: 'p1',
-          name: 'Gifs',
-          isAnimated: true,
-          stickers: [sticker],
-        );
-        await _pumpDetail(tester, pack: pack);
+    testWidgets('an animated pack offers Edit sticker and never shows Trim', (
+      tester,
+    ) async {
+      final sticker = buildSticker(id: 'a', sortOrder: 0);
+      final pack = buildPack(
+        identifier: 'p1',
+        name: 'Gifs',
+        isAnimated: true,
+        stickers: [sticker],
+      );
+      await _pumpDetail(tester, pack: pack);
 
-        await tester.tap(find.byKey(const ValueKey('a')));
-        await tester.pump();
-        await tester.pump(const Duration(milliseconds: 400));
+      await tester.tap(find.byKey(const ValueKey('a')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
 
-        expect(find.text('This sticker'), findsOneWidget);
-        expect(find.widgetWithText(TextButton, 'Edit sticker'), findsOneWidget);
-        expect(find.byKey(stickerSheetTrimButton), findsNothing);
-        expect(find.text('Trim animation'), findsNothing);
+      expect(find.text('This sticker'), findsOneWidget);
+      expect(find.widgetWithText(TextButton, 'Edit sticker'), findsOneWidget);
+      expect(find.byKey(stickerSheetTrimButton), findsNothing);
+      expect(find.text('Trim animation'), findsNothing);
 
-        await _endTest(tester);
-      },
-    );
+      await _endTest(tester);
+    });
   });
 
   group('trim an animated sticker', () {
@@ -1702,11 +1736,7 @@ void main() {
           name: 'Cats',
           stickers: [sticker],
         );
-        final dest = buildPack(
-          identifier: 'p2',
-          name: 'Dogs',
-          stickerCount: 1,
-        );
+        final dest = buildPack(identifier: 'p2', name: 'Dogs', stickerCount: 1);
         final fakeDao = FakePackDao(packsStream: Stream.value([source, dest]));
         addTearDown(fakeDao.database.close);
 
@@ -1741,42 +1771,41 @@ void main() {
       },
     );
 
-    testWidgets(
-      'Copy to pack is hidden when no other same-kind pack exists',
-      (tester) async {
-        final sticker = buildSticker(id: 'a', sortOrder: 0);
-        final source = buildPack(
-          identifier: 'p1',
-          name: 'Cats',
-          stickers: [sticker],
-        );
-        final animated = buildPack(
-          identifier: 'p2',
-          name: 'Gifs',
-          isAnimated: true,
-          stickerCount: 1,
-        );
-        final fakeDao = FakePackDao(
-          packsStream: Stream.value([source, animated]),
-        );
-        addTearDown(fakeDao.database.close);
+    testWidgets('Copy to pack is hidden when no other same-kind pack exists', (
+      tester,
+    ) async {
+      final sticker = buildSticker(id: 'a', sortOrder: 0);
+      final source = buildPack(
+        identifier: 'p1',
+        name: 'Cats',
+        stickers: [sticker],
+      );
+      final animated = buildPack(
+        identifier: 'p2',
+        name: 'Gifs',
+        isAnimated: true,
+        stickerCount: 1,
+      );
+      final fakeDao = FakePackDao(
+        packsStream: Stream.value([source, animated]),
+      );
+      addTearDown(fakeDao.database.close);
 
-        await _pumpDetail(
-          tester,
-          pack: source,
-          packDao: fakeDao,
-          allPacks: [source, animated],
-        );
+      await _pumpDetail(
+        tester,
+        pack: source,
+        packDao: fakeDao,
+        allPacks: [source, animated],
+      );
 
-        await tester.tap(find.byKey(const ValueKey('a')));
-        await tester.pump();
-        await tester.pump(const Duration(milliseconds: 400));
+      await tester.tap(find.byKey(const ValueKey('a')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
 
-        expect(find.byKey(stickerSheetCopyToPack), findsNothing);
+      expect(find.byKey(stickerSheetCopyToPack), findsNothing);
 
-        await _endTest(tester);
-      },
-    );
+      await _endTest(tester);
+    });
   });
 
   group('delete pack', () {
@@ -1888,6 +1917,86 @@ void main() {
         await _endTest(tester);
       },
     );
+  });
+
+  group('responsive workspace', () {
+    for (final size in [
+      const Size(320, 640),
+      const Size(390, 844),
+      const Size(768, 1024),
+      const Size(1440, 900),
+    ]) {
+      testWidgets('collection and publication fit $size', (tester) async {
+        tester.view.physicalSize = size;
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.reset);
+        await _pumpDetail(
+          tester,
+          pack: buildPack(
+            identifier: 'p1',
+            name: 'Weekend reactions',
+            stickerCount: 12,
+          ),
+          whatsapp: PackInstallState.notInstalled,
+          business: PackInstallState.notInstalled,
+          textScaler: const TextScaler.linear(1.3),
+        );
+        expect(tester.takeException(), isNull);
+        expect(
+          find.byKey(
+            Key(
+              size.width >= 1000 ? 'packWorkspaceWide' : 'packWorkspaceCompact',
+            ),
+          ),
+          findsOneWidget,
+        );
+        expect(find.text('WhatsApp preview'), findsOneWidget);
+        final grid = find.byType(SliverGrid);
+        final delegate =
+            tester.widget<SliverGrid>(grid).gridDelegate
+                as SliverGridDelegateWithFixedCrossAxisCount;
+        expect(
+          delegate.crossAxisCount,
+          size.width == 320 ? 2 : greaterThanOrEqualTo(3),
+        );
+        final workspace = tester.getRect(
+          find.byKey(
+            Key(
+              size.width >= 1000 ? 'packWorkspaceWide' : 'packWorkspaceCompact',
+            ),
+          ),
+        );
+        expect(workspace.width, lessThanOrEqualTo(1200));
+        final publication = tester.getRect(find.byKey(packStripPreview));
+        final firstSticker = tester.getRect(
+          find.byKey(const ValueKey('p1-sticker-0')),
+        );
+        if (size.width >= 1000) {
+          expect(publication.width, 300);
+          expect(publication.left, greaterThan(firstSticker.right));
+        } else {
+          expect(publication.top, greaterThan(firstSticker.bottom));
+        }
+        await _endTest(tester);
+      });
+    }
+    testWidgets('empty animated pack offers animation sources', (tester) async {
+      await _pumpDetail(
+        tester,
+        pack: buildPack(
+          identifier: 'p1',
+          name: 'Motion',
+          isAnimated: true,
+          stickerCount: 0,
+        ),
+      );
+      expect(
+        find.text('Add your first animated sticker — choose a GIF or video'),
+        findsOneWidget,
+      );
+      expect(find.text('Add your first sticker — pick a photo'), findsNothing);
+      await _endTest(tester);
+    });
   });
 
   group('narrow phone layout', () {

@@ -93,10 +93,127 @@ Future<void> _resetGlobalRouterToRoot(WidgetTester tester) async {
   await tester.pump(const Duration(milliseconds: 400));
 }
 
+Future<void> _openLinks(WidgetTester tester) async {
+  final tile = tester.widget<ExpansionTile>(find.byType(ExpansionTile));
+  if (!tile.controller!.isExpanded) {
+    await tester.ensureVisible(find.text('Publisher links'));
+    await tester.pump();
+    await tester.tap(find.text('Publisher links'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+  }
+}
+
+Future<void> _enterText(
+  WidgetTester tester,
+  Finder finder,
+  String value,
+) async {
+  if (finder.evaluate().isEmpty) await _openLinks(tester);
+  await tester.ensureVisible(finder);
+  await tester.pump();
+  await tester.enterText(finder, value);
+  await tester.pump(const Duration(milliseconds: 300));
+}
+
 void main() {
   setUpAll(() {
     GoogleFonts.config.allowRuntimeFetching = false;
   });
+
+  testWidgets(
+    'collapsed optional fields retain values and reveal errors on submit',
+    (tester) async {
+      final dao = FakePackDao();
+      addTearDown(dao.database.close);
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [packDaoProvider.overrideWithValue(dao)],
+          child: MaterialApp(
+            theme: buildAppTheme(Brightness.light),
+            home: const PackMetadataScreen(),
+          ),
+        ),
+      );
+      await tester.pump();
+      expect(find.byKey(packMetadataEmailField), findsNothing);
+      await _enterText(tester, find.byKey(packMetadataNameField), 'Cats');
+      await _enterText(
+        tester,
+        find.byKey(packMetadataPublisherField),
+        'Studio',
+      );
+      await _enterText(tester, find.byKey(packMetadataEmailField), 'invalid');
+      await tester.ensureVisible(find.text('Publisher links'));
+      await tester.pump();
+      await tester.tap(find.text('Publisher links'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(find.byKey(packMetadataEmailField), findsNothing);
+      await tester.tap(find.widgetWithText(FilledButton, 'Create pack'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(
+        tester
+            .widget<ExpansionTile>(find.byType(ExpansionTile))
+            .controller!
+            .isExpanded,
+        isTrue,
+      );
+      expect(
+        find.text('Publisher email must look like name@example.com'),
+        findsOneWidget,
+      );
+      expect(
+        tester
+            .widget<TextFormField>(find.byKey(packMetadataEmailField))
+            .controller!
+            .text,
+        'invalid',
+      );
+      expect(dao.createPackCalls, isEmpty);
+      await _endTest(tester);
+    },
+  );
+
+  for (final width in [320.0, 768.0, 1440.0]) {
+    testWidgets('metadata fits ${width}px with large text and keyboard', (
+      tester,
+    ) async {
+      tester.view.physicalSize = Size(width, 900);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(
+        ProviderScope(
+          child: MaterialApp(
+            theme: buildAppTheme(Brightness.light),
+            builder: (context, child) => MediaQuery(
+              data: MediaQuery.of(context).copyWith(
+                textScaler: const TextScaler.linear(1.5),
+                viewInsets: const EdgeInsets.only(bottom: 280),
+              ),
+              child: child!,
+            ),
+            home: const PackMetadataScreen(),
+          ),
+        ),
+      );
+      await tester.pump();
+      expect(tester.takeException(), isNull);
+      final button = find.widgetWithText(FilledButton, 'Create pack');
+      expect(button.hitTestable(), findsOneWidget);
+      expect(tester.getBottomRight(button).dy, lessThanOrEqualTo(620));
+      await _openLinks(tester);
+      await tester.ensureVisible(find.byKey(packMetadataAppStoreField));
+      await tester.pump();
+      expect(
+        find.byKey(packMetadataAppStoreField).hitTestable(),
+        findsOneWidget,
+      );
+      expect(tester.takeException(), isNull);
+      await _endTest(tester);
+    });
+  }
 
   group('create mode', () {
     testWidgets(
@@ -122,6 +239,7 @@ void main() {
         expect(find.byKey(packMetadataPublisherField), findsOneWidget);
         expect(find.text('Name *'), findsOneWidget);
         expect(find.text('Publisher *'), findsOneWidget);
+        await _openLinks(tester);
         expect(find.text('Email'), findsOneWidget);
         expect(find.text('Website'), findsOneWidget);
         expect(find.text('Privacy policy'), findsOneWidget);
@@ -215,8 +333,8 @@ void main() {
 
         expect(find.byType(PackMetadataScreen), findsOneWidget);
 
-        await tester.enterText(find.byType(TextFormField).at(0), '  Cats  ');
-        await tester.enterText(find.byType(TextFormField).at(1), '  Acme  ');
+        await _enterText(tester, find.byType(TextFormField).at(0), '  Cats  ');
+        await _enterText(tester, find.byType(TextFormField).at(1), '  Acme  ');
         await tester.tap(find.widgetWithText(FilledButton, 'Create pack'));
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 400));
@@ -279,8 +397,8 @@ void main() {
         await _confirmTrayCrop(tester);
         expect(find.text('Change icon'), findsOneWidget);
 
-        await tester.enterText(find.byType(TextFormField).at(0), 'Cats');
-        await tester.enterText(find.byType(TextFormField).at(1), 'Acme');
+        await _enterText(tester, find.byType(TextFormField).at(0), 'Cats');
+        await _enterText(tester, find.byType(TextFormField).at(1), 'Acme');
         await tester.tap(find.widgetWithText(FilledButton, 'Create pack'));
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 400));
@@ -327,29 +445,35 @@ void main() {
 
         expect(find.byType(PackMetadataScreen), findsOneWidget);
 
-        await tester.enterText(find.byType(TextFormField).at(0), '  Cats  ');
-        await tester.enterText(find.byType(TextFormField).at(1), '  Acme  ');
-        await tester.enterText(
+        await _enterText(tester, find.byType(TextFormField).at(0), '  Cats  ');
+        await _enterText(tester, find.byType(TextFormField).at(1), '  Acme  ');
+        await _enterText(
+          tester,
           find.byKey(packMetadataEmailField),
           '  me@example.com  ',
         );
-        await tester.enterText(
+        await _enterText(
+          tester,
           find.byKey(packMetadataWebsiteField),
           '  https://example.com  ',
         );
-        await tester.enterText(
+        await _enterText(
+          tester,
           find.byKey(packMetadataPrivacyField),
           '  https://example.com/privacy  ',
         );
-        await tester.enterText(
+        await _enterText(
+          tester,
           find.byKey(packMetadataLicenseField),
           '  https://example.com/license  ',
         );
-        await tester.enterText(
+        await _enterText(
+          tester,
           find.byKey(packMetadataPlayStoreField),
           '  https://play.google.com/store/apps/details?id=x  ',
         );
-        await tester.enterText(
+        await _enterText(
+          tester,
           find.byKey(packMetadataAppStoreField),
           '  https://apps.apple.com/app/id1  ',
         );
@@ -395,9 +519,10 @@ void main() {
         );
         await tester.pump();
 
-        await tester.enterText(find.byType(TextFormField).at(0), 'Cats');
-        await tester.enterText(find.byType(TextFormField).at(1), 'Acme');
-        await tester.enterText(
+        await _enterText(tester, find.byType(TextFormField).at(0), 'Cats');
+        await _enterText(tester, find.byType(TextFormField).at(1), 'Acme');
+        await _enterText(
+          tester,
           find.byKey(packMetadataEmailField),
           'not-an-email',
         );
@@ -411,11 +536,13 @@ void main() {
         );
         expect(fakeDao.createPackCalls, isEmpty);
 
-        await tester.enterText(
+        await _enterText(
+          tester,
           find.byKey(packMetadataEmailField),
           'me@example.com',
         );
-        await tester.enterText(
+        await _enterText(
+          tester,
           find.byKey(packMetadataWebsiteField),
           'example.com',
         );
@@ -429,11 +556,13 @@ void main() {
         );
         expect(fakeDao.createPackCalls, isEmpty);
 
-        await tester.enterText(
+        await _enterText(
+          tester,
           find.byKey(packMetadataWebsiteField),
           'https://example.com',
         );
-        await tester.enterText(
+        await _enterText(
+          tester,
           find.byKey(packMetadataPrivacyField),
           'ftp://example.com/privacy',
         );
@@ -447,11 +576,13 @@ void main() {
         );
         expect(fakeDao.createPackCalls, isEmpty);
 
-        await tester.enterText(
+        await _enterText(
+          tester,
           find.byKey(packMetadataPrivacyField),
           'https://example.com/privacy',
         );
-        await tester.enterText(
+        await _enterText(
+          tester,
           find.byKey(packMetadataLicenseField),
           'ftp://example.com/license',
         );
@@ -465,11 +596,13 @@ void main() {
         );
         expect(fakeDao.createPackCalls, isEmpty);
 
-        await tester.enterText(
+        await _enterText(
+          tester,
           find.byKey(packMetadataLicenseField),
           'https://example.com/license',
         );
-        await tester.enterText(
+        await _enterText(
+          tester,
           find.byKey(packMetadataPlayStoreField),
           'ftp://play.example.com',
         );
@@ -483,11 +616,13 @@ void main() {
         );
         expect(fakeDao.createPackCalls, isEmpty);
 
-        await tester.enterText(
+        await _enterText(
+          tester,
           find.byKey(packMetadataPlayStoreField),
           'https://play.google.com/store/apps/details?id=x',
         );
-        await tester.enterText(
+        await _enterText(
+          tester,
           find.byKey(packMetadataAppStoreField),
           'ftp://apps.example.com',
         );
@@ -550,8 +685,8 @@ void main() {
 
           expect(tester.widget<SwitchListTile>(switchTile).value, isTrue);
 
-          await tester.enterText(find.byType(TextFormField).at(0), 'Gifs');
-          await tester.enterText(find.byType(TextFormField).at(1), 'Acme');
+          await _enterText(tester, find.byType(TextFormField).at(0), 'Gifs');
+          await _enterText(tester, find.byType(TextFormField).at(1), 'Acme');
           await tester.tap(find.widgetWithText(FilledButton, 'Create pack'));
           await tester.pump();
           await tester.pump(const Duration(milliseconds: 400));
@@ -660,7 +795,8 @@ void main() {
           'Old Co',
         );
 
-        await tester.enterText(
+        await _enterText(
+          tester,
           find.byType(TextFormField).at(0),
           '  New Cats  ',
         );
@@ -730,6 +866,7 @@ void main() {
         await tester.pump(const Duration(milliseconds: 400));
 
         expect(find.byType(PackMetadataScreen), findsOneWidget);
+        await _openLinks(tester);
         expect(find.text('Email'), findsOneWidget);
         expect(find.text('Website'), findsOneWidget);
         expect(find.text('Privacy policy'), findsOneWidget);
@@ -779,27 +916,33 @@ void main() {
           'https://old.example/ios',
         );
 
-        await tester.enterText(
+        await _enterText(
+          tester,
           find.byKey(packMetadataEmailField),
           '  me@example.com  ',
         );
-        await tester.enterText(
+        await _enterText(
+          tester,
           find.byKey(packMetadataWebsiteField),
           '  https://example.com  ',
         );
-        await tester.enterText(
+        await _enterText(
+          tester,
           find.byKey(packMetadataPrivacyField),
           '  https://example.com/privacy  ',
         );
-        await tester.enterText(
+        await _enterText(
+          tester,
           find.byKey(packMetadataLicenseField),
           '  https://example.com/license  ',
         );
-        await tester.enterText(
+        await _enterText(
+          tester,
           find.byKey(packMetadataPlayStoreField),
           '  https://play.google.com/store/apps/details?id=x  ',
         );
-        await tester.enterText(
+        await _enterText(
+          tester,
           find.byKey(packMetadataAppStoreField),
           '  https://apps.apple.com/app/id1  ',
         );
@@ -863,7 +1006,8 @@ void main() {
 
       expect(find.byType(PackMetadataScreen), findsOneWidget);
 
-      await tester.enterText(
+      await _enterText(
+        tester,
         find.byKey(packMetadataEmailField),
         'not-an-email',
       );
@@ -877,8 +1021,9 @@ void main() {
       );
       expect(fakeDao.updatePackMetadataCalls, isEmpty);
 
-      await tester.enterText(find.byKey(packMetadataEmailField), '');
-      await tester.enterText(
+      await _enterText(tester, find.byKey(packMetadataEmailField), '');
+      await _enterText(
+        tester,
         find.byKey(packMetadataWebsiteField),
         'example.com',
       );
@@ -892,8 +1037,9 @@ void main() {
       );
       expect(fakeDao.updatePackMetadataCalls, isEmpty);
 
-      await tester.enterText(find.byKey(packMetadataWebsiteField), '');
-      await tester.enterText(
+      await _enterText(tester, find.byKey(packMetadataWebsiteField), '');
+      await _enterText(
+        tester,
         find.byKey(packMetadataLicenseField),
         'ftp://example.com/license',
       );
@@ -907,8 +1053,9 @@ void main() {
       );
       expect(fakeDao.updatePackMetadataCalls, isEmpty);
 
-      await tester.enterText(find.byKey(packMetadataLicenseField), '');
-      await tester.enterText(
+      await _enterText(tester, find.byKey(packMetadataLicenseField), '');
+      await _enterText(
+        tester,
         find.byKey(packMetadataPlayStoreField),
         'ftp://play.example.com',
       );
@@ -922,8 +1069,9 @@ void main() {
       );
       expect(fakeDao.updatePackMetadataCalls, isEmpty);
 
-      await tester.enterText(find.byKey(packMetadataPlayStoreField), '');
-      await tester.enterText(
+      await _enterText(tester, find.byKey(packMetadataPlayStoreField), '');
+      await _enterText(
+        tester,
         find.byKey(packMetadataAppStoreField),
         'ftp://apps.example.com',
       );
@@ -1106,9 +1254,9 @@ void main() {
 
       expect(find.byType(PackMetadataScreen), findsOneWidget);
 
-      await tester.enterText(find.byKey(packMetadataLicenseField), '');
-      await tester.enterText(find.byKey(packMetadataPlayStoreField), '');
-      await tester.enterText(find.byKey(packMetadataAppStoreField), '');
+      await _enterText(tester, find.byKey(packMetadataLicenseField), '');
+      await _enterText(tester, find.byKey(packMetadataPlayStoreField), '');
+      await _enterText(tester, find.byKey(packMetadataAppStoreField), '');
       await tester.tap(find.widgetWithText(FilledButton, 'Save'));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 400));

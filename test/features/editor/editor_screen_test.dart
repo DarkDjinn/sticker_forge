@@ -1058,6 +1058,71 @@ void main() {
       },
     );
 
+    for (final size in [
+      const Size(320, 640),
+      const Size(768, 1024),
+      const Size(1440, 900),
+      const Size(844, 390),
+      const Size(320, 420),
+    ]) {
+      testWidgets('responsive workspace at $size preserves accessible tools', (
+        tester,
+      ) async {
+        tester.view.physicalSize = size;
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.reset);
+        final harness = await _pumpEditor(
+          tester,
+          tempDir: tempDir,
+          db: db,
+          sourcePng: sourcePng,
+          textScaleFactor: 1.5,
+        );
+        final usesInspector =
+            size.width >= 1000 || (size.width >= 700 && size.height < 556);
+        expect(
+          find.byKey(const Key('editorSideInspector')),
+          usesInspector ? findsOneWidget : findsNothing,
+        );
+        if (usesInspector) {
+          expect(
+            tester.getSize(find.byKey(const Key('editorSideInspector'))).width,
+            340,
+          );
+          expect(
+            tester.getTopLeft(find.byType(EditorCanvas)).dx,
+            lessThan(
+              tester
+                  .getTopLeft(find.byKey(const Key('editorSideInspector')))
+                  .dx,
+            ),
+          );
+        }
+        final appBar = find.byType(AppBar);
+        expect(
+          find.descendant(of: appBar, matching: find.byKey(editorLayersButton)),
+          findsNothing,
+        );
+        expect(
+          find.descendant(
+            of: appBar,
+            matching: find.byKey(const Key('editorSaveButton')),
+          ),
+          findsOneWidget,
+        );
+        for (final tool in EditorTool.values.where(
+          (tool) => tool != EditorTool.image,
+        )) {
+          harness.container
+              .read(editorControllerProvider(_args()).notifier)
+              .selectTool(tool);
+          await tester.pump();
+          expect(tester.takeException(), isNull, reason: '$tool at $size');
+        }
+        await _endTest(tester);
+      });
+    }
+
     testWidgets(
       'a tall viewport (412x915) still gets the old fixed 232 panel height',
       (tester) async {

@@ -101,6 +101,7 @@ class _MetadataFormState extends ConsumerState<_MetadataForm> {
   late final TextEditingController _playStoreController;
   late final TextEditingController _appStoreController;
 
+  final _linksController = ExpansibleController();
   bool _submitting = false;
   bool _trayWorking = false;
   late String _trayImagePath;
@@ -136,6 +137,7 @@ class _MetadataFormState extends ConsumerState<_MetadataForm> {
 
   @override
   void dispose() {
+    _linksController.dispose();
     _nameController.dispose();
     _publisherController.dispose();
     _emailController.dispose();
@@ -150,7 +152,19 @@ class _MetadataFormState extends ConsumerState<_MetadataForm> {
   Future<void> _submit() async {
     if (_submitting) return;
     final isValid = _formKey.currentState?.validate() ?? false;
-    if (!isValid) return;
+    if (!isValid) {
+      if (_optionalEmail(_emailController.text) != null ||
+          [
+            _websiteController,
+            _privacyController,
+            _licenseController,
+            _playStoreController,
+            _appStoreController,
+          ].any((field) => _optionalLink(field.text) != null)) {
+        _linksController.expand();
+      }
+      return;
+    }
 
     final name = _nameController.text.trim();
     final publisher = _publisherController.text.trim();
@@ -325,155 +339,169 @@ class _MetadataFormState extends ConsumerState<_MetadataForm> {
     return Scaffold(
       appBar: AppBar(title: Text(_isEditing ? 'Pack details' : 'New pack')),
       body: SafeArea(
-        child: Form(
-          key: _formKey,
-          child: Column(
-            children: [
-              Expanded(
-                child: SingleChildScrollView(
-                  padding: const EdgeInsets.all(AppSpacing.x4),
-                  child: Column(
-                    children: [
-                      _StudioTicket(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          children: [
-                            const _SectionHeading('Tray icon'),
-                            const SizedBox(height: AppSpacing.x4),
-                            _TraySection(
-                              seedId: existingPack?.identifier ?? 'new-pack',
-                              trayImagePath: _trayImagePath,
-                              previewBytes: _pendingTrayBytes,
-                              working: _trayWorking,
-                              onChangeIcon: _changeTrayIcon,
-                            ),
-                            const SizedBox(height: AppSpacing.x6),
-                            const _SectionHeading('Identity'),
-                            const SizedBox(height: AppSpacing.x4),
-                            TextFormField(
-                              key: packMetadataNameField,
-                              controller: _nameController,
-                              decoration: const InputDecoration(
-                                labelText: 'Name *',
-                              ),
-                              maxLength: StickerSpecs.maxNameLength,
-                              buildCounter: _buildCounter,
-                              textInputAction: TextInputAction.next,
-                              validator: _requiredName,
-                            ),
-                            const SizedBox(height: AppSpacing.x4),
-                            TextFormField(
-                              key: packMetadataPublisherField,
-                              controller: _publisherController,
-                              decoration: const InputDecoration(
-                                labelText: 'Publisher *',
-                              ),
-                              maxLength: StickerSpecs.maxPublisherLength,
-                              buildCounter: _buildCounter,
-                              textInputAction: TextInputAction.next,
-                              validator: _requiredPublisher,
-                            ),
-                            if (!_isEditing) ...[
-                              const SizedBox(height: AppSpacing.x4),
-                              SwitchListTile(
-                                contentPadding: EdgeInsets.zero,
-                                value: _isAnimated,
-                                onChanged: (value) =>
-                                    setState(() => _isAnimated = value),
-                                title: const Text('Animated pack'),
-                                subtitle: const Text(
-                                  "WhatsApp packs are all-static or all-animated — "
-                                  "this can't be changed after the pack is created.",
+        child: Center(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: AppLayout.formWidth),
+            child: Form(
+              key: _formKey,
+              child: Column(
+                children: [
+                  Expanded(
+                    child: SingleChildScrollView(
+                      padding: const EdgeInsets.all(AppSpacing.x4),
+                      child: Column(
+                        children: [
+                          _FormSections(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: [
+                                const _SectionHeading('Pack details'),
+                                const SizedBox(height: AppSpacing.x4),
+                                TextFormField(
+                                  key: packMetadataNameField,
+                                  controller: _nameController,
+                                  decoration: const InputDecoration(
+                                    labelText: 'Name *',
+                                  ),
+                                  maxLength: StickerSpecs.maxNameLength,
+                                  buildCounter: _buildCounter,
+                                  textInputAction: TextInputAction.next,
+                                  validator: _requiredName,
                                 ),
-                              ),
-                            ],
-                            const SizedBox(height: AppSpacing.x6),
-                            const _SectionHeading('Links'),
-                            const SizedBox(height: AppSpacing.x4),
-                            TextFormField(
-                              key: packMetadataEmailField,
-                              controller: _emailController,
-                              decoration: const InputDecoration(
-                                labelText: 'Email',
-                              ),
-                              keyboardType: TextInputType.emailAddress,
-                              textInputAction: TextInputAction.next,
-                              validator: _optionalEmail,
+                                const SizedBox(height: AppSpacing.x4),
+                                TextFormField(
+                                  key: packMetadataPublisherField,
+                                  controller: _publisherController,
+                                  decoration: const InputDecoration(
+                                    labelText: 'Publisher *',
+                                  ),
+                                  maxLength: StickerSpecs.maxPublisherLength,
+                                  buildCounter: _buildCounter,
+                                  textInputAction: TextInputAction.next,
+                                  validator: _requiredPublisher,
+                                ),
+                                if (!_isEditing) ...[
+                                  const SizedBox(height: AppSpacing.x4),
+                                  SwitchListTile(
+                                    contentPadding: EdgeInsets.zero,
+                                    value: _isAnimated,
+                                    onChanged: (value) =>
+                                        setState(() => _isAnimated = value),
+                                    title: const Text('Animated pack'),
+                                    subtitle: const Text(
+                                      "WhatsApp packs are all-static or all-animated — "
+                                      "this can't be changed after the pack is created.",
+                                    ),
+                                  ),
+                                ],
+                                const SizedBox(height: AppSpacing.x6),
+                                const _SectionHeading('Pack artwork'),
+                                const SizedBox(height: AppSpacing.x4),
+                                _TraySection(
+                                  seedId:
+                                      existingPack?.identifier ?? 'new-pack',
+                                  trayImagePath: _trayImagePath,
+                                  previewBytes: _pendingTrayBytes,
+                                  working: _trayWorking,
+                                  onChangeIcon: _changeTrayIcon,
+                                ),
+                                const SizedBox(height: AppSpacing.x6),
+                                ExpansionTile(
+                                  controller: _linksController,
+                                  maintainState: true,
+                                  tilePadding: EdgeInsets.zero,
+                                  title: const Text('Publisher links'),
+                                  subtitle: const Text(
+                                    'Optional contact and store links',
+                                  ),
+                                  children: [
+                                    TextFormField(
+                                      key: packMetadataEmailField,
+                                      controller: _emailController,
+                                      decoration: const InputDecoration(
+                                        labelText: 'Email',
+                                      ),
+                                      keyboardType: TextInputType.emailAddress,
+                                      textInputAction: TextInputAction.next,
+                                      validator: _optionalEmail,
+                                    ),
+                                    const SizedBox(height: AppSpacing.x4),
+                                    TextFormField(
+                                      key: packMetadataWebsiteField,
+                                      controller: _websiteController,
+                                      decoration: const InputDecoration(
+                                        labelText: 'Website',
+                                      ),
+                                      keyboardType: TextInputType.url,
+                                      textInputAction: TextInputAction.next,
+                                      validator: _optionalLink,
+                                    ),
+                                    const SizedBox(height: AppSpacing.x4),
+                                    TextFormField(
+                                      key: packMetadataPrivacyField,
+                                      controller: _privacyController,
+                                      decoration: const InputDecoration(
+                                        labelText: 'Privacy policy',
+                                      ),
+                                      keyboardType: TextInputType.url,
+                                      textInputAction: TextInputAction.next,
+                                      validator: _optionalLink,
+                                    ),
+                                    const SizedBox(height: AppSpacing.x4),
+                                    TextFormField(
+                                      key: packMetadataLicenseField,
+                                      controller: _licenseController,
+                                      decoration: const InputDecoration(
+                                        labelText: 'License agreement',
+                                      ),
+                                      keyboardType: TextInputType.url,
+                                      textInputAction: TextInputAction.next,
+                                      validator: _optionalLink,
+                                    ),
+                                    const SizedBox(height: AppSpacing.x4),
+                                    TextFormField(
+                                      key: packMetadataPlayStoreField,
+                                      controller: _playStoreController,
+                                      decoration: const InputDecoration(
+                                        labelText: 'Play Store',
+                                      ),
+                                      keyboardType: TextInputType.url,
+                                      textInputAction: TextInputAction.next,
+                                      validator: _optionalLink,
+                                    ),
+                                    const SizedBox(height: AppSpacing.x4),
+                                    TextFormField(
+                                      key: packMetadataAppStoreField,
+                                      controller: _appStoreController,
+                                      decoration: const InputDecoration(
+                                        labelText: 'App Store',
+                                      ),
+                                      keyboardType: TextInputType.url,
+                                      textInputAction: TextInputAction.done,
+                                      validator: _optionalLink,
+                                    ),
+                                  ],
+                                ),
+                              ],
                             ),
-                            const SizedBox(height: AppSpacing.x4),
-                            TextFormField(
-                              key: packMetadataWebsiteField,
-                              controller: _websiteController,
-                              decoration: const InputDecoration(
-                                labelText: 'Website',
-                              ),
-                              keyboardType: TextInputType.url,
-                              textInputAction: TextInputAction.next,
-                              validator: _optionalLink,
-                            ),
-                            const SizedBox(height: AppSpacing.x4),
-                            TextFormField(
-                              key: packMetadataPrivacyField,
-                              controller: _privacyController,
-                              decoration: const InputDecoration(
-                                labelText: 'Privacy policy',
-                              ),
-                              keyboardType: TextInputType.url,
-                              textInputAction: TextInputAction.next,
-                              validator: _optionalLink,
-                            ),
-                            const SizedBox(height: AppSpacing.x4),
-                            TextFormField(
-                              key: packMetadataLicenseField,
-                              controller: _licenseController,
-                              decoration: const InputDecoration(
-                                labelText: 'License agreement',
-                              ),
-                              keyboardType: TextInputType.url,
-                              textInputAction: TextInputAction.next,
-                              validator: _optionalLink,
-                            ),
-                            const SizedBox(height: AppSpacing.x4),
-                            TextFormField(
-                              key: packMetadataPlayStoreField,
-                              controller: _playStoreController,
-                              decoration: const InputDecoration(
-                                labelText: 'Play Store',
-                              ),
-                              keyboardType: TextInputType.url,
-                              textInputAction: TextInputAction.next,
-                              validator: _optionalLink,
-                            ),
-                            const SizedBox(height: AppSpacing.x4),
-                            TextFormField(
-                              key: packMetadataAppStoreField,
-                              controller: _appStoreController,
-                              decoration: const InputDecoration(
-                                labelText: 'App Store',
-                              ),
-                              keyboardType: TextInputType.url,
-                              textInputAction: TextInputAction.done,
-                              validator: _optionalLink,
-                            ),
-                          ],
-                        ),
+                          ),
+                        ],
                       ),
-                      const SizedBox(height: AppSpacing.x12 * 3),
-                    ],
+                    ),
                   ),
-                ),
-              ),
-              Padding(
-                padding: const EdgeInsets.all(AppSpacing.x4),
-                child: SizedBox(
-                  width: double.infinity,
-                  child: FilledButton(
-                    onPressed: _submitting ? null : _submit,
-                    child: Text(_isEditing ? 'Save' : 'Create pack'),
+                  Padding(
+                    padding: const EdgeInsets.all(AppSpacing.x4),
+                    child: SizedBox(
+                      width: double.infinity,
+                      child: FilledButton(
+                        onPressed: _submitting ? null : _submit,
+                        child: Text(_isEditing ? 'Save' : 'Create pack'),
+                      ),
+                    ),
                   ),
-                ),
+                ],
               ),
-            ],
+            ),
           ),
         ),
       ),
@@ -481,26 +509,20 @@ class _MetadataFormState extends ConsumerState<_MetadataForm> {
   }
 }
 
-/// Paper ticket wrapping the create/edit fields so the form reads as a
-/// studio slip rather than a loose stack of inputs.
-class _StudioTicket extends StatelessWidget {
-  const _StudioTicket({required this.child});
+/// Surface grouping the editable pack fields.
+class _FormSections extends StatelessWidget {
+  const _FormSections({required this.child});
 
   final Widget child;
 
   @override
   Widget build(BuildContext context) {
-    final colors = context.colors;
-    return Material(
-      color: colors.surface,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(AppRadii.card),
-        side: BorderSide(color: colors.ink.withValues(alpha: 0.10)),
+    return Padding(
+      padding: const EdgeInsets.symmetric(
+        horizontal: AppSpacing.x1,
+        vertical: AppSpacing.x2,
       ),
-      child: Padding(
-        padding: const EdgeInsets.all(AppSpacing.x5),
-        child: child,
-      ),
+      child: child,
     );
   }
 }
@@ -512,7 +534,7 @@ class _SectionHeading extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Text(label, style: Theme.of(context).textTheme.headlineSmall);
+    return Text(label, style: Theme.of(context).textTheme.titleLarge);
   }
 }
 

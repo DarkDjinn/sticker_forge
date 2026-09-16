@@ -1,6 +1,6 @@
 import 'package:flutter/material.dart';
 
-/// Die-cut studio tokens. Same role names as before — only values changed.
+/// Shared studio palette for application chrome.
 /// Registered as a ThemeExtension so widgets read it from context.
 class AppColors extends ThemeExtension<AppColors> {
   final Color surface;
@@ -27,39 +27,29 @@ class AppColors extends ThemeExtension<AppColors> {
     required this.checkerboardB,
   });
 
-  /// Hot sticker pink — primary actions, selected tools.
-  static const Color _accent = Color(0xFFFF2E63);
-
-  /// Acid lime — badges, FAB energy, highlights.
-  static const Color _pop = Color(0xFFB8F000);
-
-  static const Color _success = Color(0xFF1F9D55);
-  static const Color _danger = Color(0xFFE5484D);
-
   static const AppColors light = AppColors(
-    surface: Color(0xFFF4EFE6),
-    surfaceRaised: Color(0xFFFFFCF7),
-    ink: Color(0xFF1A1410),
-    inkMuted: Color(0xFF6F655C),
-    accent: _accent,
-    pop: _pop,
-    success: _success,
-    danger: _danger,
-    checkerboardA: Color(0xFFE8E0D4),
-    checkerboardB: Color(0xFFF4EFE6),
+    surface: Color(0xFFF5F6F3),
+    surfaceRaised: Color(0xFFFFFFFF),
+    ink: Color(0xFF202823),
+    inkMuted: Color(0xFF606B63),
+    accent: Color(0xFF246B4B),
+    pop: Color(0xFFDCE9DF),
+    success: Color(0xFF246B4B),
+    danger: Color(0xFFB3261E),
+    checkerboardA: Color(0xFFE4E7E2),
+    checkerboardB: Color(0xFFF5F6F3),
   );
 
   static const AppColors dark = AppColors(
-    // Canvas + checkerboard stay on the verified darkroom values so
-    // artwork color tests and true-color editing do not drift.
+    // Keep the verified canvas and checkerboard values stable for artwork.
     surface: Color(0xFF17181C),
-    surfaceRaised: Color(0xFF1C1916),
-    ink: Color(0xFFF6F0E8),
-    inkMuted: Color(0xFFA39A90),
-    accent: _accent,
-    pop: _pop,
-    success: _success,
-    danger: _danger,
+    surfaceRaised: Color(0xFF222725),
+    ink: Color(0xFFE8EDE8),
+    inkMuted: Color(0xFFAAB6AD),
+    accent: Color(0xFF94D3AD),
+    pop: Color(0xFFBCD5C2),
+    success: Color(0xFF94D3AD),
+    danger: Color(0xFFFFB4AB),
     checkerboardA: Color(0xFF26272C),
     checkerboardB: Color(0xFF1C1D21),
   );
@@ -125,12 +115,12 @@ abstract final class AppSpacing {
 }
 
 abstract final class AppRadii {
-  static const double card = 20;
-  static const double fab = 28;
-  static const double sheet = 28;
-  static const double chip = 14;
+  static const double card = 12;
+  static const double fab = 12;
+  static const double sheet = 16;
+  static const double chip = 8;
 
-  /// Stadium / pill — primary buttons.
+  /// Reserved for compact status badges.
   static const double pill = 999;
 }
 
@@ -141,4 +131,12 @@ abstract final class AppSizes {
 /// Convenience accessor used across the app.
 extension AppThemeContextX on BuildContext {
   AppColors get colors => Theme.of(this).extension<AppColors>()!;
+}
+
+/// Shared responsive boundaries; use available layout width, not device type.
+abstract final class AppLayout {
+  static const double contentWidth = 1200;
+  static const double formWidth = 720;
+  static const double editorBreakpoint = 1000;
+  static const double inspectorWidth = 340;
 }

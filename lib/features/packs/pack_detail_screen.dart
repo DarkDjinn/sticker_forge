@@ -36,7 +36,9 @@ const packDetailSharePack = Key('packDetailSharePack');
 const stickerSheetCopyToPack = Key('stickerSheetCopyToPack');
 const packAddAnimatedGifButton = Key('packAddAnimatedGifButton');
 const packAddAnimatedVideoButton = Key('packAddAnimatedVideoButton');
-const packAddAnimatedVideoCameraButton = Key('packAddAnimatedVideoCameraButton');
+const packAddAnimatedVideoCameraButton = Key(
+  'packAddAnimatedVideoCameraButton',
+);
 const packStillPackAnimatedImageSheet = Key('packStillPackAnimatedImageSheet');
 
 class PackDetailScreen extends ConsumerWidget {
@@ -107,43 +109,152 @@ class _PackDetailView extends ConsumerWidget {
           ),
         ],
       ),
-      body: Column(
-        children: [
-          if (pack.trayImagePath.isNotEmpty || pack.stickers.isNotEmpty)
-            PackStripPreview(
-              tray: pack.trayImagePath.isEmpty
-                  ? null
-                  : _packStripTile(pack.trayImagePath, pack.identifier),
-              tiles: [
-                for (final sticker in pack.stickers)
-                  _packStripTile(sticker.filePath, sticker.id),
-              ],
-            ),
-          if (report != null && report.issues.isNotEmpty)
-            Padding(
-              padding: const EdgeInsets.fromLTRB(
-                AppSpacing.x4,
-                AppSpacing.x2,
-                AppSpacing.x4,
-                0,
-              ),
-              child: _ValidationBanner(
-                report: report,
-                onTap: () => _showIssues(context, report),
-              ),
-            ),
-          Expanded(
-            child: StickerGrid(
-              stickers: pack.stickers,
-              errorStickerIds: _stickerIdsWithErrors(report),
-              onStickerTap: (sticker) =>
-                  _openSticker(context, ref, sticker, report),
-              onAddSticker: () => _addSticker(context, ref),
-              onReorder: (orderedIds) => _reorder(ref, orderedIds),
+      body: SafeArea(
+        top: false,
+        child: Center(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: AppLayout.contentWidth),
+            child: LayoutBuilder(
+              builder: (context, constraints) {
+                final collection = Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    ConstrainedBox(
+                      constraints: BoxConstraints(
+                        maxHeight: constraints.maxHeight * 0.4,
+                      ),
+                      child: SingleChildScrollView(
+                        child: Padding(
+                          padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                pack.publisher,
+                                style: Theme.of(context).textTheme.bodyMedium,
+                              ),
+                              Text(
+                                '${pack.stickers.length} stickers · ${pack.isAnimated ? 'Animated' : 'Static'} pack',
+                                style: Theme.of(context).textTheme.bodySmall
+                                    ?.copyWith(color: context.colors.inkMuted),
+                              ),
+                              const SizedBox(height: AppSpacing.x2),
+                              Wrap(
+                                spacing: AppSpacing.x4,
+                                crossAxisAlignment: WrapCrossAlignment.center,
+                                children: [
+                                  Text(
+                                    'Stickers',
+                                    style: Theme.of(context)
+                                        .textTheme
+                                        .titleMedium,
+                                  ),
+                                  TextButton.icon(
+                                    onPressed: () => _addSticker(context, ref),
+                                    icon: const Icon(Icons.add),
+                                    label: const Text('Add sticker'),
+                                  ),
+                                ],
+                              ),
+                              if (pack.stickers.isEmpty)
+                                Text(
+                                  pack.isAnimated
+                                      ? 'Add your first animated sticker — choose a GIF or video'
+                                      : 'Add your first sticker — pick a photo',
+                                ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                    Expanded(
+                      child: StickerGrid(
+                        stickers: pack.stickers,
+                        errorStickerIds: _stickerIdsWithErrors(report),
+                        onStickerTap: (sticker) =>
+                            _openSticker(context, ref, sticker, report),
+                        onAddSticker: () => _addSticker(context, ref),
+                        onReorder: (orderedIds) => _reorder(ref, orderedIds),
+                      ),
+                    ),
+                  ],
+                );
+                final publication = Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    if (pack.trayImagePath.isNotEmpty ||
+                        pack.stickers.isNotEmpty)
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
+                        child: Text(
+                          'WhatsApp preview',
+                          style: Theme.of(context).textTheme.labelLarge,
+                        ),
+                      ),
+                    if (pack.trayImagePath.isNotEmpty ||
+                        pack.stickers.isNotEmpty)
+                      PackStripPreview(
+                        tray: pack.trayImagePath.isEmpty
+                            ? null
+                            : _packStripTile(
+                                pack.trayImagePath,
+                                pack.identifier,
+                              ),
+                        tiles: [
+                          for (final sticker in pack.stickers)
+                            _packStripTile(sticker.filePath, sticker.id),
+                        ],
+                      ),
+                    if (report != null && report.issues.isNotEmpty)
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(
+                          AppSpacing.x4,
+                          AppSpacing.x2,
+                          AppSpacing.x4,
+                          0,
+                        ),
+                        child: _ValidationBanner(
+                          report: report,
+                          onTap: () => _showIssues(context, report),
+                        ),
+                      ),
+
+                    _AddToWhatsAppRow(
+                      packIdentifier: pack.identifier,
+                      report: report,
+                    ),
+                  ],
+                );
+                if (constraints.maxWidth >= AppLayout.editorBreakpoint) {
+                  return Row(
+                    key: const Key('packWorkspaceWide'),
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Expanded(child: collection),
+                      SizedBox(
+                        width: 300,
+                        child: SingleChildScrollView(child: publication),
+                      ),
+                    ],
+                  );
+                }
+                return Column(
+                  key: const Key('packWorkspaceCompact'),
+                  children: [
+                    Expanded(child: collection),
+                    ConstrainedBox(
+                      constraints: BoxConstraints(
+                        maxHeight: constraints.maxHeight * 0.45,
+                      ),
+                      child: SingleChildScrollView(child: publication),
+                    ),
+                  ],
+                );
+              },
             ),
           ),
-          _AddToWhatsAppRow(packIdentifier: pack.identifier, report: report),
-        ],
+        ),
       ),
     );
   }
@@ -180,7 +291,9 @@ class _PackDetailView extends ConsumerWidget {
   }
 
   Future<void> _duplicatePack(BuildContext context, WidgetRef ref) async {
-    final newId = await ref.read(packDaoProvider).duplicatePack(pack.identifier);
+    final newId = await ref
+        .read(packDaoProvider)
+        .duplicatePack(pack.identifier);
     if (!context.mounted) return;
     context.pushNamed('packDetail', pathParameters: {'id': newId});
   }
@@ -519,10 +632,7 @@ class _PackDetailView extends ConsumerWidget {
     ref.invalidate(packValidationProvider(pack.identifier));
     await context.pushNamed(
       'frameEditor',
-      pathParameters: {
-        'id': pack.identifier,
-        'stickerId': sticker.id,
-      },
+      pathParameters: {'id': pack.identifier, 'stickerId': sticker.id},
     );
   }
 
@@ -593,17 +703,11 @@ class _PackDetailView extends ConsumerWidget {
     final saved = pack.isAnimated
         ? await context.pushNamed<bool>(
             'frameEditor',
-            pathParameters: {
-              'id': pack.identifier,
-              'stickerId': sticker.id,
-            },
+            pathParameters: {'id': pack.identifier, 'stickerId': sticker.id},
           )
         : await context.pushNamed<bool>(
             'stickerEditor',
-            pathParameters: {
-              'id': pack.identifier,
-              'stickerId': sticker.id,
-            },
+            pathParameters: {'id': pack.identifier, 'stickerId': sticker.id},
           );
     if (saved == true && context.mounted) {
       ref.invalidate(packValidationProvider(pack.identifier));
@@ -660,9 +764,8 @@ Widget _packStripTile(String path, String seed) {
       child: Image.file(
         File(path),
         fit: BoxFit.cover,
-        errorBuilder: (context, error, stackTrace) => ColoredBox(
-          color: Color(0xFF000000 | (seed.hashCode & 0x00FFFFFF)),
-        ),
+        errorBuilder: (context, error, stackTrace) =>
+            ColoredBox(color: Color(0xFF000000 | (seed.hashCode & 0x00FFFFFF))),
       ),
     ),
   );
@@ -1072,7 +1175,8 @@ class _StickerSheetState extends ConsumerState<_StickerSheet> {
           children: [
             for (final dest in destinations)
               SimpleDialogOption(
-                onPressed: () => Navigator.of(dialogContext).pop(dest.identifier),
+                onPressed: () =>
+                    Navigator.of(dialogContext).pop(dest.identifier),
                 child: Text(dest.name),
               ),
           ],
@@ -1080,11 +1184,13 @@ class _StickerSheetState extends ConsumerState<_StickerSheet> {
       },
     );
     if (chosen == null || !mounted) return;
-    await ref.read(packDaoProvider).copyStickerToPack(
-      fromPackId: widget.packIdentifier,
-      stickerId: widget.sticker.id,
-      toPackId: chosen,
-    );
+    await ref
+        .read(packDaoProvider)
+        .copyStickerToPack(
+          fromPackId: widget.packIdentifier,
+          stickerId: widget.sticker.id,
+          toPackId: chosen,
+        );
   }
 
   List<String> _emojisFromField() {
@@ -1147,8 +1253,7 @@ class _AddAnimatedStickerSheet extends StatelessWidget {
           key: packAddAnimatedGifButton,
           icon: Icons.photo_library_outlined,
           label: 'From photos',
-          onTap: () =>
-              Navigator.of(context).pop(_AddAnimatedStickerChoice.gif),
+          onTap: () => Navigator.of(context).pop(_AddAnimatedStickerChoice.gif),
         ),
         const SizedBox(height: AppSpacing.x2),
         _AddStickerOption(
@@ -1215,7 +1320,12 @@ class _AddStickerOption extends StatelessWidget {
                   ),
                 ),
                 const SizedBox(width: AppSpacing.x3),
-                Text(label, style: Theme.of(context).textTheme.bodyLarge),
+                Expanded(
+                  child: Text(
+                    label,
+                    style: Theme.of(context).textTheme.bodyLarge,
+                  ),
+                ),
               ],
             ),
           ),
@@ -1327,10 +1437,11 @@ class _AddToWhatsAppRow extends ConsumerWidget {
                   style: textTheme.bodySmall?.copyWith(color: colors.inkMuted),
                 ),
               ),
-            Row(
+            Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 if (showWhatsApp)
-                  Expanded(
+                  SizedBox(
                     child: _TargetButton(
                       packIdentifier: packIdentifier,
                       target: WhatsAppTarget.whatsapp,
@@ -1341,9 +1452,9 @@ class _AddToWhatsAppRow extends ConsumerWidget {
                     ),
                   ),
                 if (showWhatsApp && showBusiness)
-                  const SizedBox(width: AppSpacing.x3),
+                  const SizedBox(height: AppSpacing.x2),
                 if (showBusiness)
-                  Expanded(
+                  SizedBox(
                     child: _TargetButton(
                       packIdentifier: packIdentifier,
                       target: WhatsAppTarget.whatsappBusiness,
@@ -1408,10 +1519,7 @@ class _TargetButtonState extends ConsumerState<_TargetButton> {
               ? () => _handleTap(isUpdate: true)
               : null,
           style: OutlinedButton.styleFrom(
-            minimumSize: const Size(
-              double.infinity,
-              AppSizes.minTouchTarget,
-            ),
+            minimumSize: const Size(double.infinity, AppSizes.minTouchTarget),
             foregroundColor: colors.success,
             disabledForegroundColor: colors.inkMuted,
             side: BorderSide(
@@ -1598,7 +1706,12 @@ class _SheetShell extends StatelessWidget {
     return SafeArea(
       top: false,
       child: SingleChildScrollView(
-        padding: const EdgeInsets.all(AppSpacing.x5),
+        padding: EdgeInsets.fromLTRB(
+          AppSpacing.x5,
+          AppSpacing.x5,
+          AppSpacing.x5,
+          AppSpacing.x5 + MediaQuery.viewInsetsOf(context).bottom,
+        ),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           mainAxisSize: MainAxisSize.min,

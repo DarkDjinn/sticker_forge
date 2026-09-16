@@ -26,6 +26,7 @@ import 'package:sticker_forge/features/editor/editor_state.dart';
 import 'package:sticker_forge/features/editor/frame_editor_screen.dart';
 import 'package:sticker_forge/features/editor/mask_ops.dart';
 import 'package:sticker_forge/features/editor/playback_mode.dart';
+import 'package:sticker_forge/features/editor/subject_geometry.dart';
 import 'package:sticker_forge/features/editor/widgets/export_size_meter.dart';
 import 'package:sticker_forge/features/editor/widgets/frame_editor_canvas.dart';
 
@@ -67,6 +68,10 @@ AnimatedEditorSession _session({
   bool keepComponentArmed = false,
   PlaybackMode playbackMode = PlaybackMode.forward,
   double playbackSpeed = 1.0,
+  List<TextLayer> textLayers = const [],
+  String? selectedTextLayerId,
+  bool isPlaying = false,
+  bool isSaving = false,
 }) {
   return AnimatedEditorSession(
     project: AnimatedEditorProject(
@@ -75,9 +80,7 @@ AnimatedEditorSession _session({
           frames ??
           [
             for (var i = 0; i < durationsMs.length; i++)
-              FrameEditState(
-                sourceImageName: animatedFrameAssetName(i),
-              ),
+              FrameEditState(sourceImageName: animatedFrameAssetName(i)),
           ],
       trimStartMs: trimStartMs,
       trimEndMs: trimEndMs,
@@ -95,8 +98,11 @@ AnimatedEditorSession _session({
     canRedo: false,
     isSegmenting: false,
     isDirty: isDirty,
-    isSaving: false,
+    isSaving: isSaving,
+    isPlaying: isPlaying,
     selectedImageSubjectId: selectedImageSubjectId,
+    textLayers: textLayers,
+    selectedTextLayerId: selectedTextLayerId,
     lastEncodedBytes: lastEncodedBytes,
     onionSkinEnabled: onionSkinEnabled,
     keepComponentArmed: keepComponentArmed,
@@ -136,6 +142,13 @@ class _FakeAnimatedEditorController extends AnimatedEditorController {
   final playbackSpeeds = <double>[];
   final onionSkinEnabledCalls = <bool>[];
   final keepComponentArmedCalls = <bool>[];
+  final addedTextLayerIds = <String>[];
+  final updatedTextLayers = <TextLayer>[];
+  final removedTextLayerIds = <String>[];
+  final selectedTextLayerIds = <String?>[];
+  final beginEditingTextLayerIds = <String>[];
+  int endEditingTextLayerCalls = 0;
+  int _textLayerSeq = 0;
 
   void _emit(AnimatedEditorSession next) {
     _session = next;
@@ -164,10 +177,16 @@ class _FakeAnimatedEditorController extends AnimatedEditorController {
     bool updateLastEncodedBytes = false,
     bool? onionSkinEnabled,
     bool? keepComponentArmed,
+    String? selectedTextLayerId,
+    bool updateSelectedTextLayerId = false,
+    String? editingTextLayerId,
+    bool updateEditingTextLayerId = false,
   }) {
+    final nextProject = project ?? _session.project;
+    final nextFrameIndex = frameIndex ?? _session.frameIndex;
     return AnimatedEditorSession(
-      project: project ?? _session.project,
-      frameIndex: frameIndex ?? _session.frameIndex,
+      project: nextProject,
+      frameIndex: nextFrameIndex,
       frameImage: _session.frameImage,
       maskImage: _session.maskImage,
       tool: tool ?? _session.tool,
@@ -184,6 +203,14 @@ class _FakeAnimatedEditorController extends AnimatedEditorController {
       selectedImageSubjectId: updateSelectedImageSubjectId
           ? selectedImageSubjectId
           : _session.selectedImageSubjectId,
+      drawStrokes: nextProject.drawStrokesOnFrame(nextFrameIndex),
+      textLayers: nextProject.textLayersOnFrame(nextFrameIndex),
+      selectedTextLayerId: updateSelectedTextLayerId
+          ? selectedTextLayerId
+          : _session.selectedTextLayerId,
+      editingTextLayerId: updateEditingTextLayerId
+          ? editingTextLayerId
+          : _session.editingTextLayerId,
       drawBrushKind: drawBrushKind ?? _session.drawBrushKind,
       drawBrushWidth: drawBrushWidth ?? _session.drawBrushWidth,
       drawColorArgb: drawColorArgb ?? _session.drawColorArgb,
@@ -396,6 +423,102 @@ class _FakeAnimatedEditorController extends AnimatedEditorController {
   }
 
   @override
+  String addTextLayer() {
+    _textLayerSeq++;
+    final id = 'text-$_textLayerSeq';
+    addedTextLayerIds.add(id);
+    final layer = TextLayer(
+      id: id,
+      text: 'Tap to edit',
+      fontFamily: EditorFonts.families.first,
+      transform: const LayerTransform(
+        offset: Offset(
+          SubjectGeometry.canvasCentre,
+          SubjectGeometry.canvasCentre,
+        ),
+      ),
+    );
+    final frames = [..._session.project.frames];
+    final current = frames[_session.frameIndex];
+    frames[_session.frameIndex] = current.copyWith(
+      textLayers: () => [..._session.textLayers, layer],
+    );
+    _emit(
+      _copy(
+        project: _session.project.copyWith(frames: frames),
+        selectedTextLayerId: id,
+        updateSelectedTextLayerId: true,
+        editingTextLayerId: id,
+        updateEditingTextLayerId: true,
+      ),
+    );
+    return id;
+  }
+
+  @override
+  void updateTextLayer(TextLayer layer) {
+    updatedTextLayers.add(layer);
+    final frames = [..._session.project.frames];
+    final current = frames[_session.frameIndex];
+    final layers = [..._session.textLayers];
+    final index = layers.indexWhere((item) => item.id == layer.id);
+    if (index >= 0) {
+      layers[index] = layer;
+    }
+    frames[_session.frameIndex] = current.copyWith(textLayers: () => layers);
+    _emit(_copy(project: _session.project.copyWith(frames: frames)));
+  }
+
+  @override
+  void removeTextLayer(String id) {
+    removedTextLayerIds.add(id);
+    final frames = [..._session.project.frames];
+    final current = frames[_session.frameIndex];
+    frames[_session.frameIndex] = current.copyWith(
+      textLayers: () =>
+          _session.textLayers.where((layer) => layer.id != id).toList(),
+    );
+    final clearSelected = _session.selectedTextLayerId == id;
+    final clearEditing = _session.editingTextLayerId == id;
+    _emit(
+      _copy(
+        project: _session.project.copyWith(frames: frames),
+        selectedTextLayerId: clearSelected
+            ? null
+            : _session.selectedTextLayerId,
+        updateSelectedTextLayerId: clearSelected,
+        editingTextLayerId: clearEditing ? null : _session.editingTextLayerId,
+        updateEditingTextLayerId: clearEditing,
+      ),
+    );
+  }
+
+  @override
+  void selectTextLayer(String? id) {
+    selectedTextLayerIds.add(id);
+    _emit(_copy(selectedTextLayerId: id, updateSelectedTextLayerId: true));
+  }
+
+  @override
+  void beginEditingTextLayer(String id) {
+    beginEditingTextLayerIds.add(id);
+    _emit(
+      _copy(
+        selectedTextLayerId: id,
+        updateSelectedTextLayerId: true,
+        editingTextLayerId: id,
+        updateEditingTextLayerId: true,
+      ),
+    );
+  }
+
+  @override
+  void endEditingTextLayer() {
+    endEditingTextLayerCalls++;
+    _emit(_copy(editingTextLayerId: null, updateEditingTextLayerId: true));
+  }
+
+  @override
   void setExtraVisibleOnCurrentFrame(bool visible) {
     extraVisibleOnCurrentFrameCalls.add(visible);
     final id = _session.selectedImageSubjectId;
@@ -412,10 +535,7 @@ class _FakeAnimatedEditorController extends AnimatedEditorController {
     );
     frames[_session.frameIndex] = current.copyWith(extraPlacements: placements);
     _emit(
-      _copy(
-        project: _session.project.copyWith(frames: frames),
-        isDirty: true,
-      ),
+      _copy(project: _session.project.copyWith(frames: frames), isDirty: true),
     );
   }
 }
@@ -438,14 +558,11 @@ Future<_Harness> _pumpFrameEditor(
   bool isDirty = true,
   EditorTool tool = EditorTool.cutout,
   AnimatedEditorSession? session,
+  double textScale = 1,
 }) async {
   final resolvedSession =
       session ??
-      _twoFrameSession(
-        frameImage: frameImage,
-        isDirty: isDirty,
-        tool: tool,
-      );
+      _twoFrameSession(frameImage: frameImage, isDirty: isDirty, tool: tool);
   final controller = _FakeAnimatedEditorController(_args, resolvedSession);
   final container = ProviderContainer(
     overrides: [
@@ -461,10 +578,7 @@ Future<_Harness> _pumpFrameEditor(
   final router = GoRouter(
     initialLocation: '/',
     routes: [
-      GoRoute(
-        path: '/',
-        builder: (context, state) => const SizedBox.shrink(),
-      ),
+      GoRoute(path: '/', builder: (context, state) => const SizedBox.shrink()),
       GoRoute(
         path: '/editor',
         builder: (context, state) => const FrameEditorScreen(
@@ -482,6 +596,11 @@ Future<_Harness> _pumpFrameEditor(
       child: MaterialApp.router(
         theme: buildAppTheme(Brightness.light),
         routerConfig: router,
+        builder: (context, child) => MediaQuery(
+          data: MediaQuery.of(context)
+              .copyWith(textScaler: TextScaler.linear(textScale)),
+          child: child!,
+        ),
       ),
     ),
   );
@@ -490,11 +609,7 @@ Future<_Harness> _pumpFrameEditor(
   router.push<bool>('/editor').then(popped.add);
   await tester.pump();
 
-  return _Harness(
-    container: container,
-    controller: controller,
-    popped: popped,
-  );
+  return _Harness(container: container, controller: controller, popped: popped);
 }
 
 void main() {
@@ -508,6 +623,60 @@ void main() {
   tearDownAll(() {
     frameImage.dispose();
   });
+
+  for (final size in [
+    const Size(320, 420),
+    const Size(844, 390),
+    const Size(320, 740),
+    const Size(390, 844),
+    const Size(768, 1024),
+    const Size(1440, 900),
+  ]) {
+    testWidgets(
+      'responsive animated workspace $size retains controls at large text',
+      (tester) async {
+        tester.view.physicalSize = size;
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+        final harness = await _pumpFrameEditor(
+          tester,
+          frameImage: frameImage,
+          textScale: 2,
+        );
+        await tester.pump(const Duration(milliseconds: 400));
+        expect(tester.takeException(), isNull);
+        final canvas = tester.getRect(
+          find.byKey(const Key('frameEditorCanvasWorkspace')),
+        );
+        final inspector = tester.getRect(
+          find.byKey(const Key('frameEditorInspector')),
+        );
+        if (size.width >= 1000 || (size.width >= 700 && size.height < 604)) {
+          expect(inspector.width, 340);
+          expect(inspector.left, greaterThanOrEqualTo(canvas.right));
+        } else {
+          expect(inspector.top, greaterThanOrEqualTo(canvas.bottom));
+        }
+        expect(
+          tester.getRect(find.byKey(frameEditorSaveButton)).right,
+          lessThanOrEqualTo(size.width),
+        );
+        for (final tool in [
+          EditorTool.transform,
+          EditorTool.cutout,
+          EditorTool.outline,
+          EditorTool.text,
+          EditorTool.draw,
+        ]) {
+          harness.controller.selectTool(tool);
+          await tester.pump();
+          expect(tester.takeException(), isNull, reason: '$tool at $size');
+        }
+        await _endTest(tester);
+      },
+    );
+  }
 
   testWidgets(
     'timeline finds frameEditorFrame_0 and frameEditorFrame_1 for a 2-frame session',
@@ -535,15 +704,16 @@ void main() {
   });
 
   testWidgets(
-    'Cutout and Outline tools exist; Text and Crop rail labels do not',
+    'Cutout, Outline, and Text tools exist; Crop rail label does not',
     (tester) async {
       await _pumpFrameEditor(tester, frameImage: frameImage);
 
       expect(find.byKey(frameEditorCutoutTool), findsOneWidget);
       expect(find.byKey(frameEditorOutlineTool), findsOneWidget);
+      expect(find.byKey(frameEditorTextTool), findsOneWidget);
       expect(find.text('Cutout'), findsOneWidget);
       expect(find.text('Outline'), findsWidgets);
-      expect(find.text('Text'), findsNothing);
+      expect(find.text('Text'), findsOneWidget);
       expect(find.text('Crop'), findsNothing);
 
       await _endTest(tester);
@@ -586,6 +756,7 @@ void main() {
       expect(find.byKey(frameEditorCutoutTool), findsOneWidget);
       expect(find.byKey(frameEditorOutlineTool), findsOneWidget);
       expect(find.byKey(frameEditorDrawTool), findsOneWidget);
+      expect(find.byKey(frameEditorTextTool), findsOneWidget);
 
       await tester.ensureVisible(find.byKey(frameEditorDrawTool));
       await tester.tap(find.byKey(frameEditorDrawTool));
@@ -607,6 +778,99 @@ void main() {
       await _endTest(tester);
     },
   );
+
+  testWidgets('tapping Text selects the text tool and shows Add text', (
+    tester,
+  ) async {
+    final harness = await _pumpFrameEditor(tester, frameImage: frameImage);
+
+    await tester.ensureVisible(find.byKey(frameEditorTextTool));
+    await tester.tap(find.byKey(frameEditorTextTool));
+    await tester.pump();
+
+    expect(harness.controller.selectedTools, [EditorTool.text]);
+    expect(find.byKey(frameEditorAddTextButton), findsOneWidget);
+    expect(find.text('Add text'), findsOneWidget);
+
+    await _endTest(tester);
+  });
+
+  testWidgets('tapping Add text calls addTextLayer once', (tester) async {
+    final harness = await _pumpFrameEditor(
+      tester,
+      frameImage: frameImage,
+      tool: EditorTool.text,
+    );
+
+    expect(find.byKey(frameEditorAddTextButton), findsOneWidget);
+    await tester.tap(find.byKey(frameEditorAddTextButton));
+    await tester.pump();
+
+    expect(harness.controller.addedTextLayerIds, hasLength(1));
+
+    await _endTest(tester);
+  });
+
+  testWidgets('Add text is disabled while playing or saving', (tester) async {
+    await _pumpFrameEditor(
+      tester,
+      frameImage: frameImage,
+      session: _session(
+        frameImage: frameImage,
+        tool: EditorTool.text,
+        isPlaying: true,
+      ),
+    );
+
+    expect(
+      tester
+          .widget<OutlinedButton>(find.byKey(frameEditorAddTextButton))
+          .onPressed,
+      isNull,
+    );
+
+    await _endTest(tester);
+  });
+
+  testWidgets('selected text layer shows font chips, color, and delete', (
+    tester,
+  ) async {
+    const layer = TextLayer(
+      id: 't1',
+      text: 'Hello',
+      fontFamily: 'Bricolage Grotesque',
+    );
+    await _pumpFrameEditor(
+      tester,
+      frameImage: frameImage,
+      session: _session(
+        frameImage: frameImage,
+        tool: EditorTool.text,
+        frames: [
+          FrameEditState(
+            sourceImageName: animatedFrameAssetName(0),
+            textLayers: [layer],
+          ),
+          FrameEditState(sourceImageName: animatedFrameAssetName(1)),
+        ],
+        textLayers: const [layer],
+        selectedTextLayerId: layer.id,
+      ),
+    );
+
+    expect(
+      find.byKey(const Key('frameEditorFontChoice_Bricolage Grotesque')),
+      findsOneWidget,
+    );
+    expect(
+      find.byKey(const Key('frameEditorDeleteTextButton')),
+      findsOneWidget,
+    );
+    expect(find.text('Color'), findsOneWidget);
+    expect(find.text('Hello'), findsOneWidget);
+
+    await _endTest(tester);
+  });
 
   testWidgets('editorAddImageButton is on screen', (tester) async {
     await _pumpFrameEditor(tester, frameImage: frameImage);
@@ -633,7 +897,7 @@ void main() {
 
     final save = find.byKey(frameEditorSaveButton);
     expect(save, findsOneWidget);
-    expect(tester.widget<TextButton>(save).onPressed, isNotNull);
+    expect(tester.widget<FilledButton>(save).onPressed, isNotNull);
 
     await tester.tap(save);
     await tester.pump();
@@ -649,47 +913,51 @@ void main() {
 
     final save = find.byKey(frameEditorSaveButton);
     expect(save, findsOneWidget);
-    expect(tester.widget<TextButton>(save).onPressed, isNull);
+    expect(tester.widget<FilledButton>(save).onPressed, isNull);
 
     await _endTest(tester);
   });
 
-  testWidgets(
-    'trim bar sits under the timeline with RangeSlider and Reset',
-    (tester) async {
-      await _pumpFrameEditor(tester, frameImage: frameImage);
+  testWidgets('trim bar sits under the timeline with RangeSlider and Reset', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await _pumpFrameEditor(tester, frameImage: frameImage);
 
-      expect(find.byKey(frameEditorTrimBar), findsOneWidget);
-      expect(find.byKey(frameEditorTrimRangeSlider), findsOneWidget);
-      expect(find.byKey(frameEditorTrimResetButton), findsOneWidget);
-      expect(find.byKey(frameEditorTrimStartSlider), findsNothing);
-      expect(find.byKey(frameEditorTrimEndSlider), findsNothing);
-      expect(find.byKey(frameEditorTrimApplyButton), findsNothing);
+    expect(find.byKey(frameEditorTrimBar), findsOneWidget);
+    expect(find.byKey(frameEditorTrimRangeSlider), findsOneWidget);
+    expect(find.byKey(frameEditorTrimResetButton), findsOneWidget);
+    expect(find.byKey(frameEditorTrimStartSlider), findsNothing);
+    expect(find.byKey(frameEditorTrimEndSlider), findsNothing);
+    expect(find.byKey(frameEditorTrimApplyButton), findsNothing);
 
-      final rangeSlider = tester.widget<RangeSlider>(
-        find.byKey(frameEditorTrimRangeSlider),
-      );
-      expect(rangeSlider.values.start, 0);
-      expect(rangeSlider.values.end, 200);
-      expect(rangeSlider.max, 200);
-      expect(find.text('0.0s'), findsOneWidget);
-      expect(find.text('0.2s'), findsOneWidget);
-      expect(
-        tester.widget<TextButton>(find.byKey(frameEditorTrimResetButton)).onPressed,
-        isNull,
-      );
+    final rangeSlider = tester.widget<RangeSlider>(
+      find.byKey(frameEditorTrimRangeSlider),
+    );
+    expect(rangeSlider.values.start, 0);
+    expect(rangeSlider.values.end, 200);
+    expect(rangeSlider.max, 200);
+    expect(find.text('0.0s'), findsOneWidget);
+    expect(find.text('0.2s'), findsOneWidget);
+    expect(
+      tester
+          .widget<TextButton>(find.byKey(frameEditorTrimResetButton))
+          .onPressed,
+      isNull,
+    );
 
-      final timelineIndex = tester.getTopLeft(find.byKey(frameEditorTimeline)).dy;
-      final trimIndex = tester.getTopLeft(find.byKey(frameEditorTrimBar)).dy;
-      final addImageIndex = tester
-          .getTopLeft(find.byKey(const Key('editorAddImageButton')))
-          .dy;
-      expect(timelineIndex, lessThan(trimIndex));
-      expect(trimIndex, lessThan(addImageIndex));
+    final timelineIndex = tester.getTopLeft(find.byKey(frameEditorTimeline)).dy;
+    final trimIndex = tester.getTopLeft(find.byKey(frameEditorTrimBar)).dy;
+    final addImageIndex = tester
+        .getTopLeft(find.byKey(const Key('editorAddImageButton')))
+        .dy;
+    expect(timelineIndex, lessThan(trimIndex));
+    expect(trimIndex, lessThan(addImageIndex));
 
-      await _endTest(tester);
-    },
-  );
+    await _endTest(tester);
+  });
 
   testWidgets(
     'session trim window dims chips, enables Reset, and Reset calls resetTrim',
@@ -742,31 +1010,32 @@ void main() {
     },
   );
 
-  testWidgets('RangeSlider onChangeEnd calls setTrimRange with a narrowed window', (
-    tester,
-  ) async {
-    final harness = await _pumpFrameEditor(tester, frameImage: frameImage);
+  testWidgets(
+    'RangeSlider onChangeEnd calls setTrimRange with a narrowed window',
+    (tester) async {
+      final harness = await _pumpFrameEditor(tester, frameImage: frameImage);
 
-    final rangeSlider = tester.widget<RangeSlider>(
-      find.byKey(frameEditorTrimRangeSlider),
-    );
-    rangeSlider.onChangeEnd!(const RangeValues(50, 150));
-    await tester.pump();
+      final rangeSlider = tester.widget<RangeSlider>(
+        find.byKey(frameEditorTrimRangeSlider),
+      );
+      rangeSlider.onChangeEnd!(const RangeValues(50, 150));
+      await tester.pump();
 
-    expect(harness.controller.setTrimRangeCalls, hasLength(1));
-    final call = harness.controller.setTrimRangeCalls.single;
-    expect(call.startMs, 50);
-    expect(call.endMs, 150);
-    expect(call.endMs, greaterThan(call.startMs));
+      expect(harness.controller.setTrimRangeCalls, hasLength(1));
+      final call = harness.controller.setTrimRangeCalls.single;
+      expect(call.startMs, 50);
+      expect(call.endMs, 150);
+      expect(call.endMs, greaterThan(call.startMs));
 
-    final updated = tester.widget<RangeSlider>(
-      find.byKey(frameEditorTrimRangeSlider),
-    );
-    expect(updated.values.start, 50);
-    expect(updated.values.end, 150);
+      final updated = tester.widget<RangeSlider>(
+        find.byKey(frameEditorTrimRangeSlider),
+      );
+      expect(updated.values.start, 50);
+      expect(updated.values.end, 150);
 
-    await _endTest(tester);
-  });
+      await _endTest(tester);
+    },
+  );
 
   testWidgets(
     'Hide on this frame records setExtraVisibleOnCurrentFrame(false)',
@@ -797,50 +1066,49 @@ void main() {
     },
   );
 
-  testWidgets(
-    'hidden extra shows Show button and a dimmed chip, not Hide',
-    (tester) async {
-      const extra = ImageSubject(
-        id: 'extra-a',
-        sourceImageName: 'subject_extra-a.png',
-      );
-      await _pumpFrameEditor(
-        tester,
+  testWidgets('hidden extra shows Show button and a dimmed chip, not Hide', (
+    tester,
+  ) async {
+    const extra = ImageSubject(
+      id: 'extra-a',
+      sourceImageName: 'subject_extra-a.png',
+    );
+    await _pumpFrameEditor(
+      tester,
+      frameImage: frameImage,
+      session: _session(
         frameImage: frameImage,
-        session: _session(
-          frameImage: frameImage,
-          frames: const [
-            FrameEditState(
-              sourceImageName: 'frame_000.png',
-              extraPlacements: {
-                'extra-a': ExtraFramePlacement(
-                  transform: LayerTransform(),
-                  visible: false,
-                ),
-              },
-            ),
-            FrameEditState(sourceImageName: 'frame_001.png'),
-          ],
-          imageSubjects: const [extra],
-          selectedImageSubjectId: extra.id,
-        ),
-      );
+        frames: const [
+          FrameEditState(
+            sourceImageName: 'frame_000.png',
+            extraPlacements: {
+              'extra-a': ExtraFramePlacement(
+                transform: LayerTransform(),
+                visible: false,
+              ),
+            },
+          ),
+          FrameEditState(sourceImageName: 'frame_001.png'),
+        ],
+        imageSubjects: const [extra],
+        selectedImageSubjectId: extra.id,
+      ),
+    );
 
-      expect(find.byKey(frameEditorShowExtraOnFrameButton), findsOneWidget);
-      expect(find.byKey(frameEditorHideExtraOnFrameButton), findsNothing);
-      expect(find.byKey(frameEditorExtraChip(extra.id)), findsOneWidget);
+    expect(find.byKey(frameEditorShowExtraOnFrameButton), findsOneWidget);
+    expect(find.byKey(frameEditorHideExtraOnFrameButton), findsNothing);
+    expect(find.byKey(frameEditorExtraChip(extra.id)), findsOneWidget);
 
-      final dimmed = tester.widget<Opacity>(
-        find.ancestor(
-          of: find.byKey(frameEditorExtraChip(extra.id)),
-          matching: find.byType(Opacity),
-        ),
-      );
-      expect(dimmed.opacity, 0.4);
+    final dimmed = tester.widget<Opacity>(
+      find.ancestor(
+        of: find.byKey(frameEditorExtraChip(extra.id)),
+        matching: find.byType(Opacity),
+      ),
+    );
+    expect(dimmed.opacity, 0.4);
 
-      await _endTest(tester);
-    },
-  );
+    await _endTest(tester);
+  });
 
   testWidgets(
     'extra chips exist for every imageSubject and tap selects that id',
@@ -852,10 +1120,7 @@ void main() {
       final harness = await _pumpFrameEditor(
         tester,
         frameImage: frameImage,
-        session: _session(
-          frameImage: frameImage,
-          imageSubjects: extras,
-        ),
+        session: _session(frameImage: frameImage, imageSubjects: extras),
       );
 
       expect(find.byKey(frameEditorExtraChip('extra-a')), findsOneWidget);
@@ -900,10 +1165,7 @@ void main() {
       await _pumpFrameEditor(
         tester,
         frameImage: frameImage,
-        session: _session(
-          frameImage: frameImage,
-          lastEncodedBytes: 142 * 1024,
-        ),
+        session: _session(frameImage: frameImage, lastEncodedBytes: 142 * 1024),
       );
 
       expect(find.byKey(exportSizeMeterKey), findsOneWidget);
@@ -913,31 +1175,30 @@ void main() {
     },
   );
 
-  testWidgets(
-    'playback, onion, and keep controls record controller calls',
-    (tester) async {
-      final harness = await _pumpFrameEditor(tester, frameImage: frameImage);
+  testWidgets('playback, onion, and keep controls record controller calls', (
+    tester,
+  ) async {
+    final harness = await _pumpFrameEditor(tester, frameImage: frameImage);
 
-      await tester.tap(find.text('Reverse'));
-      await tester.pump();
-      expect(harness.controller.playbackModes, [PlaybackMode.reverse]);
+    await tester.tap(find.text('Reverse'));
+    await tester.pump();
+    expect(harness.controller.playbackModes, [PlaybackMode.reverse]);
 
-      await tester.ensureVisible(find.text('2×'));
-      await tester.tap(find.text('2×'));
-      await tester.pump();
-      expect(harness.controller.playbackSpeeds, [2.0]);
+    await tester.ensureVisible(find.text('2×'));
+    await tester.tap(find.text('2×'));
+    await tester.pump();
+    expect(harness.controller.playbackSpeeds, [2.0]);
 
-      await tester.tap(find.byKey(frameEditorOnionSkinToggle));
-      await tester.pump();
-      expect(harness.controller.onionSkinEnabledCalls, [true]);
+    await tester.tap(find.byKey(frameEditorOnionSkinToggle));
+    await tester.pump();
+    expect(harness.controller.onionSkinEnabledCalls, [true]);
 
-      await tester.ensureVisible(find.byKey(frameEditorKeepComponentButton));
-      await tester.tap(find.byKey(frameEditorKeepComponentButton));
-      await tester.pump();
-      expect(harness.controller.keepComponentArmedCalls, [true]);
-      expect(find.text('Tap the part to keep'), findsOneWidget);
+    await tester.ensureVisible(find.byKey(frameEditorKeepComponentButton));
+    await tester.tap(find.byKey(frameEditorKeepComponentButton));
+    await tester.pump();
+    expect(harness.controller.keepComponentArmedCalls, [true]);
+    expect(find.text('Tap the part to keep'), findsOneWidget);
 
-      await _endTest(tester);
-    },
-  );
+    await _endTest(tester);
+  });
 }

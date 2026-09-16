@@ -65,6 +65,7 @@ class _AnimatedTrimDialogState extends State<_AnimatedTrimDialog> {
     final textTheme = Theme.of(context).textTheme;
     return AlertDialog(
       key: animatedTrimSheet,
+      scrollable: true,
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(AppRadii.sheet),
       ),
@@ -87,45 +88,54 @@ class _AnimatedTrimDialogState extends State<_AnimatedTrimDialog> {
         AppSpacing.x5,
       ),
       title: Text('Trim animation', style: textTheme.titleLarge),
-      content: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              const Text('Start'),
-              Text('${_start.round()} ms'),
-            ],
-          ),
-          Slider(
-            key: animatedTrimStartSlider,
-            value: _start.clamp(0, _maxStart),
-            min: 0,
-            max: _maxStart,
-            label: '${_start.round()} ms',
-            onChanged: (value) => setState(() {
-              _start = value.clamp(0, _maxStart);
-            }),
-          ),
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              const Text('End'),
-              Text('${_end.round()} ms'),
-            ],
-          ),
-          Slider(
-            key: animatedTrimEndSlider,
-            value: _end.clamp(_minEnd, _total),
-            min: _minEnd,
-            max: _total,
-            label: '${_end.round()} ms',
-            onChanged: (value) => setState(() {
-              _end = value.clamp(_minEnd, _total);
-            }),
-          ),
-        ],
+      content: SizedBox(
+        width: 400,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text(
+              '${((_end - _start) / 1000).toStringAsFixed(2)} s selected',
+              style: textTheme.titleMedium,
+            ),
+            const SizedBox(height: AppSpacing.x2),
+            Text(
+              'Choose the part of the animation to keep.',
+              style: textTheme.bodyMedium?.copyWith(
+                color: context.colors.inkMuted,
+              ),
+            ),
+            const SizedBox(height: AppSpacing.x5),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [const Text('Start'), Text('${_start.round()} ms')],
+            ),
+            Slider(
+              key: animatedTrimStartSlider,
+              value: _start.clamp(0, _maxStart),
+              min: 0,
+              max: _maxStart,
+              label: '${_start.round()} ms',
+              onChanged: (value) => setState(() {
+                _start = value.clamp(0, _maxStart);
+              }),
+            ),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [const Text('End'), Text('${_end.round()} ms')],
+            ),
+            Slider(
+              key: animatedTrimEndSlider,
+              value: _end.clamp(_minEnd, _total),
+              min: _minEnd,
+              max: _total,
+              label: '${_end.round()} ms',
+              onChanged: (value) => setState(() {
+                _end = value.clamp(_minEnd, _total);
+              }),
+            ),
+          ],
+        ),
       ),
       actions: [
         TextButton(
@@ -137,11 +147,11 @@ class _AnimatedTrimDialogState extends State<_AnimatedTrimDialog> {
           key: animatedTrimConfirm,
           onPressed: _canConfirm
               ? () => Navigator.of(context).pop(
-                    AnimatedTrimRange(
-                      startMs: _start.round(),
-                      endMs: _end.round(),
-                    ),
-                  )
+                  AnimatedTrimRange(
+                    startMs: _start.round(),
+                    endMs: _end.round(),
+                  ),
+                )
               : null,
           child: const Text('Trim'),
         ),

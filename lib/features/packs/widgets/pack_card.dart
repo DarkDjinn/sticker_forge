@@ -31,79 +31,73 @@ class PackCard extends ConsumerWidget {
     final textTheme = Theme.of(context).textTheme;
     final countLabel = _stickerCountLabel(pack.stickers.length);
 
-    return Semantics(
-      label: '${pack.name}, $countLabel',
-      button: true,
-      // excludeSemantics drops the InkWell's internal tap action node, so the
-      // activation must be re-exposed here or screen readers can't open packs.
-      onTap: () => context.pushNamed(
-        'packDetail',
-        pathParameters: {'id': pack.identifier},
+    return Material(
+      color: colors.surfaceRaised,
+      elevation: 0,
+      shadowColor: Colors.transparent,
+      surfaceTintColor: Colors.transparent,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(AppRadii.card),
+        side: BorderSide(color: colors.ink.withValues(alpha: 0.08), width: 1),
       ),
-      onLongPress: () => _onLongPress(context, ref),
-      excludeSemantics: true,
-      child: Material(
-        color: colors.surfaceRaised,
-        elevation: 0,
-        shadowColor: Colors.transparent,
-        surfaceTintColor: Colors.transparent,
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(AppRadii.card),
-          side: BorderSide(
-            color: colors.ink.withValues(alpha: 0.08),
-            width: 1,
-          ),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: () => context.pushNamed(
+          'packDetail',
+          pathParameters: {'id': pack.identifier},
         ),
-        clipBehavior: Clip.antiAlias,
-        child: InkWell(
-          onTap: () => context.pushNamed(
-            'packDetail',
-            pathParameters: {'id': pack.identifier},
-          ),
-          onLongPress: () => _onLongPress(context, ref),
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(
-              minHeight: AppSizes.minTouchTarget,
-            ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Expanded(
-                  child: Padding(
-                    padding: const EdgeInsets.all(AppSpacing.x3),
-                    child: _PackTray(pack: pack),
-                  ),
+        onLongPress: () => _onLongPress(context, ref),
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(minHeight: AppSizes.minTouchTarget),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Expanded(
+                child: Padding(
+                  padding: const EdgeInsets.all(AppSpacing.x3),
+                  child: _PackPreview(pack: pack),
                 ),
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(
-                    AppSpacing.x3,
-                    0,
-                    AppSpacing.x3,
-                    AppSpacing.x3,
-                  ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Text(
-                        pack.name,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: textTheme.titleSmall,
-                      ),
-                      const SizedBox(height: AppSpacing.x1),
-                      Text(
-                        countLabel,
-                        style: textTheme.bodySmall?.copyWith(
-                          color: colors.inkMuted,
+              ),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(
+                  AppSpacing.x3,
+                  0,
+                  AppSpacing.x3,
+                  AppSpacing.x3,
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            pack.name,
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: textTheme.titleMedium,
+                          ),
                         ),
+                        IconButton(
+                          tooltip: 'More options for ${pack.name}',
+                          icon: const Icon(Icons.more_horiz),
+                          onPressed: () => _onLongPress(context, ref),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: AppSpacing.x1),
+                    Text(
+                      countLabel,
+                      style: textTheme.bodySmall?.copyWith(
+                        color: colors.inkMuted,
                       ),
-                      _InstallBadgeRow(packId: pack.identifier),
-                    ],
-                  ),
+                    ),
+                    _InstallBadgeRow(packId: pack.identifier),
+                  ],
                 ),
-              ],
-            ),
+              ),
+            ],
           ),
         ),
       ),
@@ -211,6 +205,32 @@ Future<void> _bestEffort(
   }
 }
 
+class _PackPreview extends StatelessWidget {
+  const _PackPreview({required this.pack});
+  final StickerPack pack;
+  @override
+  Widget build(BuildContext context) {
+    if (pack.stickers.isEmpty) return _PackTray(pack: pack);
+    return Row(
+      children: [
+        for (final sticker in pack.stickers.take(3))
+          Expanded(
+            child: Padding(
+              padding: const EdgeInsets.all(AppSpacing.x2),
+              child: Image.file(
+                File(sticker.filePath),
+                fit: BoxFit.contain,
+                excludeFromSemantics: true,
+                errorBuilder: (context, error, stackTrace) =>
+                    _PackTray(pack: pack),
+              ),
+            ),
+          ),
+      ],
+    );
+  }
+}
+
 /// Tray thumbnail on the sticker sheet: the pack's tray image, or a quiet
 /// placeholder when there is none (or the file has gone missing).
 class _PackTray extends StatelessWidget {
@@ -312,9 +332,8 @@ class _InstallBadge extends StatelessWidget {
       ),
       child: Text(
         label,
-        style: Theme.of(context).textTheme.labelSmall?.copyWith(
-          color: context.colors.ink,
-        ),
+        style: Theme.of(context).textTheme.labelSmall
+            ?.copyWith(color: context.colors.ink),
       ),
     );
   }

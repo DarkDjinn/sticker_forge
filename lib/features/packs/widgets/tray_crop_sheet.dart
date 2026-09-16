@@ -112,6 +112,7 @@ class _TrayCropDialogState extends State<_TrayCropDialog> {
     final textTheme = Theme.of(context).textTheme;
     return AlertDialog(
       key: packMetadataTrayCropSheet,
+      scrollable: true,
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(AppRadii.sheet),
       ),
@@ -135,17 +136,44 @@ class _TrayCropDialogState extends State<_TrayCropDialog> {
       ),
       title: Text('Crop tray icon', style: textTheme.titleLarge),
       content: SizedBox(
-        width: AppSpacing.x12 * 6,
-        height: AppSpacing.x12 * 6,
-        child: _image == null
-            ? const Center(child: CircularProgressIndicator())
-            : _CropViewport(
-                image: _image!,
-                crop: Rect.fromLTWH(_cropX, _cropY, _cropSide, _cropSide),
-                dimColor: colors.ink.withValues(alpha: 0.5),
-                borderColor: colors.accent,
-                onPan: _onPan,
+        width: 360,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text(
+              'Drag the image to choose the square icon shown in WhatsApp.',
+              style: textTheme.bodyMedium?.copyWith(color: colors.inkMuted),
+            ),
+            const SizedBox(height: AppSpacing.x4),
+            SizedBox(
+              height: math.min(
+                320,
+                math.max(120, MediaQuery.sizeOf(context).width - 120),
               ),
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(AppRadii.chip),
+                child: ColoredBox(
+                  color: AppColors.dark.surface,
+                  child: _image == null
+                      ? const Center(child: CircularProgressIndicator())
+                      : _CropViewport(
+                          image: _image!,
+                          crop: Rect.fromLTWH(
+                            _cropX,
+                            _cropY,
+                            _cropSide,
+                            _cropSide,
+                          ),
+                          dimColor: Colors.black.withValues(alpha: 0.5),
+                          borderColor: Colors.white,
+                          onPan: _onPan,
+                        ),
+                ),
+              ),
+            ),
+          ],
+        ),
       ),
       actions: [
         TextButton(
