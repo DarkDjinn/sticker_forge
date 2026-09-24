@@ -124,6 +124,12 @@ class Sticker {
   /// domain layer; owned by the editor feature.
   final String? projectJson;
 
+  /// UTC instant the sticker row was last written. Stamped by the DAO on
+  /// every insert/upsert (the caller's value is ignored); null only for rows
+  /// created before schema v4. Sticker files are overwritten in place at a
+  /// stable path, so UI image caches use this as the cache-busting version.
+  final DateTime? updatedAt;
+
   const Sticker({
     required this.id,
     required this.filePath,
@@ -131,6 +137,7 @@ class Sticker {
     this.accessibilityText,
     required this.sortOrder,
     this.projectJson,
+    this.updatedAt,
   });
 
   Sticker copyWith({
@@ -139,6 +146,7 @@ class Sticker {
     String? accessibilityText,
     int? sortOrder,
     String? projectJson,
+    DateTime? updatedAt,
   }) {
     return Sticker(
       id: id,
@@ -147,6 +155,7 @@ class Sticker {
       accessibilityText: accessibilityText ?? this.accessibilityText,
       sortOrder: sortOrder ?? this.sortOrder,
       projectJson: projectJson ?? this.projectJson,
+      updatedAt: updatedAt ?? this.updatedAt,
     );
   }
 }

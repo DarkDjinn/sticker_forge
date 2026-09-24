@@ -972,6 +972,17 @@ class $StickersTable extends Stickers
     type: DriftSqlType.string,
     requiredDuringInsert: false,
   );
+  static const VerificationMeta _updatedAtMeta = const VerificationMeta(
+    'updatedAt',
+  );
+  @override
+  late final GeneratedColumn<DateTime> updatedAt = GeneratedColumn<DateTime>(
+    'updated_at',
+    aliasedName,
+    true,
+    type: DriftSqlType.dateTime,
+    requiredDuringInsert: false,
+  );
   @override
   List<GeneratedColumn> get $columns => [
     id,
@@ -981,6 +992,7 @@ class $StickersTable extends Stickers
     accessibilityText,
     sortOrder,
     projectJson,
+    updatedAt,
   ];
   @override
   String get aliasedName => _alias ?? actualTableName;
@@ -1052,6 +1064,12 @@ class $StickersTable extends Stickers
         ),
       );
     }
+    if (data.containsKey('updated_at')) {
+      context.handle(
+        _updatedAtMeta,
+        updatedAt.isAcceptableOrUnknown(data['updated_at']!, _updatedAtMeta),
+      );
+    }
     return context;
   }
 
@@ -1089,6 +1107,10 @@ class $StickersTable extends Stickers
         DriftSqlType.string,
         data['${effectivePrefix}project_json'],
       ),
+      updatedAt: attachedDatabase.typeMapping.read(
+        DriftSqlType.dateTime,
+        data['${effectivePrefix}updated_at'],
+      ),
     );
   }
 
@@ -1108,6 +1130,10 @@ class StickerRow extends DataClass implements Insertable<StickerRow> {
   final String? accessibilityText;
   final int sortOrder;
   final String? projectJson;
+
+  /// UTC instant the row was last written (see [PackDao]); UI image caches
+  /// use it to detect in-place file rewrites. Null for pre-v4 rows.
+  final DateTime? updatedAt;
   const StickerRow({
     required this.id,
     required this.packIdentifier,
@@ -1116,6 +1142,7 @@ class StickerRow extends DataClass implements Insertable<StickerRow> {
     this.accessibilityText,
     required this.sortOrder,
     this.projectJson,
+    this.updatedAt,
   });
   @override
   Map<String, Expression> toColumns(bool nullToAbsent) {
@@ -1130,6 +1157,9 @@ class StickerRow extends DataClass implements Insertable<StickerRow> {
     map['sort_order'] = Variable<int>(sortOrder);
     if (!nullToAbsent || projectJson != null) {
       map['project_json'] = Variable<String>(projectJson);
+    }
+    if (!nullToAbsent || updatedAt != null) {
+      map['updated_at'] = Variable<DateTime>(updatedAt);
     }
     return map;
   }
@@ -1147,6 +1177,9 @@ class StickerRow extends DataClass implements Insertable<StickerRow> {
       projectJson: projectJson == null && nullToAbsent
           ? const Value.absent()
           : Value(projectJson),
+      updatedAt: updatedAt == null && nullToAbsent
+          ? const Value.absent()
+          : Value(updatedAt),
     );
   }
 
@@ -1165,6 +1198,7 @@ class StickerRow extends DataClass implements Insertable<StickerRow> {
       ),
       sortOrder: serializer.fromJson<int>(json['sortOrder']),
       projectJson: serializer.fromJson<String?>(json['projectJson']),
+      updatedAt: serializer.fromJson<DateTime?>(json['updatedAt']),
     );
   }
   @override
@@ -1178,6 +1212,7 @@ class StickerRow extends DataClass implements Insertable<StickerRow> {
       'accessibilityText': serializer.toJson<String?>(accessibilityText),
       'sortOrder': serializer.toJson<int>(sortOrder),
       'projectJson': serializer.toJson<String?>(projectJson),
+      'updatedAt': serializer.toJson<DateTime?>(updatedAt),
     };
   }
 
@@ -1189,6 +1224,7 @@ class StickerRow extends DataClass implements Insertable<StickerRow> {
     Value<String?> accessibilityText = const Value.absent(),
     int? sortOrder,
     Value<String?> projectJson = const Value.absent(),
+    Value<DateTime?> updatedAt = const Value.absent(),
   }) => StickerRow(
     id: id ?? this.id,
     packIdentifier: packIdentifier ?? this.packIdentifier,
@@ -1199,6 +1235,7 @@ class StickerRow extends DataClass implements Insertable<StickerRow> {
         : this.accessibilityText,
     sortOrder: sortOrder ?? this.sortOrder,
     projectJson: projectJson.present ? projectJson.value : this.projectJson,
+    updatedAt: updatedAt.present ? updatedAt.value : this.updatedAt,
   );
   StickerRow copyWithCompanion(StickersCompanion data) {
     return StickerRow(
@@ -1215,6 +1252,7 @@ class StickerRow extends DataClass implements Insertable<StickerRow> {
       projectJson: data.projectJson.present
           ? data.projectJson.value
           : this.projectJson,
+      updatedAt: data.updatedAt.present ? data.updatedAt.value : this.updatedAt,
     );
   }
 
@@ -1227,7 +1265,8 @@ class StickerRow extends DataClass implements Insertable<StickerRow> {
           ..write('emojis: $emojis, ')
           ..write('accessibilityText: $accessibilityText, ')
           ..write('sortOrder: $sortOrder, ')
-          ..write('projectJson: $projectJson')
+          ..write('projectJson: $projectJson, ')
+          ..write('updatedAt: $updatedAt')
           ..write(')'))
         .toString();
   }
@@ -1241,6 +1280,7 @@ class StickerRow extends DataClass implements Insertable<StickerRow> {
     accessibilityText,
     sortOrder,
     projectJson,
+    updatedAt,
   );
   @override
   bool operator ==(Object other) =>
@@ -1252,7 +1292,8 @@ class StickerRow extends DataClass implements Insertable<StickerRow> {
           other.emojis == this.emojis &&
           other.accessibilityText == this.accessibilityText &&
           other.sortOrder == this.sortOrder &&
-          other.projectJson == this.projectJson);
+          other.projectJson == this.projectJson &&
+          other.updatedAt == this.updatedAt);
 }
 
 class StickersCompanion extends UpdateCompanion<StickerRow> {
@@ -1263,6 +1304,7 @@ class StickersCompanion extends UpdateCompanion<StickerRow> {
   final Value<String?> accessibilityText;
   final Value<int> sortOrder;
   final Value<String?> projectJson;
+  final Value<DateTime?> updatedAt;
   final Value<int> rowid;
   const StickersCompanion({
     this.id = const Value.absent(),
@@ -1272,6 +1314,7 @@ class StickersCompanion extends UpdateCompanion<StickerRow> {
     this.accessibilityText = const Value.absent(),
     this.sortOrder = const Value.absent(),
     this.projectJson = const Value.absent(),
+    this.updatedAt = const Value.absent(),
     this.rowid = const Value.absent(),
   });
   StickersCompanion.insert({
@@ -1282,6 +1325,7 @@ class StickersCompanion extends UpdateCompanion<StickerRow> {
     this.accessibilityText = const Value.absent(),
     required int sortOrder,
     this.projectJson = const Value.absent(),
+    this.updatedAt = const Value.absent(),
     this.rowid = const Value.absent(),
   }) : id = Value(id),
        packIdentifier = Value(packIdentifier),
@@ -1296,6 +1340,7 @@ class StickersCompanion extends UpdateCompanion<StickerRow> {
     Expression<String>? accessibilityText,
     Expression<int>? sortOrder,
     Expression<String>? projectJson,
+    Expression<DateTime>? updatedAt,
     Expression<int>? rowid,
   }) {
     return RawValuesInsertable({
@@ -1306,6 +1351,7 @@ class StickersCompanion extends UpdateCompanion<StickerRow> {
       if (accessibilityText != null) 'accessibility_text': accessibilityText,
       if (sortOrder != null) 'sort_order': sortOrder,
       if (projectJson != null) 'project_json': projectJson,
+      if (updatedAt != null) 'updated_at': updatedAt,
       if (rowid != null) 'rowid': rowid,
     });
   }
@@ -1318,6 +1364,7 @@ class StickersCompanion extends UpdateCompanion<StickerRow> {
     Value<String?>? accessibilityText,
     Value<int>? sortOrder,
     Value<String?>? projectJson,
+    Value<DateTime?>? updatedAt,
     Value<int>? rowid,
   }) {
     return StickersCompanion(
@@ -1328,6 +1375,7 @@ class StickersCompanion extends UpdateCompanion<StickerRow> {
       accessibilityText: accessibilityText ?? this.accessibilityText,
       sortOrder: sortOrder ?? this.sortOrder,
       projectJson: projectJson ?? this.projectJson,
+      updatedAt: updatedAt ?? this.updatedAt,
       rowid: rowid ?? this.rowid,
     );
   }
@@ -1356,6 +1404,9 @@ class StickersCompanion extends UpdateCompanion<StickerRow> {
     if (projectJson.present) {
       map['project_json'] = Variable<String>(projectJson.value);
     }
+    if (updatedAt.present) {
+      map['updated_at'] = Variable<DateTime>(updatedAt.value);
+    }
     if (rowid.present) {
       map['rowid'] = Variable<int>(rowid.value);
     }
@@ -1372,6 +1423,7 @@ class StickersCompanion extends UpdateCompanion<StickerRow> {
           ..write('accessibilityText: $accessibilityText, ')
           ..write('sortOrder: $sortOrder, ')
           ..write('projectJson: $projectJson, ')
+          ..write('updatedAt: $updatedAt, ')
           ..write('rowid: $rowid')
           ..write(')'))
         .toString();
@@ -1903,6 +1955,7 @@ typedef $$StickersTableCreateCompanionBuilder = StickersCompanion Function({
   Value<String?> accessibilityText,
   required int sortOrder,
   Value<String?> projectJson,
+  Value<DateTime?> updatedAt,
   Value<int> rowid,
 });
 typedef $$StickersTableUpdateCompanionBuilder = StickersCompanion Function({
@@ -1913,6 +1966,7 @@ typedef $$StickersTableUpdateCompanionBuilder = StickersCompanion Function({
   Value<String?> accessibilityText,
   Value<int> sortOrder,
   Value<String?> projectJson,
+  Value<DateTime?> updatedAt,
   Value<int> rowid,
 });
 
@@ -1975,6 +2029,11 @@ class $$StickersTableFilterComposer
 
   ColumnFilters<String> get projectJson => $composableBuilder(
     column: $table.projectJson,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<DateTime> get updatedAt => $composableBuilder(
+    column: $table.updatedAt,
     builder: (column) => ColumnFilters(column),
   );
 
@@ -2041,6 +2100,11 @@ class $$StickersTableOrderingComposer
     builder: (column) => ColumnOrderings(column),
   );
 
+  ColumnOrderings<DateTime> get updatedAt => $composableBuilder(
+    column: $table.updatedAt,
+    builder: (column) => ColumnOrderings(column),
+  );
+
   $$StickerPacksTableOrderingComposer get packIdentifier {
     final $$StickerPacksTableOrderingComposer composer = $composerBuilder(
       composer: this,
@@ -2095,6 +2159,9 @@ class $$StickersTableAnnotationComposer
     column: $table.projectJson,
     builder: (column) => column,
   );
+
+  GeneratedColumn<DateTime> get updatedAt =>
+      $composableBuilder(column: $table.updatedAt, builder: (column) => column);
 
   $$StickerPacksTableAnnotationComposer get packIdentifier {
     final $$StickerPacksTableAnnotationComposer composer = $composerBuilder(
@@ -2155,6 +2222,7 @@ class $$StickersTableTableManager
                 Value<String?> accessibilityText = const Value.absent(),
                 Value<int> sortOrder = const Value.absent(),
                 Value<String?> projectJson = const Value.absent(),
+                Value<DateTime?> updatedAt = const Value.absent(),
                 Value<int> rowid = const Value.absent(),
               }) => StickersCompanion(
                 id: id,
@@ -2164,6 +2232,7 @@ class $$StickersTableTableManager
                 accessibilityText: accessibilityText,
                 sortOrder: sortOrder,
                 projectJson: projectJson,
+                updatedAt: updatedAt,
                 rowid: rowid,
               ),
           createCompanionCallback:
@@ -2175,6 +2244,7 @@ class $$StickersTableTableManager
                 Value<String?> accessibilityText = const Value.absent(),
                 required int sortOrder,
                 Value<String?> projectJson = const Value.absent(),
+                Value<DateTime?> updatedAt = const Value.absent(),
                 Value<int> rowid = const Value.absent(),
               }) => StickersCompanion.insert(
                 id: id,
@@ -2184,6 +2254,7 @@ class $$StickersTableTableManager
                 accessibilityText: accessibilityText,
                 sortOrder: sortOrder,
                 projectJson: projectJson,
+                updatedAt: updatedAt,
                 rowid: rowid,
               ),
           withReferenceMapper: (p0) => p0

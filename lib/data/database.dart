@@ -60,6 +60,10 @@ class Stickers extends Table {
   IntColumn get sortOrder => integer()();
   TextColumn get projectJson => text().nullable()();
 
+  /// UTC instant the row was last written (see [PackDao]); UI image caches
+  /// use it to detect in-place file rewrites. Null for pre-v4 rows.
+  DateTimeColumn get updatedAt => dateTime().nullable()();
+
   @override
   Set<Column> get primaryKey => {id};
 }
@@ -77,7 +81,7 @@ class AppDatabase extends _$AppDatabase {
   }
 
   @override
-  int get schemaVersion => 3;
+  int get schemaVersion => 4;
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
@@ -97,6 +101,9 @@ class AppDatabase extends _$AppDatabase {
         );
         await migrator.addColumn(stickerPacks, stickerPacks.playStoreLink);
         await migrator.addColumn(stickerPacks, stickerPacks.iosAppStoreLink);
+      }
+      if (from < 4) {
+        await migrator.addColumn(stickers, stickers.updatedAt);
       }
     },
     beforeOpen: (details) async {
