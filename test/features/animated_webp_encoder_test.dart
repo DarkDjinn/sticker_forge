@@ -136,9 +136,9 @@ void main() {
   void setHandler(Future<Object?> Function(MethodCall call) handler) {
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(channel, (call) async {
-      calls.add(call);
-      return handler(call);
-    });
+          calls.add(call);
+          return handler(call);
+        });
   }
 
   /// Handler that returns [bytesByQuality] looked up by the 'quality' arg.
@@ -170,13 +170,7 @@ void main() {
     animation: true,
     extraChunks: [
       ..._animChunk(),
-      ..._anmfChunk(
-        x: 0,
-        y: 0,
-        width: width,
-        height: height,
-        durationMs: 100,
-      ),
+      ..._anmfChunk(x: 0, y: 0, width: width, height: height, durationMs: 100),
     ],
   );
   final oversized = Uint8List(maxBytes + 10);
@@ -238,10 +232,13 @@ void main() {
 
     final args = calls.single.arguments as Map;
     expect(calls.single.method, 'encodeAnimated');
-    expect(
-      args.keys.toSet(),
-      {'frames', 'width', 'height', 'durationsMs', 'quality'},
-    );
+    expect(args.keys.toSet(), {
+      'frames',
+      'width',
+      'height',
+      'durationsMs',
+      'quality',
+    });
     final sentFrames = args['frames'] as List;
     expect(sentFrames.length, 4);
     expect(listEquals(sentFrames[0] as Uint8List, pinnedFirstFrame), isTrue);
@@ -265,10 +262,7 @@ void main() {
 
     expect(result.quality, 35);
     expect(calls, hasLength(3));
-    expect(
-      calls.map((c) => c.arguments['quality']).toList(),
-      [70, 50, 35],
-    );
+    expect(calls.map((c) => c.arguments['quality']).toList(), [70, 50, 35]);
   });
 
   test(
@@ -332,8 +326,11 @@ void main() {
           maxBytes: maxBytes,
         ),
         throwsA(
-          isA<AnimatedWebpEncodeException>()
-              .having((e) => e.code, 'code', 'too_large'),
+          isA<AnimatedWebpEncodeException>().having(
+            (e) => e.code,
+            'code',
+            'too_large',
+          ),
         ),
       );
 
@@ -358,8 +355,11 @@ void main() {
           maxBytes: maxBytes,
         ),
         throwsA(
-          isA<AnimatedWebpEncodeException>()
-              .having((e) => e.code, 'code', 'too_large'),
+          isA<AnimatedWebpEncodeException>().having(
+            (e) => e.code,
+            'code',
+            'too_large',
+          ),
         ),
       );
 
@@ -384,8 +384,11 @@ void main() {
           maxBytes: maxBytes,
         ),
         throwsA(
-          isA<AnimatedWebpEncodeException>()
-              .having((e) => e.code, 'code', 'bad_input'),
+          isA<AnimatedWebpEncodeException>().having(
+            (e) => e.code,
+            'code',
+            'bad_input',
+          ),
         ),
       );
       expect(calls, isEmpty);
@@ -403,8 +406,11 @@ void main() {
           maxBytes: maxBytes,
         ),
         throwsA(
-          isA<AnimatedWebpEncodeException>()
-              .having((e) => e.code, 'code', 'bad_input'),
+          isA<AnimatedWebpEncodeException>().having(
+            (e) => e.code,
+            'code',
+            'bad_input',
+          ),
         ),
       );
       expect(calls, isEmpty);
@@ -422,8 +428,11 @@ void main() {
           maxBytes: maxBytes,
         ),
         throwsA(
-          isA<AnimatedWebpEncodeException>()
-              .having((e) => e.code, 'code', 'bad_input'),
+          isA<AnimatedWebpEncodeException>().having(
+            (e) => e.code,
+            'code',
+            'bad_input',
+          ),
         ),
       );
       expect(calls, isEmpty);
@@ -441,8 +450,11 @@ void main() {
           maxBytes: maxBytes,
         ),
         throwsA(
-          isA<AnimatedWebpEncodeException>()
-              .having((e) => e.code, 'code', 'bad_input'),
+          isA<AnimatedWebpEncodeException>().having(
+            (e) => e.code,
+            'code',
+            'bad_input',
+          ),
         ),
       );
       expect(calls, isEmpty);
@@ -462,8 +474,11 @@ void main() {
           maxBytes: maxBytes,
         ),
         throwsA(
-          isA<AnimatedWebpEncodeException>()
-              .having((e) => e.code, 'code', 'bad_input'),
+          isA<AnimatedWebpEncodeException>().having(
+            (e) => e.code,
+            'code',
+            'bad_input',
+          ),
         ),
       );
       expect(calls, isEmpty);
@@ -481,12 +496,73 @@ void main() {
           maxBytes: maxBytes,
         ),
         throwsA(
-          isA<AnimatedWebpEncodeException>()
-              .having((e) => e.code, 'code', 'bad_input'),
+          isA<AnimatedWebpEncodeException>().having(
+            (e) => e.code,
+            'code',
+            'bad_input',
+          ),
         ),
       );
       expect(calls, isEmpty);
     });
+
+    test('a frame shorter than 8 ms', () async {
+      setHandler((call) async => fittingAnimated);
+
+      await expectLater(
+        buildEncoder().encode(
+          framesOf(2),
+          width: width,
+          height: height,
+          durationsMs: const [8, 7],
+          maxBytes: maxBytes,
+        ),
+        throwsA(
+          isA<AnimatedWebpEncodeException>()
+              .having((e) => e.code, 'code', 'bad_input')
+              .having((e) => e.message, 'message', contains('8 ms')),
+        ),
+      );
+      expect(calls, isEmpty);
+    });
+
+    test('total duration over 10 seconds', () async {
+      setHandler((call) async => fittingAnimated);
+
+      await expectLater(
+        buildEncoder().encode(
+          framesOf(2),
+          width: width,
+          height: height,
+          durationsMs: const [5001, 5000],
+          maxBytes: maxBytes,
+        ),
+        throwsA(
+          isA<AnimatedWebpEncodeException>()
+              .having((e) => e.code, 'code', 'bad_input')
+              .having((e) => e.message, 'message', contains('10 seconds')),
+        ),
+      );
+      expect(calls, isEmpty);
+    });
+
+    test(
+      'total duration exactly 10 seconds with min frame ms proceeds',
+      () async {
+        setHandlerByQuality({70: fittingAnimated});
+
+        final result = await buildEncoder().encode(
+          framesOf(2),
+          width: width,
+          height: height,
+          durationsMs: const [5000, 5000],
+          maxBytes: maxBytes,
+        );
+
+        expect(result.quality, 70);
+        expect(calls, hasLength(1));
+      },
+    );
 
     test('empty quality ladder', () async {
       setHandler((call) async => fittingAnimated);
@@ -501,8 +577,11 @@ void main() {
           qualityLadder: const [],
         ),
         throwsA(
-          isA<AnimatedWebpEncodeException>()
-              .having((e) => e.code, 'code', 'bad_input'),
+          isA<AnimatedWebpEncodeException>().having(
+            (e) => e.code,
+            'code',
+            'bad_input',
+          ),
         ),
       );
       expect(calls, isEmpty);
@@ -528,8 +607,11 @@ void main() {
           maxBytes: maxBytes,
         ),
         throwsA(
-          isA<AnimatedWebpEncodeException>()
-              .having((e) => e.code, 'code', 'verify_failed'),
+          isA<AnimatedWebpEncodeException>().having(
+            (e) => e.code,
+            'code',
+            'verify_failed',
+          ),
         ),
       );
       expect(calls, hasLength(1));
@@ -558,11 +640,7 @@ void main() {
         throwsA(
           isA<AnimatedWebpEncodeException>()
               .having((e) => e.code, 'code', 'verify_failed')
-              .having(
-                (e) => e.message,
-                'message',
-                contains('complete image'),
-              ),
+              .having((e) => e.message, 'message', contains('complete image')),
         ),
       );
       expect(calls, hasLength(1));
@@ -586,8 +664,11 @@ void main() {
           maxBytes: maxBytes,
         ),
         throwsA(
-          isA<AnimatedWebpEncodeException>()
-              .having((e) => e.code, 'code', 'verify_failed'),
+          isA<AnimatedWebpEncodeException>().having(
+            (e) => e.code,
+            'code',
+            'verify_failed',
+          ),
         ),
       );
       expect(calls, hasLength(1));
@@ -624,29 +705,35 @@ void main() {
       expect(calls, hasLength(1));
     });
 
-    test('PlatformException(bad_input) from the channel maps to bad_input', () async {
-      setHandler(
-        (call) async => throw PlatformException(
-          code: 'bad_input',
-          message: 'native rejected the args',
-        ),
-      );
+    test(
+      'PlatformException(bad_input) from the channel maps to bad_input',
+      () async {
+        setHandler(
+          (call) async => throw PlatformException(
+            code: 'bad_input',
+            message: 'native rejected the args',
+          ),
+        );
 
-      await expectLater(
-        buildEncoder().encode(
-          framesOf(2),
-          width: width,
-          height: height,
-          durationsMs: const [100, 100],
-          maxBytes: maxBytes,
-        ),
-        throwsA(
-          isA<AnimatedWebpEncodeException>()
-              .having((e) => e.code, 'code', 'bad_input'),
-        ),
-      );
-      expect(calls, hasLength(1));
-    });
+        await expectLater(
+          buildEncoder().encode(
+            framesOf(2),
+            width: width,
+            height: height,
+            durationsMs: const [100, 100],
+            maxBytes: maxBytes,
+          ),
+          throwsA(
+            isA<AnimatedWebpEncodeException>().having(
+              (e) => e.code,
+              'code',
+              'bad_input',
+            ),
+          ),
+        );
+        expect(calls, hasLength(1));
+      },
+    );
 
     test('null channel result', () async {
       setHandler((call) async => null);
@@ -660,8 +747,11 @@ void main() {
           maxBytes: maxBytes,
         ),
         throwsA(
-          isA<AnimatedWebpEncodeException>()
-              .having((e) => e.code, 'code', 'encode_failed'),
+          isA<AnimatedWebpEncodeException>().having(
+            (e) => e.code,
+            'code',
+            'encode_failed',
+          ),
         ),
       );
       expect(calls, hasLength(1));

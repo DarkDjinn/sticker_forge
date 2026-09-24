@@ -7,7 +7,10 @@
 /// FileStorageService.saveStickerBytes → PackDao.upsertSticker (which owns
 /// the imageDataVersion bump). Tray icons are always static (spec):
 /// when the pack has none, the injected StickerImportService renders one
-/// from the source's first frame via generateTrayFromImage.
+/// from the source's first frame via renderTrayBytes — encoded BEFORE the
+/// sticker file/row are written, so a tray encode failure (the
+/// failure-prone step; everything after is plain I/O) leaves nothing
+/// persisted at all.
 library;
 
 // Constructor exposes public named params mapped onto private fields.
@@ -60,12 +63,12 @@ class AnimatedStickerImportService {
     required PackDao dao,
     required StickerImportService staticImport,
     VideoFrameExtractor? videoExtractor,
-  })  : _extractor = extractor,
-        _encoder = encoder,
-        _storage = storage,
-        _dao = dao,
-        _staticImport = staticImport,
-        _videoExtractor = videoExtractor;
+  }) : _extractor = extractor,
+       _encoder = encoder,
+       _storage = storage,
+       _dao = dao,
+       _staticImport = staticImport,
+       _videoExtractor = videoExtractor;
 
   /// Imports [imageBytes] into the animated pack as a new sticker appended
   /// at the end.
@@ -79,7 +82,9 @@ class AnimatedStickerImportService {
   ///   one.
   /// - When [autoGenerateTrayIfMissing] and the pack has an empty
   ///   trayImagePath, a STATIC 96x96 tray is generated from the source
-  ///   image (first frame) and persisted via updatePackMetadata.
+  ///   image (first frame) and persisted via updatePackMetadata. The tray
+  ///   is rendered and encoded BEFORE the sticker file/row are written, so
+  ///   a tray failure leaves nothing persisted.
   ///
   /// Throws [AnimatedStickerImportException] on any failure.
   Future<Sticker> importAnimatedImageAsSticker({
@@ -91,14 +96,18 @@ class AnimatedStickerImportService {
     final pack = await _loadAnimatedPackWithRoom(packIdentifier);
     final extracted = await _extract(imageBytes);
     final encoded = await _encode(extracted);
+
+    final needsTray = autoGenerateTrayIfMissing && pack.trayImagePath.isEmpty;
+    final trayBytes = needsTray ? await _renderTrayBytes(imageBytes) : null;
+
     final sticker = await _saveSticker(
       pack: pack,
       bytes: encoded.bytes,
       emojis: emojis,
     );
 
-    if (autoGenerateTrayIfMissing && pack.trayImagePath.isEmpty) {
-      await _generateAndPersistTray(pack.identifier, imageBytes);
+    if (trayBytes != null) {
+      await _persistTray(pack.identifier, trayBytes);
     }
 
     return sticker;
@@ -109,7 +118,8 @@ class AnimatedStickerImportService {
   ///
   /// Same pack rules as [importAnimatedImageAsSticker]. Frames come from
   /// [VideoFrameExtractor.extractFromPath]; tray, when missing, is rendered
-  /// from [VideoExtractResult.traySourceBytes].
+  /// from [VideoExtractResult.traySourceBytes] BEFORE the sticker file/row
+  /// are written, so a tray failure leaves nothing persisted.
   ///
   /// Throws [AnimatedStickerImportException] on any failure. When no
   /// video extractor is wired, the code is `unsupported`.
@@ -128,14 +138,20 @@ class AnimatedStickerImportService {
     final pack = await _loadAnimatedPackWithRoom(packIdentifier);
     final extracted = await _extractVideo(videoPath);
     final encoded = await _encode(extracted.animation);
+
+    final needsTray = autoGenerateTrayIfMissing && pack.trayImagePath.isEmpty;
+    final trayBytes = needsTray
+        ? await _renderTrayBytes(extracted.traySourceBytes)
+        : null;
+
     final sticker = await _saveSticker(
       pack: pack,
       bytes: encoded.bytes,
       emojis: emojis,
     );
 
-    if (autoGenerateTrayIfMissing && pack.trayImagePath.isEmpty) {
-      await _generateAndPersistTray(pack.identifier, extracted.traySourceBytes);
+    if (trayBytes != null) {
+      await _persistTray(pack.identifier, trayBytes);
     }
 
     return sticker;
@@ -230,22 +246,26 @@ class AnimatedStickerImportService {
 
   // --- Tray ----------------------------------------------------------------
 
-  /// Renders and persists a static tray from the source's first frame. A
-  /// tray failure is surfaced as a full import failure — an animated
-  /// sticker without a tray still leaves the pack invalid, so failing
-  /// loudly beats a silent skip (matches the static service's behavior).
-  Future<void> _generateAndPersistTray(
-    String packIdentifier,
-    Uint8List imageBytes,
-  ) async {
+  /// Renders + encodes a static 96x96 tray from the source's first frame
+  /// without saving or persisting anything. Called before the sticker
+  /// file/row exist: a tray failure is surfaced as a full import failure —
+  /// an animated sticker without a tray still leaves the pack invalid, so
+  /// failing loudly beats a silent skip (matches the static service's
+  /// behavior) — and with the encode done first, that failure leaves
+  /// nothing behind.
+  Future<Uint8List> _renderTrayBytes(Uint8List imageBytes) async {
     try {
-      final trayPath = await _staticImport.generateTrayFromImage(
-        packIdentifier: packIdentifier,
-        imageBytes: imageBytes,
-      );
-      await _dao.updatePackMetadata(packIdentifier, trayImagePath: trayPath);
+      return await _staticImport.renderTrayBytes(imageBytes: imageBytes);
     } on StickerImportException catch (e) {
       throw AnimatedStickerImportException(e.code, e.message);
     }
+  }
+
+  /// Saves already-rendered tray [bytes] and writes the resulting path onto
+  /// the pack row. Called only after the sticker file and row are
+  /// persisted, since everything from here on is plain I/O.
+  Future<void> _persistTray(String packIdentifier, Uint8List bytes) async {
+    final trayPath = await _storage.saveTrayBytes(packIdentifier, bytes);
+    await _dao.updatePackMetadata(packIdentifier, trayImagePath: trayPath);
   }
 }

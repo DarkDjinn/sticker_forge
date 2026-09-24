@@ -20,11 +20,11 @@ import '../../common/animated_image_bytes.dart';
 import '../../common/image_pick.dart';
 import '../../common/widgets/checkerboard.dart';
 import '../../common/widgets/pack_strip_preview.dart';
+import '../../common/widgets/stored_image.dart';
 import '../../domain/models.dart';
 import '../../domain/pack_validator.dart';
 import '../../domain/sticker_specs.dart';
 import '../export/animated_sticker_import_service.dart';
-import '../export/pack_share_service.dart';
 import '../export/sticker_import_service.dart';
 import '../whatsapp/providers.dart';
 import '../whatsapp/whatsapp_service.dart';
@@ -200,10 +200,15 @@ class _PackDetailView extends ConsumerWidget {
                             : _packStripTile(
                                 pack.trayImagePath,
                                 pack.identifier,
+                                version: pack.imageDataVersion,
                               ),
                         tiles: [
                           for (final sticker in pack.stickers)
-                            _packStripTile(sticker.filePath, sticker.id),
+                            _packStripTile(
+                              sticker.filePath,
+                              sticker.id,
+                              version: sticker.updatedAt,
+                            ),
                         ],
                       ),
                     if (report != null && report.issues.isNotEmpty)
@@ -300,15 +305,16 @@ class _PackDetailView extends ConsumerWidget {
 
   Future<void> _sharePack(BuildContext context, WidgetRef ref) async {
     try {
-      await PackShareService(
-        dao: ref.read(packDaoProvider),
-        storage: ref.read(fileStorageServiceProvider),
-      ).sharePack(pack.identifier);
-    } on UnimplementedError {
-      if (!context.mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Share is coming in a moment')),
-      );
+      await ref.read(packShareServiceProvider).sharePack(pack.identifier);
+    } catch (error) {
+      if (error is StateError || error is Exception) {
+        if (!context.mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text("Couldn't share this pack — try again")),
+        );
+        return;
+      }
+      rethrow;
     }
   }
 
@@ -723,7 +729,7 @@ class _PackDetailView extends ConsumerWidget {
       context: context,
       builder: (context) => const _RemoveConfirmDialog(),
     );
-    if (confirmed != true) return;
+    if (confirmed != true || !context.mounted) return;
 
     final dao = ref.read(packDaoProvider);
     final storage = ref.read(fileStorageServiceProvider);
@@ -755,14 +761,15 @@ class _PackDetailView extends ConsumerWidget {
 
 enum _PackMenuAction { duplicate, share, delete }
 
-Widget _packStripTile(String path, String seed) {
+Widget _packStripTile(String path, String seed, {required Object? version}) {
   return Padding(
     padding: const EdgeInsets.only(right: AppSpacing.x2),
     child: SizedBox(
       width: AppSpacing.x12,
       height: AppSpacing.x12,
-      child: Image.file(
-        File(path),
+      child: StoredImage(
+        path: path,
+        version: version,
         fit: BoxFit.cover,
         errorBuilder: (context, error, stackTrace) =>
             ColoredBox(color: Color(0xFF000000 | (seed.hashCode & 0x00FFFFFF))),
@@ -1044,8 +1051,9 @@ class _StickerSheetState extends ConsumerState<_StickerSheet> {
               child: Checkerboard(
                 child: Padding(
                   padding: const EdgeInsets.all(AppSpacing.x3),
-                  child: Image.file(
-                    File(widget.sticker.filePath),
+                  child: StoredImage(
+                    path: widget.sticker.filePath,
+                    version: widget.sticker.updatedAt,
                     fit: BoxFit.contain,
                     errorBuilder: (context, error, stackTrace) => Center(
                       child: Icon(

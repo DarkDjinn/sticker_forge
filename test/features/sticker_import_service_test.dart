@@ -89,11 +89,21 @@ Future<Uint8List> _opaquePng({required int width, required int height}) async {
 }
 
 /// Alpha byte of the pixel at ([x], [y]) in a tightly packed RGBA buffer.
-int _alphaAt(Uint8List rgba, {required int x, required int y, required int side}) {
+int _alphaAt(
+  Uint8List rgba, {
+  required int x,
+  required int y,
+  required int side,
+}) {
   return rgba[(y * side + x) * 4 + 3];
 }
 
-int _redAt(Uint8List rgba, {required int x, required int y, required int side}) {
+int _redAt(
+  Uint8List rgba, {
+  required int x,
+  required int y,
+  required int side,
+}) {
   return rgba[(y * side + x) * 4];
 }
 
@@ -115,9 +125,9 @@ void main() {
   void setEncoderResponse(Uint8List Function(MethodCall call) respond) {
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(channel, (call) async {
-      encodeCalls.add(call);
-      return respond(call);
-    });
+          encodeCalls.add(call);
+          return respond(call);
+        });
   }
 
   /// The default fake encoder: a valid WebP at exactly the requested size, so
@@ -145,6 +155,7 @@ void main() {
   Future<void> createPack({
     String identifier = packId,
     String trayImagePath = '',
+    bool isAnimated = false,
     List<Sticker> stickers = const [],
   }) {
     final now = DateTime.utc(2026, 1, 1, 12);
@@ -154,7 +165,7 @@ void main() {
         name: 'My Pack',
         publisher: 'Me',
         trayImagePath: trayImagePath,
-        isAnimated: false,
+        isAnimated: isAnimated,
         imageDataVersion: 1,
         createdAt: now,
         updatedAt: now,
@@ -213,126 +224,138 @@ void main() {
       expect(File(pack.trayImagePath).existsSync(), isTrue);
     });
 
-    test('encodes the sticker at 512 and the tray at 96 with the spec caps', () async {
-      await createPack();
+    test(
+      'encodes the sticker at 512 and the tray at 96 with the spec caps',
+      () async {
+        await createPack();
 
-      await service.importImageAsSticker(
-        packIdentifier: packId,
-        imageBytes: await _opaquePng(width: 64, height: 64),
-      );
+        await service.importImageAsSticker(
+          packIdentifier: packId,
+          imageBytes: await _opaquePng(width: 64, height: 64),
+        );
 
-      final sides = encodeCalls
-          .map((call) => (call.arguments as Map)['width'] as int)
-          .toSet();
-      expect(sides, {StickerSpecs.stickerSidePx, StickerSpecs.traySidePx});
+        final sides = encodeCalls
+            .map((call) => (call.arguments as Map)['width'] as int)
+            .toSet();
+        expect(sides, {StickerSpecs.stickerSidePx, StickerSpecs.traySidePx});
 
-      for (final call in encodeCalls) {
-        final args = call.arguments as Map;
-        expect(call.method, WebPEncoder.encodeMethod);
-        expect(args['height'], args['width']);
-        final side = args['width'] as int;
-        expect((args['rgba'] as Uint8List).length, side * side * 4);
-      }
-    });
+        for (final call in encodeCalls) {
+          final args = call.arguments as Map;
+          expect(call.method, WebPEncoder.encodeMethod);
+          expect(args['height'], args['width']);
+          final side = args['width'] as int;
+          expect((args['rgba'] as Uint8List).length, side * side * 4);
+        }
+      },
+    );
 
-    test('second import appends at sortOrder 1 and keeps the existing tray', () async {
-      await createPack();
-      final png = await _opaquePng(width: 64, height: 64);
+    test(
+      'second import appends at sortOrder 1 and keeps the existing tray',
+      () async {
+        await createPack();
+        final png = await _opaquePng(width: 64, height: 64);
 
-      final first = await service.importImageAsSticker(
-        packIdentifier: packId,
-        imageBytes: png,
-      );
-      final trayAfterFirst = (await dao.getPack(packId))!.trayImagePath;
-      encodeCalls.clear();
+        final first = await service.importImageAsSticker(
+          packIdentifier: packId,
+          imageBytes: png,
+        );
+        final trayAfterFirst = (await dao.getPack(packId))!.trayImagePath;
+        encodeCalls.clear();
 
-      final second = await service.importImageAsSticker(
-        packIdentifier: packId,
-        imageBytes: png,
-      );
+        final second = await service.importImageAsSticker(
+          packIdentifier: packId,
+          imageBytes: png,
+        );
 
-      expect(second.sortOrder, 1);
-      expect(second.id, isNot(first.id));
-      expect(second.filePath, isNot(first.filePath));
+        expect(second.sortOrder, 1);
+        expect(second.id, isNot(first.id));
+        expect(second.filePath, isNot(first.filePath));
 
-      final pack = await dao.getPack(packId);
-      expect(pack!.stickers, hasLength(2));
-      expect(pack.trayImagePath, trayAfterFirst);
-      // Only the sticker upsert bumps the version the second time around.
-      expect(pack.imageDataVersion, 4);
-      expect(
-        encodeCalls.map((call) => (call.arguments as Map)['width']).toList(),
-        [StickerSpecs.stickerSidePx],
-      );
-    });
+        final pack = await dao.getPack(packId);
+        expect(pack!.stickers, hasLength(2));
+        expect(pack.trayImagePath, trayAfterFirst);
+        // Only the sticker upsert bumps the version the second time around.
+        expect(pack.imageDataVersion, 4);
+        expect(
+          encodeCalls.map((call) => (call.arguments as Map)['width']).toList(),
+          [StickerSpecs.stickerSidePx],
+        );
+      },
+    );
 
-    test('autoGenerateTrayIfMissing: false leaves the tray untouched', () async {
-      await createPack();
+    test(
+      'autoGenerateTrayIfMissing: false leaves the tray untouched',
+      () async {
+        await createPack();
 
-      await service.importImageAsSticker(
-        packIdentifier: packId,
-        imageBytes: await _opaquePng(width: 64, height: 64),
-        autoGenerateTrayIfMissing: false,
-      );
+        await service.importImageAsSticker(
+          packIdentifier: packId,
+          imageBytes: await _opaquePng(width: 64, height: 64),
+          autoGenerateTrayIfMissing: false,
+        );
 
-      final pack = await dao.getPack(packId);
-      expect(pack!.trayImagePath, isEmpty);
-      expect(pack.imageDataVersion, 2);
-      expect(
-        Directory('${tempDir.path}/packs/$packId')
-            .listSync()
-            .where((entry) => entry.path.contains('tray')),
-        isEmpty,
-      );
-      expect(
-        encodeCalls.map((call) => (call.arguments as Map)['width']).toList(),
-        [StickerSpecs.stickerSidePx],
-      );
-    });
+        final pack = await dao.getPack(packId);
+        expect(pack!.trayImagePath, isEmpty);
+        expect(pack.imageDataVersion, 2);
+        expect(
+          Directory('${tempDir.path}/packs/$packId')
+              .listSync()
+              .where((entry) => entry.path.contains('tray')),
+          isEmpty,
+        );
+        expect(
+          encodeCalls.map((call) => (call.arguments as Map)['width']).toList(),
+          [StickerSpecs.stickerSidePx],
+        );
+      },
+    );
   });
 
   group('contain-fit', () {
-    test('letterboxes a 100x50 source: transparent bands, opaque center', () async {
-      await createPack();
+    test(
+      'letterboxes a 100x50 source: transparent bands, opaque center',
+      () async {
+        await createPack();
 
-      await service.importImageAsSticker(
-        packIdentifier: packId,
-        imageBytes: await _opaquePng(width: 100, height: 50),
-      );
+        await service.importImageAsSticker(
+          packIdentifier: packId,
+          imageBytes: await _opaquePng(width: 100, height: 50),
+        );
 
-      const side = StickerSpecs.stickerSidePx;
-      final rgba = rgbaSentForSide(side);
-      expect(rgba.length, side * side * 4);
+        const side = StickerSpecs.stickerSidePx;
+        final rgba = rgbaSentForSide(side);
+        expect(rgba.length, side * side * 4);
 
-      // Scale is 512/100, so the drawn image is 512x256 centered vertically:
-      // rows 0..127 and 384..511 stay transparent.
-      for (final y in [2, 40, 100, 120]) {
-        expect(
-          _alphaAt(rgba, x: side ~/ 2, y: y, side: side),
-          0,
-          reason: 'top letterbox row $y should be transparent',
-        );
-      }
-      for (final y in [392, 450, 509]) {
-        expect(
-          _alphaAt(rgba, x: side ~/ 2, y: y, side: side),
-          0,
-          reason: 'bottom letterbox row $y should be transparent',
-        );
-      }
-      for (final x in [4, 256, 507]) {
-        expect(
-          _alphaAt(rgba, x: x, y: side ~/ 2, side: side),
-          255,
-          reason: 'row through the center should be opaque at x=$x',
-        );
-        expect(
-          _redAt(rgba, x: x, y: side ~/ 2, side: side),
-          greaterThan(200),
-          reason: 'the source is red, so the center band should be red',
-        );
-      }
-    });
+        // Scale is 512/100, so the drawn image is 512x256 centered vertically:
+        // rows 0..127 and 384..511 stay transparent.
+        for (final y in [2, 40, 100, 120]) {
+          expect(
+            _alphaAt(rgba, x: side ~/ 2, y: y, side: side),
+            0,
+            reason: 'top letterbox row $y should be transparent',
+          );
+        }
+        for (final y in [392, 450, 509]) {
+          expect(
+            _alphaAt(rgba, x: side ~/ 2, y: y, side: side),
+            0,
+            reason: 'bottom letterbox row $y should be transparent',
+          );
+        }
+        for (final x in [4, 256, 507]) {
+          expect(
+            _alphaAt(rgba, x: x, y: side ~/ 2, side: side),
+            255,
+            reason: 'row through the center should be opaque at x=$x',
+          );
+          expect(
+            _redAt(rgba, x: x, y: side ~/ 2, side: side),
+            greaterThan(200),
+            reason: 'the source is red, so the center band should be red',
+          );
+        }
+      },
+    );
 
     test('a square source fills the canvas edge to edge', () async {
       await createPack();
@@ -344,7 +367,11 @@ void main() {
 
       const side = StickerSpecs.stickerSidePx;
       final rgba = rgbaSentForSide(side);
-      for (final point in [[4, 4], [256, 256], [507, 507]]) {
+      for (final point in [
+        [4, 4],
+        [256, 256],
+        [507, 507],
+      ]) {
         expect(
           _alphaAt(rgba, x: point[0], y: point[1], side: side),
           255,
@@ -370,25 +397,31 @@ void main() {
   });
 
   group('failures', () {
-    test("garbage bytes throw 'unreadable_image' and persist nothing", () async {
-      await createPack();
+    test(
+      "garbage bytes throw 'unreadable_image' and persist nothing",
+      () async {
+        await createPack();
 
-      await expectLater(
-        service.importImageAsSticker(
-          packIdentifier: packId,
-          imageBytes: Uint8List.fromList([1, 2, 3, 4, 5, 6, 7, 8]),
-        ),
-        throwsA(
-          isA<StickerImportException>()
-              .having((e) => e.code, 'code', 'unreadable_image'),
-        ),
-      );
+        await expectLater(
+          service.importImageAsSticker(
+            packIdentifier: packId,
+            imageBytes: Uint8List.fromList([1, 2, 3, 4, 5, 6, 7, 8]),
+          ),
+          throwsA(
+            isA<StickerImportException>().having(
+              (e) => e.code,
+              'code',
+              'unreadable_image',
+            ),
+          ),
+        );
 
-      final pack = await dao.getPack(packId);
-      expect(pack!.stickers, isEmpty);
-      expect(pack.imageDataVersion, 1);
-      expect(encodeCalls, isEmpty);
-    });
+        final pack = await dao.getPack(packId);
+        expect(pack!.stickers, isEmpty);
+        expect(pack.imageDataVersion, 1);
+        expect(encodeCalls, isEmpty);
+      },
+    );
 
     test("empty bytes throw 'unreadable_image'", () async {
       await createPack();
@@ -399,8 +432,11 @@ void main() {
           imageBytes: Uint8List(0),
         ),
         throwsA(
-          isA<StickerImportException>()
-              .having((e) => e.code, 'code', 'unreadable_image'),
+          isA<StickerImportException>().having(
+            (e) => e.code,
+            'code',
+            'unreadable_image',
+          ),
         ),
       );
     });
@@ -412,8 +448,11 @@ void main() {
           imageBytes: await _opaquePng(width: 64, height: 64),
         ),
         throwsA(
-          isA<StickerImportException>()
-              .having((e) => e.code, 'code', 'pack_missing'),
+          isA<StickerImportException>().having(
+            (e) => e.code,
+            'code',
+            'pack_missing',
+          ),
         ),
       );
       expect(encodeCalls, isEmpty);
@@ -452,27 +491,33 @@ void main() {
       expect((await dao.getPack(packId))!.stickers, hasLength(30));
     });
 
-    test("an oversized encode at every quality passes 'too_large' through", () async {
-      await createPack();
-      final oversized = Uint8List(StickerSpecs.maxStaticStickerBytes + 1);
-      setEncoderResponse((call) => oversized);
+    test(
+      "an oversized encode at every quality passes 'too_large' through",
+      () async {
+        await createPack();
+        final oversized = Uint8List(StickerSpecs.maxStaticStickerBytes + 1);
+        setEncoderResponse((call) => oversized);
 
-      await expectLater(
-        service.importImageAsSticker(
-          packIdentifier: packId,
-          imageBytes: await _opaquePng(width: 64, height: 64),
-        ),
-        throwsA(
-          isA<StickerImportException>()
-              .having((e) => e.code, 'code', 'too_large'),
-        ),
-      );
+        await expectLater(
+          service.importImageAsSticker(
+            packIdentifier: packId,
+            imageBytes: await _opaquePng(width: 64, height: 64),
+          ),
+          throwsA(
+            isA<StickerImportException>().having(
+              (e) => e.code,
+              'code',
+              'too_large',
+            ),
+          ),
+        );
 
-      expect(encodeCalls, hasLength(WebPEncoder.defaultQualityLadder.length));
-      final pack = await dao.getPack(packId);
-      expect(pack!.stickers, isEmpty);
-      expect(pack.imageDataVersion, 1);
-    });
+        expect(encodeCalls, hasLength(WebPEncoder.defaultQualityLadder.length));
+        final pack = await dao.getPack(packId);
+        expect(pack!.stickers, isEmpty);
+        expect(pack.imageDataVersion, 1);
+      },
+    );
 
     test("a wrong-sized encode passes 'verify_failed' through", () async {
       await createPack();
@@ -484,34 +529,110 @@ void main() {
           imageBytes: await _opaquePng(width: 64, height: 64),
         ),
         throwsA(
-          isA<StickerImportException>()
-              .having((e) => e.code, 'code', 'verify_failed'),
+          isA<StickerImportException>().having(
+            (e) => e.code,
+            'code',
+            'verify_failed',
+          ),
         ),
       );
       expect((await dao.getPack(packId))!.stickers, isEmpty);
     });
-  });
 
-  group('generateTrayFromImage', () {
-    test('writes a 96x96 tray and returns its path without touching the pack', () async {
+    test('a tray-only encode failure throws before any sticker file or row '
+        'exists', () async {
       await createPack();
+      // Succeeds at the sticker size, but the tray-sized encode is always
+      // oversized — this only distinguishes the fixed ordering (tray
+      // encoded first) from the old one (sticker persisted first).
+      setEncoderResponse((call) {
+        final args = call.arguments as Map;
+        final width = args['width'] as int;
+        if (width == StickerSpecs.traySidePx) {
+          return Uint8List(StickerSpecs.maxTrayBytes + 1);
+        }
+        return _buildVp8x(width: width, height: args['height'] as int);
+      });
 
-      final path = await service.generateTrayFromImage(
-        packIdentifier: packId,
-        imageBytes: await _opaquePng(width: 64, height: 64),
-      );
-
-      expect(path.endsWith('tray.webp'), isTrue);
-      expect(File(path).existsSync(), isTrue);
-      expect(
-        encodeCalls.map((call) => (call.arguments as Map)['width']).toList(),
-        [StickerSpecs.traySidePx],
+      await expectLater(
+        service.importImageAsSticker(
+          packIdentifier: packId,
+          imageBytes: await _opaquePng(width: 64, height: 64),
+        ),
+        throwsA(
+          isA<StickerImportException>().having(
+            (e) => e.code,
+            'code',
+            'too_large',
+          ),
+        ),
       );
 
       final pack = await dao.getPack(packId);
-      expect(pack!.trayImagePath, isEmpty);
+      expect(pack!.stickers, isEmpty);
+      expect(pack.trayImagePath, isEmpty);
       expect(pack.imageDataVersion, 1);
+      // No pack directory was ever created — the tray failed before the
+      // sticker file, the sticker row, or the tray file were written.
+      expect(Directory('${tempDir.path}/packs/$packId').existsSync(), isFalse);
+      // Only the tray-sized encode ran; the sticker-sized encode never
+      // started because the tray — the failure-prone step — goes first.
+      expect(
+        encodeCalls.map((call) => (call.arguments as Map)['width']).toSet(),
+        {StickerSpecs.traySidePx},
+      );
     });
+
+    test(
+      "an animated pack throws 'pack_is_animated' before decoding",
+      () async {
+        await createPack(isAnimated: true);
+
+        await expectLater(
+          service.importImageAsSticker(
+            packIdentifier: packId,
+            imageBytes: await _opaquePng(width: 64, height: 64),
+          ),
+          throwsA(
+            isA<StickerImportException>()
+                .having((e) => e.code, 'code', 'pack_is_animated')
+                .having(
+                  (e) => e.message,
+                  'message',
+                  'This pack holds animated stickers — still images need a '
+                      'still pack',
+                ),
+          ),
+        );
+        expect(encodeCalls, isEmpty);
+        expect((await dao.getPack(packId))!.stickers, isEmpty);
+      },
+    );
+  });
+
+  group('generateTrayFromImage', () {
+    test(
+      'writes a 96x96 tray and returns its path without touching the pack',
+      () async {
+        await createPack();
+
+        final path = await service.generateTrayFromImage(
+          packIdentifier: packId,
+          imageBytes: await _opaquePng(width: 64, height: 64),
+        );
+
+        expect(path.endsWith('tray.webp'), isTrue);
+        expect(File(path).existsSync(), isTrue);
+        expect(
+          encodeCalls.map((call) => (call.arguments as Map)['width']).toList(),
+          [StickerSpecs.traySidePx],
+        );
+
+        final pack = await dao.getPack(packId);
+        expect(pack!.trayImagePath, isEmpty);
+        expect(pack.imageDataVersion, 1);
+      },
+    );
 
     test("garbage bytes throw 'unreadable_image'", () async {
       await expectLater(
@@ -520,8 +641,11 @@ void main() {
           imageBytes: Uint8List.fromList([9, 9, 9]),
         ),
         throwsA(
-          isA<StickerImportException>()
-              .having((e) => e.code, 'code', 'unreadable_image'),
+          isA<StickerImportException>().having(
+            (e) => e.code,
+            'code',
+            'unreadable_image',
+          ),
         ),
       );
     });

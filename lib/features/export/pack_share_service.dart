@@ -42,15 +42,24 @@ class PackShareService {
 
     for (final sticker in pack.stickers) {
       final bytes = await storage.readBytes(sticker.filePath);
-      archive.addFile(
-        ArchiveFile('${sticker.id}.webp', bytes.length, bytes),
-      );
+      archive.addFile(ArchiveFile('${sticker.id}.webp', bytes.length, bytes));
     }
 
     final zipBytes = ZipEncoder().encode(archive);
-    final zipPath = p.join(Directory.systemTemp.path, '$identifier.zip');
-    await File(zipPath).writeAsBytes(zipBytes, flush: true);
-    await _share(zipPath);
+    final shareDir = await Directory.systemTemp.createTemp(
+      'sticker_forge_share_',
+    );
+    try {
+      final zipPath = p.join(shareDir.path, '$identifier.zip');
+      await File(zipPath).writeAsBytes(zipBytes, flush: true);
+      await _share(zipPath);
+    } finally {
+      try {
+        if (shareDir.existsSync()) {
+          shareDir.deleteSync(recursive: true);
+        }
+      } catch (_) {}
+    }
   }
 
   static String _trayEntryName(String trayPath) {
@@ -60,8 +69,6 @@ class PackShareService {
   }
 
   static Future<void> _shareViaSystem(String zipPath) async {
-    await SharePlus.instance.share(
-      ShareParams(files: [XFile(zipPath)]),
-    );
+    await SharePlus.instance.share(ShareParams(files: [XFile(zipPath)]));
   }
 }

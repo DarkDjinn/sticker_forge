@@ -39,14 +39,15 @@ void main() {
   void setHandler(Future<Object?> Function(MethodCall call) handler) {
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(channel, (call) async {
-      calls.add(call);
-      return handler(call);
-    });
+          calls.add(call);
+          return handler(call);
+        });
   }
 
   StickerPack buildPack({
     required String trayImagePath,
     required List<Sticker> stickers,
+    bool isAnimated = false,
   }) {
     final now = DateTime.utc(2026, 1, 1, 12);
     return StickerPack(
@@ -54,7 +55,7 @@ void main() {
       name: 'My Pack',
       publisher: 'Me',
       trayImagePath: trayImagePath,
-      isAnimated: false,
+      isAnimated: isAnimated,
       imageDataVersion: 1,
       createdAt: now,
       updatedAt: now,
@@ -108,13 +109,16 @@ void main() {
       expect(calls.single.arguments['target'], 'whatsapp');
     });
 
-    test('WhatsAppTarget.whatsappBusiness maps to "whatsapp_business"', () async {
-      setHandler((call) async => true);
+    test(
+      'WhatsAppTarget.whatsappBusiness maps to "whatsapp_business"',
+      () async {
+        setHandler((call) async => true);
 
-      await service.isInstalled(WhatsAppTarget.whatsappBusiness);
+        await service.isInstalled(WhatsAppTarget.whatsappBusiness);
 
-      expect(calls.single.arguments['target'], 'whatsapp_business');
-    });
+        expect(calls.single.arguments['target'], 'whatsapp_business');
+      },
+    );
   });
 
   group('isInstalled', () {
@@ -228,73 +232,103 @@ void main() {
       expect(result.message, 'user backed out');
     });
 
-    test('error status: throws WhatsAppException(bridge_error, message)', () async {
-      await dao.createPack(buildPack(trayImagePath: '', stickers: const []));
-      setHandler(
-        (call) async => {'status': 'error', 'message': 'validation failed'},
-      );
+    test(
+      'error status: throws WhatsAppException(bridge_error, message)',
+      () async {
+        await dao.createPack(buildPack(trayImagePath: '', stickers: const []));
+        setHandler(
+          (call) async => {'status': 'error', 'message': 'validation failed'},
+        );
 
-      await expectLater(
-        service.addPack(packId, WhatsAppTarget.whatsapp),
-        throwsA(
-          isA<WhatsAppException>()
-              .having((e) => e.code, 'code', 'bridge_error')
-              .having((e) => e.message, 'message', 'validation failed'),
-        ),
-      );
-    });
-
-    test('error status without message: falls back to the frozen copy', () async {
-      await dao.createPack(buildPack(trayImagePath: '', stickers: const []));
-      setHandler((call) async => {'status': 'error'});
-
-      await expectLater(
-        service.addPack(packId, WhatsAppTarget.whatsapp),
-        throwsA(
-          isA<WhatsAppException>().having(
-            (e) => e.message,
-            'message',
-            "Couldn't hand the pack to WhatsApp — try again",
+        await expectLater(
+          service.addPack(packId, WhatsAppTarget.whatsapp),
+          throwsA(
+            isA<WhatsAppException>()
+                .having((e) => e.code, 'code', 'bridge_error')
+                .having((e) => e.message, 'message', 'validation failed'),
           ),
-        ),
-      );
-    });
+        );
+      },
+    );
 
-    test('PlatformException with a frozen code passes the code through', () async {
+    test(
+      'error status without message: falls back to the frozen copy',
+      () async {
+        await dao.createPack(buildPack(trayImagePath: '', stickers: const []));
+        setHandler((call) async => {'status': 'error'});
+
+        await expectLater(
+          service.addPack(packId, WhatsAppTarget.whatsapp),
+          throwsA(
+            isA<WhatsAppException>().having(
+              (e) => e.message,
+              'message',
+              "Couldn't hand the pack to WhatsApp — try again",
+            ),
+          ),
+        );
+      },
+    );
+
+    test(
+      'PlatformException with a frozen code passes the code through',
+      () async {
+        await dao.createPack(buildPack(trayImagePath: '', stickers: const []));
+        setHandler(
+          (call) async => throw PlatformException(
+            code: 'activity_not_found',
+            message: 'no whatsapp activity',
+          ),
+        );
+
+        await expectLater(
+          service.addPack(packId, WhatsAppTarget.whatsapp),
+          throwsA(
+            isA<WhatsAppException>()
+                .having((e) => e.code, 'code', 'activity_not_found')
+                .having((e) => e.message, 'message', 'no whatsapp activity'),
+          ),
+        );
+      },
+    );
+
+    test('PlatformException bad_args passes the code through', () async {
       await dao.createPack(buildPack(trayImagePath: '', stickers: const []));
       setHandler(
-        (call) async => throw PlatformException(
-          code: 'activity_not_found',
-          message: 'no whatsapp activity',
-        ),
+        (call) async => throw PlatformException(code: 'bad_args', message: 'x'),
       );
 
       await expectLater(
         service.addPack(packId, WhatsAppTarget.whatsapp),
         throwsA(
           isA<WhatsAppException>()
-              .having((e) => e.code, 'code', 'activity_not_found')
-              .having((e) => e.message, 'message', 'no whatsapp activity'),
+              .having((e) => e.code, 'code', 'bad_args')
+              .having((e) => e.message, 'message', 'x'),
         ),
       );
     });
 
-    test('PlatformException with an unknown code maps to bridge_error', () async {
-      await dao.createPack(buildPack(trayImagePath: '', stickers: const []));
-      setHandler(
-        (call) async =>
-            throw PlatformException(code: 'weird_native_code', message: 'huh'),
-      );
+    test(
+      'PlatformException with an unknown code maps to bridge_error',
+      () async {
+        await dao.createPack(buildPack(trayImagePath: '', stickers: const []));
+        setHandler(
+          (call) async => throw PlatformException(
+            code: 'weird_native_code',
+            message: 'huh',
+          ),
+        );
 
-      await expectLater(
-        service.addPack(packId, WhatsAppTarget.whatsapp),
-        throwsA(
-          isA<WhatsAppException>()
-              .having((e) => e.code, 'code', 'bridge_error')
-              .having((e) => e.message, 'message', 'huh'),
-        ),
-      );
-    });
+        await expectLater(
+          service.addPack(packId, WhatsAppTarget.whatsapp),
+          throwsA(
+            isA<WhatsAppException>()
+                .having((e) => e.code, 'code', 'bridge_error')
+                .having((e) => e.message, 'message', 'huh'),
+          ),
+        );
+      },
+    );
 
     test('MissingPluginException maps to not_installed', () async {
       await dao.createPack(buildPack(trayImagePath: '', stickers: const []));
@@ -334,50 +368,82 @@ void main() {
   });
 
   group('buildIosPayload', () {
-    test('builds the pasteboard structure with base64-round-tripped bytes', () async {
-      final trayBytes = Uint8List.fromList([10, 20, 30, 40]);
-      final stickerABytes = Uint8List.fromList([1, 2, 3]);
-      final stickerBBytes = Uint8List.fromList([4, 5, 6, 7]);
+    test(
+      'builds the pasteboard structure with base64-round-tripped bytes',
+      () async {
+        final trayBytes = Uint8List.fromList([10, 20, 30, 40]);
+        final stickerABytes = Uint8List.fromList([1, 2, 3]);
+        final stickerBBytes = Uint8List.fromList([4, 5, 6, 7]);
+        final trayPath = await storage.saveTrayBytes(packId, trayBytes);
+        final stickerA = await writeSticker(
+          'a',
+          sortOrder: 0,
+          emojis: const ['🙂'],
+          bytes: stickerABytes,
+        );
+        final stickerB = await writeSticker(
+          'b',
+          sortOrder: 1,
+          emojis: const ['😀', '🎉'],
+          bytes: stickerBBytes,
+        );
+        final pack = buildPack(
+          trayImagePath: trayPath,
+          stickers: [stickerA, stickerB],
+        );
+
+        final payload = await service.buildIosPayload(pack);
+
+        expect(payload['identifier'], packId);
+        expect(payload['name'], 'My Pack');
+        expect(payload['publisher'], 'Me');
+        expect(payload['tray_image'], base64Encode(trayBytes));
+
+        final stickers = payload['stickers'] as List;
+        expect(stickers, hasLength(2));
+        expect(stickers[0], {
+          'image_data': base64Encode(stickerABytes),
+          'emojis': const ['🙂'],
+          'accessibility_text': '',
+        });
+        expect(stickers[1], {
+          'image_data': base64Encode(stickerBBytes),
+          'emojis': const ['😀', '🎉'],
+          'accessibility_text': '',
+        });
+
+        // Round-trip sanity: decoding the base64 gets the original bytes back.
+        expect(base64Decode(payload['tray_image'] as String), trayBytes);
+        expect(payload['animated_sticker_pack'], isFalse);
+      },
+    );
+
+    test('animated pack sets animated_sticker_pack to true', () async {
+      final trayBytes = Uint8List.fromList([10, 20]);
       final trayPath = await storage.saveTrayBytes(packId, trayBytes);
-      final stickerA = await writeSticker(
-        'a',
-        sortOrder: 0,
-        emojis: const ['🙂'],
-        bytes: stickerABytes,
-      );
-      final stickerB = await writeSticker(
-        'b',
-        sortOrder: 1,
-        emojis: const ['😀', '🎉'],
-        bytes: stickerBBytes,
-      );
       final pack = buildPack(
         trayImagePath: trayPath,
-        stickers: [stickerA, stickerB],
+        stickers: const [],
+        isAnimated: true,
       );
 
       final payload = await service.buildIosPayload(pack);
 
-      expect(payload['identifier'], packId);
-      expect(payload['name'], 'My Pack');
-      expect(payload['publisher'], 'Me');
-      expect(payload['tray_image'], base64Encode(trayBytes));
+      expect(payload['animated_sticker_pack'], isTrue);
+    });
 
-      final stickers = payload['stickers'] as List;
-      expect(stickers, hasLength(2));
-      expect(stickers[0], {
-        'image_data': base64Encode(stickerABytes),
-        'emojis': const ['🙂'],
-        'accessibility_text': '',
-      });
-      expect(stickers[1], {
-        'image_data': base64Encode(stickerBBytes),
-        'emojis': const ['😀', '🎉'],
-        'accessibility_text': '',
-      });
+    test('static pack sets animated_sticker_pack to false', () async {
+      final trayBytes = Uint8List.fromList([10, 20]);
+      final trayPath = await storage.saveTrayBytes(packId, trayBytes);
+      final pack = buildPack(
+        trayImagePath: trayPath,
+        stickers: const [],
+        isAnimated: false,
+      );
 
-      // Round-trip sanity: decoding the base64 gets the original bytes back.
-      expect(base64Decode(payload['tray_image'] as String), trayBytes);
+      final payload = await service.buildIosPayload(pack);
+
+      expect(payload['animated_sticker_pack'], isFalse);
     });
 
     test('a missing file throws the frozen read-failure message', () async {

@@ -29,10 +29,10 @@ class AnimatedEditorExportService {
     required AnimatedWebPEncoder encoder,
     required FileStorageService storage,
     required PackDao dao,
-  })  : _staticExport = staticExport,
-        _encoder = encoder,
-        _storage = storage,
-        _dao = dao;
+  }) : _staticExport = staticExport,
+       _encoder = encoder,
+       _storage = storage,
+       _dao = dao;
 
   final EditorExportService _staticExport;
   final AnimatedWebPEncoder _encoder;
@@ -45,6 +45,7 @@ class AnimatedEditorExportService {
   /// overwrites the same sticker file, upserts the full [project.encode]
   /// as [projectJson].
   /// Keeps emojis / a11y / sortOrder. Does not regenerate the tray.
+  /// Returns the sticker as persisted (including DAO-stamped updatedAt).
   Future<Sticker> renderAndSave({
     required String packIdentifier,
     required String stickerId,
@@ -108,6 +109,12 @@ class AnimatedEditorExportService {
       projectJson: project.encode(),
     );
     await _dao.upsertSticker(packIdentifier, updated);
-    return updated;
+    // Re-read so callers get DAO-stamped updatedAt (image cache keys on it;
+    // the on-disk sticker path is stable across saves).
+    final persisted = await _dao.getPack(packIdentifier);
+    final stored = persisted?.stickers
+        .where((s) => s.id == stickerId)
+        .firstOrNull;
+    return stored ?? updated;
   }
 }

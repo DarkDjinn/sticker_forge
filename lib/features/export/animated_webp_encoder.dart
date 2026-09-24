@@ -97,8 +97,8 @@ class AnimatedWebPEncoder {
   AnimatedWebPEncoder({
     MethodChannel channel = const MethodChannel(channelName),
     AssetInspector inspector = const AssetInspector(),
-  })  : _channel = channel,
-        _inspector = inspector;
+  }) : _channel = channel,
+       _inspector = inspector;
 
   /// Encodes [frames] (straight-alpha RGBA, [width] x [height] each) with
   /// per-frame [durationsMs] into an animated WebP no larger than
@@ -128,11 +128,7 @@ class AnimatedWebPEncoder {
     // Pin frame 0 so libwebp cannot crop the first ANMF. Remaining frames
     // stay unmodified (same instances). Halving keeps index 0 first.
     final pinnedFrames = <Uint8List>[
-      pinFirstAnimatedFrameToCanvas(
-        frames.first,
-        width: width,
-        height: height,
-      ),
+      pinFirstAnimatedFrameToCanvas(frames.first, width: width, height: height),
       ...frames.skip(1),
     ];
 
@@ -214,14 +210,23 @@ class AnimatedWebPEncoder {
         );
       }
     }
+    var totalDurationMs = 0;
     for (final duration in durationsMs) {
-      if (duration <= 0) {
-        throw const AnimatedWebpEncodeException(
+      if (duration < StickerSpecs.minAnimationFrameMs) {
+        throw AnimatedWebpEncodeException(
           'bad_input',
-          'Frame durations must be positive — check the extracted '
-              'animation timing',
+          'A frame is shorter than ${StickerSpecs.minAnimationFrameMs} ms — '
+              'slow the animation down',
         );
       }
+      totalDurationMs += duration;
+    }
+    if (totalDurationMs > StickerSpecs.maxAnimationTotalMs) {
+      throw AnimatedWebpEncodeException(
+        'bad_input',
+        'Animation is longer than '
+            '${StickerSpecs.maxAnimationTotalMs ~/ 1000} seconds — trim it',
+      );
     }
     if (qualityLadder.isEmpty) {
       throw const AnimatedWebpEncodeException(
@@ -244,7 +249,10 @@ class AnimatedWebPEncoder {
       }
       survivingDurations.add(duration);
     }
-    return _HalvedFrames(frames: survivingFrames, durationsMs: survivingDurations);
+    return _HalvedFrames(
+      frames: survivingFrames,
+      durationsMs: survivingDurations,
+    );
   }
 
   Future<Uint8List> _encodeAtQuality(
@@ -264,7 +272,9 @@ class AnimatedWebPEncoder {
         'quality': quality,
       });
     } on PlatformException catch (e) {
-      final code = e.code == 'bad_input' ? 'bad_input' : 'encode_failed';
+      final code = e.code == 'bad_input' || e.code == 'bad_args'
+          ? 'bad_input'
+          : 'encode_failed';
       throw AnimatedWebpEncodeException(
         code,
         e.message ??
@@ -283,11 +293,7 @@ class AnimatedWebPEncoder {
     return result;
   }
 
-  void _verify(
-    Uint8List bytes, {
-    required int width,
-    required int height,
-  }) {
+  void _verify(Uint8List bytes, {required int width, required int height}) {
     final StickerAssetInfo info;
     try {
       info = _inspector.inspect(bytes);

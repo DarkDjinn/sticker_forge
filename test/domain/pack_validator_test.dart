@@ -44,7 +44,8 @@ StickerPack makePack({
     imageDataVersion: 1,
     createdAt: _fixedTime,
     updatedAt: _fixedTime,
-    stickers: stickers ??
+    stickers:
+        stickers ??
         List.generate(stickerCount, (i) => makeSticker(id: 'sticker-$i')),
   );
 }
@@ -106,7 +107,8 @@ Map<String, StickerAssetInfo> makeStickerInfoMap(
   StickerAssetInfo Function(Sticker sticker)? infoFor,
 }) {
   return {
-    for (final s in pack.stickers) s.id: (infoFor?.call(s) ?? makeStickerAssetInfo()),
+    for (final s in pack.stickers)
+      s.id: (infoFor?.call(s) ?? makeStickerAssetInfo()),
   };
 }
 
@@ -119,10 +121,22 @@ void expectHasIssue(
   String? stickerId,
 }) {
   final matches = issues.where((i) => i.code == code).toList();
-  expect(matches, isNotEmpty, reason: 'expected $code to be present in $issues');
-  expect(matches.first.severity, severity, reason: '$code had unexpected severity');
+  expect(
+    matches,
+    isNotEmpty,
+    reason: 'expected $code to be present in $issues',
+  );
+  expect(
+    matches.first.severity,
+    severity,
+    reason: '$code had unexpected severity',
+  );
   if (stickerId != null) {
-    expect(matches.first.stickerId, stickerId, reason: '$code had unexpected stickerId');
+    expect(
+      matches.first.stickerId,
+      stickerId,
+      reason: '$code had unexpected stickerId',
+    );
   }
 }
 
@@ -413,6 +427,31 @@ void main() {
 
       expectHasIssue(report.issues, ValidationCode.trayAnimated);
     });
+
+    // ImageFormat only has webp/png today, so trayWrongFormat can never
+    // fire in practice — but the check exists for when the inspector grows
+    // more formats. These tests pin today's two formats as always-passing.
+    test('a PNG tray has no trayWrongFormat issue', () {
+      final pack = makePack();
+      final report = validator.validatePack(
+        pack,
+        trayInfo: makeTrayAssetInfo(format: ImageFormat.png),
+        stickerInfoById: makeStickerInfoMap(pack),
+      );
+
+      expectNoIssue(report.issues, ValidationCode.trayWrongFormat);
+    });
+
+    test('a WebP tray has no trayWrongFormat issue', () {
+      final pack = makePack();
+      final report = validator.validatePack(
+        pack,
+        trayInfo: makeTrayAssetInfo(format: ImageFormat.webp),
+        stickerInfoById: makeStickerInfoMap(pack),
+      );
+
+      expectNoIssue(report.issues, ValidationCode.trayWrongFormat);
+    });
   });
 
   group('per-sticker file presence', () {
@@ -460,28 +499,31 @@ void main() {
       );
     });
 
-    test('a sticker with wrong dimensions (511x512) is stickerWrongDimensions', () {
-      final pack = makePack();
-      final targetId = pack.stickers.first.id;
-      final infoById = makeStickerInfoMap(
-        pack,
-        infoFor: (s) => s.id == targetId
-            ? makeStickerAssetInfo(width: 511, height: 512)
-            : makeStickerAssetInfo(),
-      );
+    test(
+      'a sticker with wrong dimensions (511x512) is stickerWrongDimensions',
+      () {
+        final pack = makePack();
+        final targetId = pack.stickers.first.id;
+        final infoById = makeStickerInfoMap(
+          pack,
+          infoFor: (s) => s.id == targetId
+              ? makeStickerAssetInfo(width: 511, height: 512)
+              : makeStickerAssetInfo(),
+        );
 
-      final report = validator.validatePack(
-        pack,
-        trayInfo: makeTrayAssetInfo(),
-        stickerInfoById: infoById,
-      );
+        final report = validator.validatePack(
+          pack,
+          trayInfo: makeTrayAssetInfo(),
+          stickerInfoById: infoById,
+        );
 
-      expectHasIssue(
-        report.issues,
-        ValidationCode.stickerWrongDimensions,
-        stickerId: targetId,
-      );
-    });
+        expectHasIssue(
+          report.issues,
+          ValidationCode.stickerWrongDimensions,
+          stickerId: targetId,
+        );
+      },
+    );
 
     test('a static-pack sticker over 100 KB is stickerTooLarge', () {
       final pack = makePack(isAnimated: false);
@@ -489,7 +531,9 @@ void main() {
       final infoById = makeStickerInfoMap(
         pack,
         infoFor: (s) => s.id == targetId
-            ? makeStickerAssetInfo(sizeInBytes: StickerSpecs.maxStaticStickerBytes + 1)
+            ? makeStickerAssetInfo(
+                sizeInBytes: StickerSpecs.maxStaticStickerBytes + 1,
+              )
             : makeStickerAssetInfo(),
       );
 
@@ -506,24 +550,27 @@ void main() {
       );
     });
 
-    test('an animated-pack sticker just over 100 KB is fine (uses the 500 KB cap)', () {
-      final pack = makePack(isAnimated: true);
-      final infoById = makeStickerInfoMap(
-        pack,
-        infoFor: (_) => makeStickerAssetInfo(
-          isAnimated: true,
-          sizeInBytes: StickerSpecs.maxStaticStickerBytes + 1,
-        ),
-      );
+    test(
+      'an animated-pack sticker just over 100 KB is fine (uses the 500 KB cap)',
+      () {
+        final pack = makePack(isAnimated: true);
+        final infoById = makeStickerInfoMap(
+          pack,
+          infoFor: (_) => makeStickerAssetInfo(
+            isAnimated: true,
+            sizeInBytes: StickerSpecs.maxStaticStickerBytes + 1,
+          ),
+        );
 
-      final report = validator.validatePack(
-        pack,
-        trayInfo: makeTrayAssetInfo(),
-        stickerInfoById: infoById,
-      );
+        final report = validator.validatePack(
+          pack,
+          trayInfo: makeTrayAssetInfo(),
+          stickerInfoById: infoById,
+        );
 
-      expectNoIssue(report.issues, ValidationCode.stickerTooLarge);
-    });
+        expectNoIssue(report.issues, ValidationCode.stickerTooLarge);
+      },
+    );
 
     test('an animated-pack sticker over 500 KB is stickerTooLarge', () {
       final pack = makePack(isAnimated: true);
@@ -624,7 +671,8 @@ void main() {
       );
 
       expect(
-        report.issuesFor(targetId)
+        report
+            .issuesFor(targetId)
             .where((i) => i.code == ValidationCode.frameTooShort)
             .length,
         1,
@@ -639,9 +687,7 @@ void main() {
         infoFor: (s) => makeStickerAssetInfo(
           isAnimated: true,
           // 8 ms floor frame + filler summing to exactly 10 000 ms.
-          animation: makeAnimationInfo(
-            frameDurationsMs: const [8, 9992],
-          ),
+          animation: makeAnimationInfo(frameDurationsMs: const [8, 9992]),
         ),
       );
 
@@ -752,8 +798,10 @@ void main() {
       final pack = makePack(isAnimated: true);
       final infoById = makeStickerInfoMap(
         pack,
-        infoFor: (_) =>
-            makeStickerAssetInfo(isAnimated: true, animation: makeAnimationInfo()),
+        infoFor: (_) => makeStickerAssetInfo(
+          isAnimated: true,
+          animation: makeAnimationInfo(),
+        ),
       );
 
       final report = validator.validatePack(
@@ -784,6 +832,72 @@ void main() {
       expectNoIssue(report.issues, ValidationCode.frameTooShort);
       expectNoIssue(report.issues, ValidationCode.animationTooLong);
       expectNoIssue(report.issues, ValidationCode.firstFrameIncomplete);
+    });
+
+    test('an animated sticker whose frames could not be read is '
+        'animationUnreadable, and the pack is not installable', () {
+      final pack = makePack(isAnimated: true);
+      final targetId = pack.stickers.first.id;
+      final infoById = makeStickerInfoMap(
+        pack,
+        infoFor: (s) => s.id == targetId
+            ? makeStickerAssetInfo(isAnimated: true, animation: null)
+            : makeStickerAssetInfo(
+                isAnimated: true,
+                animation: makeAnimationInfo(),
+              ),
+      );
+
+      final report = validator.validatePack(
+        pack,
+        trayInfo: makeTrayAssetInfo(),
+        stickerInfoById: infoById,
+      );
+
+      expectHasIssue(
+        report.issues,
+        ValidationCode.animationUnreadable,
+        stickerId: targetId,
+      );
+      expect(report.isInstallable, isFalse);
+    });
+
+    test('an animated sticker with a valid AnimationInfo is not '
+        'animationUnreadable', () {
+      final pack = makePack(isAnimated: true);
+      final infoById = makeStickerInfoMap(
+        pack,
+        infoFor: (_) => makeStickerAssetInfo(
+          isAnimated: true,
+          animation: makeAnimationInfo(),
+        ),
+      );
+
+      final report = validator.validatePack(
+        pack,
+        trayInfo: makeTrayAssetInfo(),
+        stickerInfoById: infoById,
+      );
+
+      expectNoIssue(report.issues, ValidationCode.animationUnreadable);
+    });
+
+    test('a static sticker with no animation info is not animationUnreadable '
+        '(mismatch rules unchanged)', () {
+      final pack = makePack(isAnimated: false);
+      final infoById = makeStickerInfoMap(
+        pack,
+        infoFor: (_) =>
+            makeStickerAssetInfo(isAnimated: false, animation: null),
+      );
+
+      final report = validator.validatePack(
+        pack,
+        trayInfo: makeTrayAssetInfo(),
+        stickerInfoById: infoById,
+      );
+
+      expectNoIssue(report.issues, ValidationCode.animationUnreadable);
     });
 
     test('frame checks fire even for a static pack (an animated sticker '
@@ -825,11 +939,13 @@ void main() {
         id: 'sticker-0',
         emojis: const ['😀', '😁', '😂', '😃'],
       );
-      final pack = makePack(stickers: [
-        sticker,
-        makeSticker(id: 'sticker-1'),
-        makeSticker(id: 'sticker-2'),
-      ]);
+      final pack = makePack(
+        stickers: [
+          sticker,
+          makeSticker(id: 'sticker-1'),
+          makeSticker(id: 'sticker-2'),
+        ],
+      );
 
       final report = validator.validatePack(
         pack,
@@ -846,11 +962,13 @@ void main() {
 
     test('no emojis is a noEmojis warning', () {
       final sticker = makeSticker(id: 'sticker-0', emojis: const []);
-      final pack = makePack(stickers: [
-        sticker,
-        makeSticker(id: 'sticker-1'),
-        makeSticker(id: 'sticker-2'),
-      ]);
+      final pack = makePack(
+        stickers: [
+          sticker,
+          makeSticker(id: 'sticker-1'),
+          makeSticker(id: 'sticker-2'),
+        ],
+      );
 
       final report = validator.validatePack(
         pack,
@@ -869,12 +987,18 @@ void main() {
 
   group('accessibility text', () {
     test('126 chars fails in a static pack', () {
-      final sticker = makeSticker(id: 'sticker-0', accessibilityText: 'a' * 126);
-      final pack = makePack(isAnimated: false, stickers: [
-        sticker,
-        makeSticker(id: 'sticker-1'),
-        makeSticker(id: 'sticker-2'),
-      ]);
+      final sticker = makeSticker(
+        id: 'sticker-0',
+        accessibilityText: 'a' * 126,
+      );
+      final pack = makePack(
+        isAnimated: false,
+        stickers: [
+          sticker,
+          makeSticker(id: 'sticker-1'),
+          makeSticker(id: 'sticker-2'),
+        ],
+      );
 
       final report = validator.validatePack(
         pack,
@@ -890,13 +1014,22 @@ void main() {
     });
 
     test('126 chars passes in an animated pack', () {
-      final sticker = makeSticker(id: 'sticker-0', accessibilityText: 'a' * 126);
-      final pack = makePack(isAnimated: true, stickers: [
-        sticker,
-        makeSticker(id: 'sticker-1'),
-        makeSticker(id: 'sticker-2'),
-      ]);
-      final infoById = makeStickerInfoMap(pack, infoFor: (_) => makeStickerAssetInfo(isAnimated: true));
+      final sticker = makeSticker(
+        id: 'sticker-0',
+        accessibilityText: 'a' * 126,
+      );
+      final pack = makePack(
+        isAnimated: true,
+        stickers: [
+          sticker,
+          makeSticker(id: 'sticker-1'),
+          makeSticker(id: 'sticker-2'),
+        ],
+      );
+      final infoById = makeStickerInfoMap(
+        pack,
+        infoFor: (_) => makeStickerAssetInfo(isAnimated: true),
+      );
 
       final report = validator.validatePack(
         pack,
@@ -908,13 +1041,22 @@ void main() {
     });
 
     test('256 chars fails in an animated pack', () {
-      final sticker = makeSticker(id: 'sticker-0', accessibilityText: 'a' * 256);
-      final pack = makePack(isAnimated: true, stickers: [
-        sticker,
-        makeSticker(id: 'sticker-1'),
-        makeSticker(id: 'sticker-2'),
-      ]);
-      final infoById = makeStickerInfoMap(pack, infoFor: (_) => makeStickerAssetInfo(isAnimated: true));
+      final sticker = makeSticker(
+        id: 'sticker-0',
+        accessibilityText: 'a' * 256,
+      );
+      final pack = makePack(
+        isAnimated: true,
+        stickers: [
+          sticker,
+          makeSticker(id: 'sticker-1'),
+          makeSticker(id: 'sticker-2'),
+        ],
+      );
+      final infoById = makeStickerInfoMap(
+        pack,
+        infoFor: (_) => makeStickerAssetInfo(isAnimated: true),
+      );
 
       final report = validator.validatePack(
         pack,
@@ -935,7 +1077,8 @@ void main() {
       final identifier = 'a' * StickerSpecs.maxIdentifierLength; // 127
       final name = 'a' * StickerSpecs.maxNameLength; // 128
       final publisher = 'a' * StickerSpecs.maxPublisherLength; // 128
-      final accessibilityText = 'a' * StickerSpecs.maxAccessibilityTextStatic; // 125
+      final accessibilityText =
+          'a' * StickerSpecs.maxAccessibilityTextStatic; // 125
       final stickers = List.generate(
         3,
         (i) => makeSticker(
@@ -952,7 +1095,9 @@ void main() {
       );
       final infoById = makeStickerInfoMap(
         pack,
-        infoFor: (_) => makeStickerAssetInfo(sizeInBytes: StickerSpecs.maxStaticStickerBytes),
+        infoFor: (_) => makeStickerAssetInfo(
+          sizeInBytes: StickerSpecs.maxStaticStickerBytes,
+        ),
       );
       final tray = makeTrayAssetInfo(sizeInBytes: StickerSpecs.maxTrayBytes);
 
@@ -1022,32 +1167,38 @@ void main() {
       expect(report.isInstallable, isFalse);
     });
 
-    test('issuesFor filters by stickerId and packIssues returns pack-level only', () {
-      const report = ValidationReport([
-        ValidationIssue(
-          code: ValidationCode.identifierEmpty,
-          severity: ValidationSeverity.error,
-          message: 'pack issue',
-        ),
-        ValidationIssue(
-          code: ValidationCode.stickerWrongDimensions,
-          severity: ValidationSeverity.error,
-          message: 'a',
-          stickerId: 'sticker-1',
-        ),
-        ValidationIssue(
-          code: ValidationCode.noEmojis,
-          severity: ValidationSeverity.warning,
-          message: 'b',
-          stickerId: 'sticker-2',
-        ),
-      ]);
+    test(
+      'issuesFor filters by stickerId and packIssues returns pack-level only',
+      () {
+        const report = ValidationReport([
+          ValidationIssue(
+            code: ValidationCode.identifierEmpty,
+            severity: ValidationSeverity.error,
+            message: 'pack issue',
+          ),
+          ValidationIssue(
+            code: ValidationCode.stickerWrongDimensions,
+            severity: ValidationSeverity.error,
+            message: 'a',
+            stickerId: 'sticker-1',
+          ),
+          ValidationIssue(
+            code: ValidationCode.noEmojis,
+            severity: ValidationSeverity.warning,
+            message: 'b',
+            stickerId: 'sticker-2',
+          ),
+        ]);
 
-      expect(report.issuesFor('sticker-1'), hasLength(1));
-      expect(report.issuesFor('sticker-1').single.code, ValidationCode.stickerWrongDimensions);
-      expect(report.issuesFor('sticker-2'), hasLength(1));
-      expect(report.packIssues, hasLength(1));
-      expect(report.packIssues.single.code, ValidationCode.identifierEmpty);
-    });
+        expect(report.issuesFor('sticker-1'), hasLength(1));
+        expect(
+          report.issuesFor('sticker-1').single.code,
+          ValidationCode.stickerWrongDimensions,
+        );
+        expect(report.issuesFor('sticker-2'), hasLength(1));
+        expect(report.packIssues, hasLength(1));
+        expect(report.packIssues.single.code, ValidationCode.identifierEmpty);
+      },
+    );
   });
 }

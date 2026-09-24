@@ -224,6 +224,10 @@ class EditorController extends AsyncNotifier<EditorSession> {
   List<ImageSubjectView> _extraSubjectViews = const [];
   bool _isSegmenting = false;
   bool _isDirty = false;
+
+  /// A slider drag is in progress, so its history entry already exists (see
+  /// [previewSubjectAdjust]).
+  bool _previewGestureOpen = false;
   String? _lastError;
   bool _disposed = false;
   int? _lastEncodedBytes;
@@ -526,20 +530,26 @@ class EditorController extends AsyncNotifier<EditorSession> {
       layers[index] = subject;
       return project.copyWith(imageSubjects: layers);
     });
-    if (index < _extraSubjectViews.length) {
-      final previous = _extraSubjectViews[index];
-      _extraSubjectViews = [
-        for (var i = 0; i < _extraSubjectViews.length; i++)
-          i == index
-              ? ImageSubjectView(
-                  subject: subject,
-                  sourceImage: previous.sourceImage,
-                  maskImage: previous.maskImage,
-                )
-              : _extraSubjectViews[i],
-      ];
-      _publish();
-    }
+    if (_syncExtraView(index, subject)) _publish();
+  }
+
+  /// Re-points the decoded view at [index] to the edited document row so
+  /// painters see the change without reloading images. False when that extra
+  /// has no view yet (nothing to publish).
+  bool _syncExtraView(int index, ImageSubject subject) {
+    if (index >= _extraSubjectViews.length) return false;
+    final previous = _extraSubjectViews[index];
+    _extraSubjectViews = [
+      for (var i = 0; i < _extraSubjectViews.length; i++)
+        i == index
+            ? ImageSubjectView(
+                subject: subject,
+                sourceImage: previous.sourceImage,
+                maskImage: previous.maskImage,
+              )
+            : _extraSubjectViews[i],
+    ];
+    return true;
   }
 
   void removeImageSubject(String id) {
@@ -567,6 +577,41 @@ class EditorController extends AsyncNotifier<EditorSession> {
       return;
     }
     updateImageSubject(extra.copyWith(adjust: adjust));
+  }
+
+  // --- Preview gestures (one history entry per drag) ---
+
+  /// Live slider preview of the selected subject's adjust (primary or
+  /// selected extra — same target rule as [setSubjectAdjust]). The FIRST
+  /// preview call after the last [endPreviewGesture] (or since any other
+  /// history-pushing edit) pushes exactly one history entry capturing the
+  /// pre-drag state; subsequent calls until [endPreviewGesture] push none.
+  /// Marks dirty, publishes.
+  void previewSubjectAdjust(SubjectAdjust adjust) {
+    final extra = _selectedExtraSubject();
+    if (extra == null) {
+      _previewProject((project) => project.copyWith(adjust: adjust));
+      return;
+    }
+    _previewImageSubject(extra.copyWith(adjust: adjust));
+  }
+
+  /// Same contract as [previewSubjectAdjust], for the outline of the selected
+  /// extra, or the primary (project-wide) outline when none is selected —
+  /// the same target rule as [setOutline].
+  void previewOutline(OutlineSettings outline) {
+    final extra = _selectedExtraSubject();
+    if (extra == null) {
+      _previewProject((project) => project.copyWith(outline: outline));
+      return;
+    }
+    _previewImageSubject(extra.copyWith(outline: outline));
+  }
+
+  /// Closes the open preview gesture so the next preview starts a new entry.
+  /// Safe to call when no gesture is open. Does not push history or publish.
+  void endPreviewGesture() {
+    _previewGestureOpen = false;
   }
 
   /// Replaces [EditorProject.layerOrder] with [bottomToTop] (ids). One
@@ -641,16 +686,15 @@ class EditorController extends AsyncNotifier<EditorSession> {
 
   /// [keepConnectedComponent] at source pixel ([seedX], [seedY]). No-op if
   /// no mask. Disarms tap-to-keep whether the keep wrote or no-op'd.
-  Future<void> keepSelectedMaskComponent(int seedX, int seedY) => _serialize(
-    () async {
-      await _mutateSelectedMask(
-        createIfMissing: false,
-        mutate: (mask, width, height) =>
-            keepConnectedComponent(mask, width, height, seedX, seedY),
-      );
-      setKeepComponentArmed(false);
-    },
-  );
+  Future<void> keepSelectedMaskComponent(int seedX, int seedY) =>
+      _serialize(() async {
+        await _mutateSelectedMask(
+          createIfMissing: false,
+          mutate: (mask, width, height) =>
+              keepConnectedComponent(mask, width, height, seedX, seedY),
+        );
+        setKeepComponentArmed(false);
+      });
 
   /// Session-only; no history.
   void setKeepComponentArmed(bool armed) {
@@ -672,9 +716,20 @@ class EditorController extends AsyncNotifier<EditorSession> {
   Future<void> redo() => _serialize(_redo);
 
   /// Persists the current primary mask, extra masks, and project.
-  /// Does NOT touch the Sticker row.
+  /// Does NOT touch the Sticker row, and does NOT clear the dirty flag: the
+  /// export that follows can still fail, and the session stays dirty until
+  /// [markSaved] says otherwise.
   Future<EditorProject> persistWorkingState() =>
       _serialize(_persistWorkingState);
+
+  /// Marks the session clean. Call only after the export has fully succeeded
+  /// (file written + DB row upserted), so a failed export leaves the project
+  /// dirty and closing the editor still asks before discarding it.
+  void markSaved() {
+    if (!_isDirty) return;
+    _isDirty = false;
+    _publish();
+  }
 
   /// Last non-fatal error (e.g. segmentation failed), for the UI to show
   /// once; cleared on read.
@@ -1202,12 +1257,39 @@ class EditorController extends AsyncNotifier<EditorSession> {
     _publish();
   }
 
+  /// Preview-gesture counterpart of [_mutateProject]: the drag's single
+  /// history entry is pushed by its first tick, every later tick writes
+  /// straight into [_project].
+  void _previewProject(EditorProject Function(EditorProject project) mutate) {
+    final project = _requireProject();
+    if (!_previewGestureOpen) {
+      _pushHistory();
+      _previewGestureOpen = true;
+    }
+    _project = mutate(project);
+    _isDirty = true;
+    _publish();
+  }
+
+  void _previewImageSubject(ImageSubject subject) {
+    final index = _requireImageSubjectIndex(subject.id);
+    _previewProject((project) {
+      final layers = [...project.imageSubjects];
+      layers[index] = subject;
+      return project.copyWith(imageSubjects: layers);
+    });
+    if (_syncExtraView(index, subject)) _publish();
+  }
+
   void _pushHistory() {
     _undoStack.add(_captureHistory());
     if (_undoStack.length > _historyLimit) {
       _undoStack.removeAt(0);
     }
     _redoStack.clear();
+    // Any other edit landing mid-drag ends the gesture: the next preview
+    // tick has to open a fresh entry rather than fold into the old one.
+    _previewGestureOpen = false;
   }
 
   _HistorySnapshot _captureHistory() =>
@@ -1635,7 +1717,8 @@ class EditorController extends AsyncNotifier<EditorSession> {
       _project = _requireProject().copyWith(imageSubjects: extras);
     }
 
-    _isDirty = false;
+    // Still dirty: only markSaved(), once the export has written the file and
+    // the row, makes this session clean.
     _publish();
     return _requireProject();
   }
@@ -1722,6 +1805,7 @@ class EditorController extends AsyncNotifier<EditorSession> {
     _extraSubjectViews = const [];
     _isSegmenting = false;
     _isDirty = false;
+    _previewGestureOpen = false;
     _lastError = null;
     _lastEncodedBytes = null;
     _keepComponentArmed = false;

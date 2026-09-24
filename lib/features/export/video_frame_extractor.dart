@@ -86,8 +86,7 @@ class VideoFrameExtractor {
     } on PlatformException catch (error) {
       throw VideoExtractException(
         error.code,
-        error.message ??
-            "Couldn't read that video — try a different clip",
+        error.message ?? "Couldn't read that video — try a different clip",
       );
     }
 
@@ -170,46 +169,49 @@ class VideoFrameExtractor {
 
   Future<Uint8List> _containFitRgba(Uint8List encoded, int side) async {
     final codec = await ui.instantiateImageCodec(encoded);
-    final frame = await codec.getNextFrame();
-    codec.dispose();
-    final source = frame.image;
-    final recorder = ui.PictureRecorder();
-    ui.Canvas(recorder).drawImageRect(
-      source,
-      ui.Rect.fromLTWH(
-        0,
-        0,
-        source.width.toDouble(),
-        source.height.toDouble(),
-      ),
-      _containRect(
-        sourceWidth: source.width,
-        sourceHeight: source.height,
-        side: side,
-      ),
-      ui.Paint()..filterQuality = ui.FilterQuality.high,
-    );
-    final picture = recorder.endRecording();
-    ui.Image? rendered;
     try {
-      rendered = await picture.toImage(side, side);
-      final pixels = await rendered.toByteData(
-        format: ui.ImageByteFormat.rawStraightRgba,
+      final frame = await codec.getNextFrame();
+      final source = frame.image;
+      final recorder = ui.PictureRecorder();
+      ui.Canvas(recorder).drawImageRect(
+        source,
+        ui.Rect.fromLTWH(
+          0,
+          0,
+          source.width.toDouble(),
+          source.height.toDouble(),
+        ),
+        _containRect(
+          sourceWidth: source.width,
+          sourceHeight: source.height,
+          side: side,
+        ),
+        ui.Paint()..filterQuality = ui.FilterQuality.high,
       );
-      if (pixels == null) {
-        throw const VideoExtractException(
-          'unreadable_video',
-          "Couldn't read that video — try a different clip",
+      final picture = recorder.endRecording();
+      ui.Image? rendered;
+      try {
+        rendered = await picture.toImage(side, side);
+        final pixels = await rendered.toByteData(
+          format: ui.ImageByteFormat.rawStraightRgba,
         );
+        if (pixels == null) {
+          throw const VideoExtractException(
+            'unreadable_video',
+            "Couldn't read that video — try a different clip",
+          );
+        }
+        return pixels.buffer.asUint8List(
+          pixels.offsetInBytes,
+          pixels.lengthInBytes,
+        );
+      } finally {
+        source.dispose();
+        rendered?.dispose();
+        picture.dispose();
       }
-      return pixels.buffer.asUint8List(
-        pixels.offsetInBytes,
-        pixels.lengthInBytes,
-      );
     } finally {
-      source.dispose();
-      rendered?.dispose();
-      picture.dispose();
+      codec.dispose();
     }
   }
 

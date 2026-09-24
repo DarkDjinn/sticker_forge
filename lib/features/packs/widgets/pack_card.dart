@@ -2,8 +2,6 @@
 /// and per-target install badges.
 library;
 
-import 'dart:io';
-
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -11,6 +9,7 @@ import 'package:go_router/go_router.dart';
 import '../../../app/di.dart';
 import '../../../app/theme/tokens.dart';
 import '../../../common/widgets/die_cut_thumbnail.dart';
+import '../../../common/widgets/stored_image.dart';
 import '../../../domain/models.dart';
 import '../../whatsapp/providers.dart';
 
@@ -217,8 +216,9 @@ class _PackPreview extends StatelessWidget {
           Expanded(
             child: Padding(
               padding: const EdgeInsets.all(AppSpacing.x2),
-              child: Image.file(
-                File(sticker.filePath),
+              child: StoredImage(
+                path: sticker.filePath,
+                version: sticker.updatedAt,
                 fit: BoxFit.contain,
                 excludeFromSemantics: true,
                 errorBuilder: (context, error, stackTrace) =>
@@ -245,8 +245,9 @@ class _PackTray extends StatelessWidget {
     return DieCutThumbnail(
       seedId: pack.identifier,
       child: hasTrayImage
-          ? Image.file(
-              File(pack.trayImagePath),
+          ? StoredImage(
+              path: pack.trayImagePath,
+              version: pack.imageDataVersion,
               fit: BoxFit.cover,
               errorBuilder: (context, error, stackTrace) =>
                   const _TrayPlaceholder(),

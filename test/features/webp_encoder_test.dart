@@ -76,9 +76,9 @@ void main() {
   void setHandler(Future<Object?> Function(MethodCall call) handler) {
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(channel, (call) async {
-      calls.add(call);
-      return handler(call);
-    });
+          calls.add(call);
+          return handler(call);
+        });
   }
 
   /// Handler that returns [bytesByQuality] looked up by the 'quality' arg.
@@ -139,10 +139,7 @@ void main() {
     expect(result.quality, 65);
     expect(result.bytes, fitting);
     expect(calls, hasLength(3));
-    expect(
-      calls.map((c) => c.arguments['quality']).toList(),
-      [95, 80, 65],
-    );
+    expect(calls.map((c) => c.arguments['quality']).toList(), [95, 80, 65]);
   });
 
   test("'too_large': all ladder steps oversized", () async {
@@ -168,6 +165,26 @@ void main() {
     );
   });
 
+  test("'too_large' message reflects maxBytes cap", () async {
+    const trayMaxBytes = 50 * 1024;
+    final oversized = Uint8List(trayMaxBytes + 10);
+    setHandler((call) async => oversized);
+
+    await expectLater(
+      buildEncoder().encode(
+        rgba,
+        width: width,
+        height: height,
+        maxBytes: trayMaxBytes,
+      ),
+      throwsA(
+        isA<WebpEncodeException>()
+            .having((e) => e.code, 'code', 'too_large')
+            .having((e) => e.message, 'message', contains('50 KB')),
+      ),
+    );
+  });
+
   group("'bad_input': channel never called", () {
     test('wrong rgba length', () async {
       setHandler((call) async => _buildVp8x(width: width, height: height));
@@ -180,8 +197,7 @@ void main() {
           maxBytes: maxBytes,
         ),
         throwsA(
-          isA<WebpEncodeException>()
-              .having((e) => e.code, 'code', 'bad_input'),
+          isA<WebpEncodeException>().having((e) => e.code, 'code', 'bad_input'),
         ),
       );
       expect(calls, isEmpty);
@@ -198,8 +214,7 @@ void main() {
           maxBytes: maxBytes,
         ),
         throwsA(
-          isA<WebpEncodeException>()
-              .having((e) => e.code, 'code', 'bad_input'),
+          isA<WebpEncodeException>().having((e) => e.code, 'code', 'bad_input'),
         ),
       );
       expect(calls, isEmpty);
@@ -217,8 +232,7 @@ void main() {
           qualityLadder: const [],
         ),
         throwsA(
-          isA<WebpEncodeException>()
-              .having((e) => e.code, 'code', 'bad_input'),
+          isA<WebpEncodeException>().having((e) => e.code, 'code', 'bad_input'),
         ),
       );
       expect(calls, isEmpty);
@@ -238,8 +252,11 @@ void main() {
           maxBytes: maxBytes,
         ),
         throwsA(
-          isA<WebpEncodeException>()
-              .having((e) => e.code, 'code', 'verify_failed'),
+          isA<WebpEncodeException>().having(
+            (e) => e.code,
+            'code',
+            'verify_failed',
+          ),
         ),
       );
       expect(calls, hasLength(1));
@@ -257,8 +274,11 @@ void main() {
           maxBytes: maxBytes,
         ),
         throwsA(
-          isA<WebpEncodeException>()
-              .having((e) => e.code, 'code', 'verify_failed'),
+          isA<WebpEncodeException>().having(
+            (e) => e.code,
+            'code',
+            'verify_failed',
+          ),
         ),
       );
       expect(calls, hasLength(1));
@@ -276,8 +296,11 @@ void main() {
           maxBytes: maxBytes,
         ),
         throwsA(
-          isA<WebpEncodeException>()
-              .having((e) => e.code, 'code', 'verify_failed'),
+          isA<WebpEncodeException>().having(
+            (e) => e.code,
+            'code',
+            'verify_failed',
+          ),
         ),
       );
       expect(calls, hasLength(1));
@@ -300,8 +323,11 @@ void main() {
           maxBytes: maxBytes,
         ),
         throwsA(
-          isA<WebpEncodeException>()
-              .having((e) => e.code, 'code', 'verify_failed'),
+          isA<WebpEncodeException>().having(
+            (e) => e.code,
+            'code',
+            'verify_failed',
+          ),
         ),
       );
       expect(calls, hasLength(1));
@@ -354,6 +380,34 @@ void main() {
       expect(calls, hasLength(1));
     });
 
+    test('PlatformException(bad_args) maps to bad_input', () async {
+      setHandler(
+        (call) async => throw PlatformException(
+          code: 'bad_args',
+          message: 'invalid rgba buffer',
+        ),
+      );
+
+      await expectLater(
+        buildEncoder().encode(
+          rgba,
+          width: width,
+          height: height,
+          maxBytes: maxBytes,
+        ),
+        throwsA(
+          isA<WebpEncodeException>()
+              .having((e) => e.code, 'code', 'bad_input')
+              .having(
+                (e) => e.message,
+                'message',
+                contains('invalid rgba buffer'),
+              ),
+        ),
+      );
+      expect(calls, hasLength(1));
+    });
+
     test('null channel result', () async {
       setHandler((call) async => null);
 
@@ -365,8 +419,11 @@ void main() {
           maxBytes: maxBytes,
         ),
         throwsA(
-          isA<WebpEncodeException>()
-              .having((e) => e.code, 'code', 'encode_failed'),
+          isA<WebpEncodeException>().having(
+            (e) => e.code,
+            'code',
+            'encode_failed',
+          ),
         ),
       );
       expect(calls, hasLength(1));

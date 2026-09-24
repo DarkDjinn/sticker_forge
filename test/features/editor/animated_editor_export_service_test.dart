@@ -119,6 +119,19 @@ void main() {
   late FakeAnimatedWebPEncoder encoder;
   late AnimatedEditorExportService service;
 
+  Future<void> expectReturnedStickerMatchesDaoRow(
+    Sticker returned, {
+    String packIdentifier = packId,
+  }) async {
+    final row = (await dao.getPack(packIdentifier))!.stickers
+        .singleWhere((s) => s.id == returned.id);
+    expect(returned.filePath, row.filePath);
+    expect(returned.projectJson, row.projectJson);
+    expect(returned.emojis, row.emojis);
+    expect(returned.sortOrder, row.sortOrder);
+    expect(returned.updatedAt, row.updatedAt);
+  }
+
   Future<void> createPack({
     String identifier = packId,
     String trayImagePath = trayPath,
@@ -193,68 +206,66 @@ void main() {
   });
 
   group('renderAndSave happy path', () {
-    test(
-      'encodes every frame, overwrites the sticker, and upserts animated projectJson',
-      () async {
-        final originalBytes = Uint8List.fromList([1, 2, 3, 4]);
-        await seedSticker(
-          existingBytes: originalBytes,
-          projectJson: '{"kind":"old"}',
-        );
-        final project = _sampleProject();
-        final encodeResult = _sampleEncodeResult(
-          bytes: Uint8List.fromList([7, 7, 7, 7]),
-        );
-        encoder.result = encodeResult;
+    test('encodes every frame, overwrites the sticker, and upserts animated projectJson', () async {
+      final originalBytes = Uint8List.fromList([1, 2, 3, 4]);
+      await seedSticker(
+        existingBytes: originalBytes,
+        projectJson: '{"kind":"old"}',
+      );
+      final project = _sampleProject();
+      final encodeResult = _sampleEncodeResult(
+        bytes: Uint8List.fromList([7, 7, 7, 7]),
+      );
+      encoder.result = encodeResult;
 
-        final sticker = await service.renderAndSave(
-          packIdentifier: packId,
-          stickerId: stickerId,
-          project: project,
-        );
+      final sticker = await service.renderAndSave(
+        packIdentifier: packId,
+        stickerId: stickerId,
+        project: project,
+      );
 
-        expect(staticExport.projects, hasLength(project.frames.length));
-        for (var i = 0; i < project.frames.length; i++) {
-          expect(
-            staticExport.projects[i].sourceImageName,
-            animatedFrameAssetName(i),
-          );
-        }
-
-        expect(encoder.calls, hasLength(1));
-        final encodeCall = encoder.calls.single;
-        expect(encodeCall['frames'], hasLength(project.frames.length));
-        expect(encodeCall['durationsMs'], project.durationsMs);
-        expect(encodeCall['width'], StickerSpecs.stickerSidePx);
-        expect(encodeCall['height'], StickerSpecs.stickerSidePx);
-        expect(encodeCall['maxBytes'], StickerSpecs.maxAnimatedStickerBytes);
-
-        expect(sticker.emojis, emojis);
-        expect(sticker.accessibilityText, accessibilityText);
-        expect(sticker.sortOrder, sortOrder);
-        expect(sticker.projectJson, project.encode());
-        expect(looksLikeAnimatedEditorProject(sticker.projectJson), isTrue);
-        final decoded = AnimatedEditorProject.decode(sticker.projectJson!);
-        expect(decoded.durationsMs, project.durationsMs);
-        expect(decoded.frames, hasLength(project.frames.length));
-        expect(await File(sticker.filePath).readAsBytes(), encodeResult.bytes);
-
-        final pack = await dao.getPack(packId);
-        expect(pack!.trayImagePath, trayPath);
-        expect(pack.stickers, hasLength(1));
-        expect(pack.stickers.single.emojis, emojis);
-        expect(pack.stickers.single.sortOrder, sortOrder);
-        expect(pack.stickers.single.projectJson, project.encode());
+      expect(staticExport.projects, hasLength(project.frames.length));
+      for (var i = 0; i < project.frames.length; i++) {
         expect(
-          looksLikeAnimatedEditorProject(pack.stickers.single.projectJson),
-          isTrue,
+          staticExport.projects[i].sourceImageName,
+          animatedFrameAssetName(i),
         );
-        expect(
-          await File(pack.stickers.single.filePath).readAsBytes(),
-          encodeResult.bytes,
-        );
-      },
-    );
+      }
+
+      expect(encoder.calls, hasLength(1));
+      final encodeCall = encoder.calls.single;
+      expect(encodeCall['frames'], hasLength(project.frames.length));
+      expect(encodeCall['durationsMs'], project.durationsMs);
+      expect(encodeCall['width'], StickerSpecs.stickerSidePx);
+      expect(encodeCall['height'], StickerSpecs.stickerSidePx);
+      expect(encodeCall['maxBytes'], StickerSpecs.maxAnimatedStickerBytes);
+
+      expect(sticker.emojis, emojis);
+      expect(sticker.accessibilityText, accessibilityText);
+      expect(sticker.sortOrder, sortOrder);
+      expect(sticker.projectJson, project.encode());
+      expect(looksLikeAnimatedEditorProject(sticker.projectJson), isTrue);
+      final decoded = AnimatedEditorProject.decode(sticker.projectJson!);
+      expect(decoded.durationsMs, project.durationsMs);
+      expect(decoded.frames, hasLength(project.frames.length));
+      expect(await File(sticker.filePath).readAsBytes(), encodeResult.bytes);
+      await expectReturnedStickerMatchesDaoRow(sticker);
+
+      final pack = await dao.getPack(packId);
+      expect(pack!.trayImagePath, trayPath);
+      expect(pack.stickers, hasLength(1));
+      expect(pack.stickers.single.emojis, emojis);
+      expect(pack.stickers.single.sortOrder, sortOrder);
+      expect(pack.stickers.single.projectJson, project.encode());
+      expect(
+        looksLikeAnimatedEditorProject(pack.stickers.single.projectJson),
+        isTrue,
+      );
+      expect(
+        await File(pack.stickers.single.filePath).readAsBytes(),
+        encodeResult.bytes,
+      );
+    });
 
     test(
       'trimmed project encodes the slice and persists the full document',
@@ -304,6 +315,7 @@ void main() {
         expect(decoded.durationsMs, const [100, 100, 100, 100]);
         expect(decoded.trimStartMs, 100);
         expect(decoded.trimEndMs, 300);
+        await expectReturnedStickerMatchesDaoRow(sticker);
       },
     );
   });

@@ -214,6 +214,10 @@ class AnimatedEditorController extends AsyncNotifier<AnimatedEditorSession> {
   List<_HistorySnapshot> _redoStack = [];
   final Map<int, _FrameHistory> _historyByFrame = {};
 
+  /// True between the first `preview*` call of a slider drag and
+  /// [endPreviewGesture]: the whole drag shares that one history entry.
+  bool _previewGestureOpen = false;
+
   /// Mask mutations read-modify-write the live buffer across `await`s, so
   /// they run one at a time in call order.
   Future<void> _mutations = Future<void>.value();
@@ -304,6 +308,36 @@ class AnimatedEditorController extends AsyncNotifier<AnimatedEditorSession> {
     _mutateProject((project) => project.copyWith(outline: outline));
   }
 
+  /// Live slider preview of the current frame's adjust (same target rule as
+  /// [setSubjectAdjust]). The first preview call after the last
+  /// [endPreviewGesture] — or since any other history-pushing edit — pushes
+  /// exactly one history entry capturing the pre-drag state; the rest of the
+  /// drag pushes none. Marks dirty, publishes.
+  void previewSubjectAdjust(SubjectAdjust adjust) {
+    _openPreviewGesture();
+    final project = _requireProject();
+    final frames = [...project.frames];
+    frames[_frameIndex] = frames[_frameIndex].copyWith(adjust: adjust);
+    _project = project.copyWith(frames: frames);
+    _isDirty = true;
+    _publish();
+  }
+
+  /// Same contract as [previewSubjectAdjust], for the project-wide outline.
+  void previewOutline(OutlineSettings outline) {
+    _openPreviewGesture();
+    _project = _requireProject().copyWith(outline: outline);
+    _isDirty = true;
+    _publish();
+  }
+
+  /// Closes the open preview gesture so the next preview starts a new
+  /// history entry. Safe to call when no gesture is open; pushes no history
+  /// and does not publish.
+  void endPreviewGesture() {
+    _previewGestureOpen = false;
+  }
+
   /// Bakes a finished brush stroke (512-space points) into the current
   /// frame's mask.
   Future<void> commitStroke(List<double> points) {
@@ -374,12 +408,14 @@ class AnimatedEditorController extends AsyncNotifier<AnimatedEditorSession> {
     _applyHistorySnapshot(entry);
     _isDirty = true;
     _publish();
-    unawaited(_serialize(() async {
-      await _regenerateMaskImage();
-      await _regenerateExtraMaskImages();
-      await _reloadMissingExtraViews();
-      _publish();
-    }));
+    unawaited(
+      _serialize(() async {
+        await _regenerateMaskImage();
+        await _regenerateExtraMaskImages();
+        await _reloadMissingExtraViews();
+        _publish();
+      }),
+    );
   }
 
   /// Re-applies the next history entry for the current frame. See [undo].
@@ -394,12 +430,14 @@ class AnimatedEditorController extends AsyncNotifier<AnimatedEditorSession> {
     _applyHistorySnapshot(entry);
     _isDirty = true;
     _publish();
-    unawaited(_serialize(() async {
-      await _regenerateMaskImage();
-      await _regenerateExtraMaskImages();
-      await _reloadMissingExtraViews();
-      _publish();
-    }));
+    unawaited(
+      _serialize(() async {
+        await _regenerateMaskImage();
+        await _regenerateExtraMaskImages();
+        await _reloadMissingExtraViews();
+        _publish();
+      }),
+    );
   }
 
   /// Flushes the current mask to disk, then encodes via export.
@@ -1051,7 +1089,8 @@ class AnimatedEditorController extends AsyncNotifier<AnimatedEditorSession> {
       if (extraMask == null) continue;
       final view = _extraViewById(extra.id);
       if (view == null) continue;
-      final name = placement.maskImageName ??
+      final name =
+          placement.maskImageName ??
           animatedExtraFrameMaskAssetName(extra.id, _frameIndex);
       await _writeExtraMaskAsset(fileName: name, mask: extraMask, view: view);
     }
@@ -1098,7 +1137,9 @@ class AnimatedEditorController extends AsyncNotifier<AnimatedEditorSession> {
 
   Future<void> _loadFrameAssets(int index) async {
     final frame = _requireProject().frames[index];
-    final image = await _decodeImage(await _readEditorAsset(frame.sourceImageName));
+    final image = await _decodeImage(
+      await _readEditorAsset(frame.sourceImageName),
+    );
     Uint8List? mask;
     ui.Image? maskImage;
     final maskName = frame.maskImageName;
@@ -1351,7 +1392,10 @@ class AnimatedEditorController extends AsyncNotifier<AnimatedEditorSession> {
 
     final stroke = _strokeThroughGeometry(
       points,
-      SubjectGeometry.of(_requireProject().toEditorProject(_frameIndex), source),
+      SubjectGeometry.of(
+        _requireProject().toEditorProject(_frameIndex),
+        source,
+      ),
     );
     if (stroke == null) return;
 
@@ -1517,7 +1561,8 @@ class AnimatedEditorController extends AsyncNotifier<AnimatedEditorSession> {
       extraPlacements: {
         ...current.extraPlacements,
         id: ExtraFramePlacement(
-          transform: existing?.transform ??
+          transform:
+              existing?.transform ??
               project.extraTransformOnFrame(id, _frameIndex),
           visible: existing?.visible ?? true,
           maskOverridden: true,
@@ -1682,11 +1727,19 @@ class AnimatedEditorController extends AsyncNotifier<AnimatedEditorSession> {
 
   void _pushHistory() {
     stopPlayback();
+    _previewGestureOpen = false;
     _undoStack.add(_captureHistory());
     if (_undoStack.length > _historyLimit) {
       _undoStack.removeAt(0);
     }
     _redoStack.clear();
+  }
+
+  /// Starts a slider drag's single history entry, unless one is already open.
+  void _openPreviewGesture() {
+    if (_previewGestureOpen) return;
+    _pushHistory();
+    _previewGestureOpen = true;
   }
 
   _HistorySnapshot _captureHistory() {
@@ -1732,13 +1785,30 @@ class AnimatedEditorController extends AsyncNotifier<AnimatedEditorSession> {
           row.key: row.value == null ? null : Uint8List.fromList(row.value!),
       });
     _syncExtraViewsWithProject();
+    _dropMissingTextSelection();
+  }
+
+  /// Undo can restore a frame that predates the selected text layer; keeping
+  /// the id would leave the canvas with a handle on nothing.
+  void _dropMissingTextSelection() {
+    final layers = _requireProject().textLayersOnFrame(_frameIndex);
+    bool isMissing(String? id) =>
+        id != null && !layers.any((layer) => layer.id == id);
+    if (isMissing(_selectedTextLayerId)) {
+      _selectedTextLayerId = null;
+    }
+    if (isMissing(_editingTextLayerId)) {
+      _editingTextLayerId = null;
+    }
   }
 
   void _stashCurrentHistory() {
+    _previewGestureOpen = false;
     _historyByFrame[_frameIndex] = _FrameHistory(_undoStack, _redoStack);
   }
 
   void _restoreHistoryFor(int index) {
+    _previewGestureOpen = false;
     final saved = _historyByFrame[index];
     if (saved != null) {
       _undoStack = saved.undo;
@@ -1853,9 +1923,9 @@ class AnimatedEditorController extends AsyncNotifier<AnimatedEditorSession> {
   }
 
   int _requireTextLayerIndex(String id) {
-    final index = _requireProject().textLayersOnFrame(_frameIndex).indexWhere(
-      (layer) => layer.id == id,
-    );
+    final index = _requireProject()
+        .textLayersOnFrame(_frameIndex)
+        .indexWhere((layer) => layer.id == id);
     if (index < 0) {
       throw StateError('No text layer "$id" in this editor project');
     }
@@ -1896,7 +1966,9 @@ class AnimatedEditorController extends AsyncNotifier<AnimatedEditorSession> {
     ui.Image? source;
     ui.Image? maskImage;
     try {
-      source = await _decodeImage(await _readEditorAsset(subject.sourceImageName));
+      source = await _decodeImage(
+        await _readEditorAsset(subject.sourceImageName),
+      );
       Uint8List? mask;
       if (_extraMasks.containsKey(subject.id)) {
         mask = _extraMasks[subject.id];
@@ -1993,7 +2065,9 @@ class AnimatedEditorController extends AsyncNotifier<AnimatedEditorSession> {
   }
 
   void _disposeExtraViewById(String id) {
-    final index = _extraSubjectViews.indexWhere((view) => view.subject.id == id);
+    final index = _extraSubjectViews.indexWhere(
+      (view) => view.subject.id == id,
+    );
     if (index < 0) return;
     final view = _extraSubjectViews[index];
     _extraSubjectViews = [
@@ -2017,6 +2091,7 @@ class AnimatedEditorController extends AsyncNotifier<AnimatedEditorSession> {
     _undoStack = [];
     _redoStack = [];
     _historyByFrame.clear();
+    _previewGestureOpen = false;
     _tool = EditorTool.cutout;
     _brushMode = BrushMode.erase;
     _brushRadius = _defaultBrushRadius;

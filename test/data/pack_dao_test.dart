@@ -3,11 +3,30 @@ import 'dart:typed_data';
 
 import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:path/path.dart' as p;
 import 'package:sticker_forge/data/database.dart';
 import 'package:sticker_forge/data/file_storage_service.dart';
 import 'package:sticker_forge/data/pack_dao.dart';
 import 'package:sticker_forge/domain/models.dart';
 import 'package:sticker_forge/domain/sticker_specs.dart';
+
+/// A [FileStorageService] whose `copyEditorAssets` always fails, used to
+/// exercise the cleanup-on-failure paths in `duplicatePack` and
+/// `copyStickerToPack`: it lets the preceding `copyStickerFile` write bytes
+/// to disk (so there is something to clean up) before the failure happens.
+class _ThrowingCopyEditorAssetsStorage extends FileStorageService {
+  _ThrowingCopyEditorAssetsStorage({required super.rootProvider});
+
+  @override
+  Future<void> copyEditorAssets({
+    required String fromPackIdentifier,
+    required String fromStickerId,
+    required String toPackIdentifier,
+    required String toStickerId,
+  }) {
+    throw Exception('copyEditorAssets failed for testing');
+  }
+}
 
 StickerPack _buildPack({
   String identifier = 'pack-1',
@@ -127,6 +146,43 @@ void main() {
       expect(afterUpdate.stickers.single.sortOrder, 5);
     });
 
+    test('upsertSticker stamps a fresh UTC updatedAt on the sticker', () async {
+      await dao.createPack(_buildPack());
+      final before = DateTime.now().toUtc();
+
+      await dao.upsertSticker('pack-1', _buildSticker());
+      final pack = await dao.getPack('pack-1');
+      final updatedAt = pack!.stickers.single.updatedAt;
+
+      expect(updatedAt, isNotNull);
+      expect(updatedAt!.isUtc, isTrue);
+      expect(updatedAt.difference(before).inSeconds.abs(), lessThan(5));
+    });
+
+    test('re-upserting the same sticker strictly increases updatedAt even '
+        'when the caller passes the old value back', () async {
+      await dao.createPack(_buildPack());
+      await dao.upsertSticker('pack-1', _buildSticker());
+      final first = await dao.getPack('pack-1');
+      final firstUpdatedAt = first!.stickers.single.updatedAt!;
+
+      // Drift's DateTimeColumn round-trips through a unix-epoch integer in
+      // whole seconds, so the delay must cross a full second boundary for
+      // "strictly increases" to be observable after storage.
+      await Future<void>.delayed(const Duration(seconds: 1, milliseconds: 100));
+
+      // Caller reuses the old updatedAt (via copyWith, which defaults to
+      // `this.updatedAt` when not overridden); the DAO must ignore it and
+      // stamp its own fresh value.
+      final staleSticker = first.stickers.single.copyWith(sortOrder: 3);
+      expect(staleSticker.updatedAt, firstUpdatedAt);
+      await dao.upsertSticker('pack-1', staleSticker);
+      final second = await dao.getPack('pack-1');
+      final secondUpdatedAt = second!.stickers.single.updatedAt!;
+
+      expect(secondUpdatedAt.isAfter(firstUpdatedAt), isTrue);
+    });
+
     test('deleteSticker bumps imageDataVersion by exactly 1', () async {
       await dao.createPack(_buildPack(stickers: [_buildSticker()]));
 
@@ -153,6 +209,86 @@ void main() {
       expect(reordered.stickers.map((s) => s.sortOrder).toList(), [0, 1, 2]);
     });
 
+    test('reorderStickers does not change any sticker\'s updatedAt', () async {
+      final stickers = [
+        _buildSticker(id: 'a', sortOrder: 0),
+        _buildSticker(id: 'b', sortOrder: 1),
+        _buildSticker(id: 'c', sortOrder: 2),
+      ];
+      await dao.createPack(_buildPack(stickers: stickers));
+      final before = await dao.getPack('pack-1');
+      final beforeUpdatedAt = {
+        for (final s in before!.stickers) s.id: s.updatedAt,
+      };
+      expect(beforeUpdatedAt.values, everyElement(isNotNull));
+
+      await dao.reorderStickers('pack-1', ['c', 'a', 'b']);
+      final after = await dao.getPack('pack-1');
+
+      for (final sticker in after!.stickers) {
+        expect(sticker.updatedAt, beforeUpdatedAt[sticker.id]);
+      }
+    });
+
+    test('reorderStickers throws ArgumentError and writes nothing for a '
+        'missing id', () async {
+      final stickers = [
+        _buildSticker(id: 'a', sortOrder: 0),
+        _buildSticker(id: 'b', sortOrder: 1),
+        _buildSticker(id: 'c', sortOrder: 2),
+      ];
+      await dao.createPack(_buildPack(stickers: stickers));
+      final before = await dao.getPack('pack-1');
+
+      await expectLater(
+        dao.reorderStickers('pack-1', ['a', 'b']), // missing 'c'
+        throwsA(isA<ArgumentError>()),
+      );
+
+      final after = await dao.getPack('pack-1');
+      expect(after!.imageDataVersion, before!.imageDataVersion);
+      expect(after.stickers.map((s) => s.id).toList(), ['a', 'b', 'c']);
+      expect(after.stickers.map((s) => s.sortOrder).toList(), [0, 1, 2]);
+    });
+
+    test('reorderStickers throws ArgumentError and writes nothing for an '
+        'extra/unknown id', () async {
+      final stickers = [
+        _buildSticker(id: 'a', sortOrder: 0),
+        _buildSticker(id: 'b', sortOrder: 1),
+      ];
+      await dao.createPack(_buildPack(stickers: stickers));
+      final before = await dao.getPack('pack-1');
+
+      await expectLater(
+        dao.reorderStickers('pack-1', ['a', 'b', 'z']),
+        throwsA(isA<ArgumentError>()),
+      );
+
+      final after = await dao.getPack('pack-1');
+      expect(after!.imageDataVersion, before!.imageDataVersion);
+      expect(after.stickers.map((s) => s.sortOrder).toList(), [0, 1]);
+    });
+
+    test('reorderStickers throws ArgumentError and writes nothing for a '
+        'duplicated id', () async {
+      final stickers = [
+        _buildSticker(id: 'a', sortOrder: 0),
+        _buildSticker(id: 'b', sortOrder: 1),
+      ];
+      await dao.createPack(_buildPack(stickers: stickers));
+      final before = await dao.getPack('pack-1');
+
+      await expectLater(
+        dao.reorderStickers('pack-1', ['a', 'a']),
+        throwsA(isA<ArgumentError>()),
+      );
+
+      final after = await dao.getPack('pack-1');
+      expect(after!.imageDataVersion, before!.imageDataVersion);
+      expect(after.stickers.map((s) => s.sortOrder).toList(), [0, 1]);
+    });
+
     test('updatePackMetadata(name:) does NOT bump version', () async {
       final pack = _buildPack();
       await dao.createPack(pack);
@@ -165,45 +301,53 @@ void main() {
       expect(updated.updatedAt.isAfter(pack.updatedAt), isTrue);
     });
 
-    test('updatePackMetadata publisher links persist and empty string clears',
-        () async {
-      await dao.createPack(
-        _buildPack().copyWith(
-          publisherEmail: 'me@example.com',
-          publisherWebsite: 'https://example.com',
-          privacyPolicyWebsite: 'https://example.com/privacy',
-          licenseAgreementWebsite: 'https://example.com/license',
-          playStoreLink: 'https://play.google.com/store/apps/details?id=x',
-          iosAppStoreLink: 'https://apps.apple.com/app/id1',
-        ),
-      );
+    test(
+      'updatePackMetadata publisher links persist and empty string clears',
+      () async {
+        await dao.createPack(
+          _buildPack().copyWith(
+            publisherEmail: 'me@example.com',
+            publisherWebsite: 'https://example.com',
+            privacyPolicyWebsite: 'https://example.com/privacy',
+            licenseAgreementWebsite: 'https://example.com/license',
+            playStoreLink: 'https://play.google.com/store/apps/details?id=x',
+            iosAppStoreLink: 'https://apps.apple.com/app/id1',
+          ),
+        );
 
-      var fetched = await dao.getPack('pack-1');
-      expect(fetched!.publisherEmail, 'me@example.com');
-      expect(fetched.publisherWebsite, 'https://example.com');
-      expect(fetched.privacyPolicyWebsite, 'https://example.com/privacy');
-      expect(fetched.licenseAgreementWebsite, 'https://example.com/license');
-      expect(fetched.playStoreLink, 'https://play.google.com/store/apps/details?id=x');
-      expect(fetched.iosAppStoreLink, 'https://apps.apple.com/app/id1');
-      expect(fetched.imageDataVersion, 1);
+        var fetched = await dao.getPack('pack-1');
+        expect(fetched!.publisherEmail, 'me@example.com');
+        expect(fetched.publisherWebsite, 'https://example.com');
+        expect(fetched.privacyPolicyWebsite, 'https://example.com/privacy');
+        expect(fetched.licenseAgreementWebsite, 'https://example.com/license');
+        expect(
+          fetched.playStoreLink,
+          'https://play.google.com/store/apps/details?id=x',
+        );
+        expect(fetched.iosAppStoreLink, 'https://apps.apple.com/app/id1');
+        expect(fetched.imageDataVersion, 1);
 
-      await dao.updatePackMetadata(
-        'pack-1',
-        publisherEmail: '',
-        publisherWebsite: 'https://new.example',
-      );
-      fetched = await dao.getPack('pack-1');
-      expect(fetched!.publisherEmail, isNull);
-      expect(fetched.publisherWebsite, 'https://new.example');
-      expect(fetched.privacyPolicyWebsite, 'https://example.com/privacy');
-      expect(fetched.imageDataVersion, 1);
-    });
+        await dao.updatePackMetadata(
+          'pack-1',
+          publisherEmail: '',
+          publisherWebsite: 'https://new.example',
+        );
+        fetched = await dao.getPack('pack-1');
+        expect(fetched!.publisherEmail, isNull);
+        expect(fetched.publisherWebsite, 'https://new.example');
+        expect(fetched.privacyPolicyWebsite, 'https://example.com/privacy');
+        expect(fetched.imageDataVersion, 1);
+      },
+    );
 
     test('updatePackMetadata(trayImagePath:) DOES bump version', () async {
       final pack = _buildPack();
       await dao.createPack(pack);
 
-      await dao.updatePackMetadata('pack-1', trayImagePath: '/tmp/new_tray.png');
+      await dao.updatePackMetadata(
+        'pack-1',
+        trayImagePath: '/tmp/new_tray.png',
+      );
       final updated = await dao.getPack('pack-1');
 
       expect(updated!.trayImagePath, '/tmp/new_tray.png');
@@ -316,7 +460,10 @@ void main() {
           expect(copied.accessibilityText, original.accessibilityText);
           expect(copied.sortOrder, original.sortOrder);
           expect(copied.projectJson, original.projectJson);
-          expect(await storage.readBytes(copied.filePath), sourceStickerBytes[i]);
+          expect(
+            await storage.readBytes(copied.filePath),
+            sourceStickerBytes[i],
+          );
           final editorPath = await storage.editorAssetPath(
             newId,
             copied.id,
@@ -327,36 +474,44 @@ void main() {
             Uint8List.fromList([7, i, 7]),
           );
         }
-        expect(await storage.readBytes(duplicated.trayImagePath), sourceTrayBytes);
+        expect(
+          await storage.readBytes(duplicated.trayImagePath),
+          sourceTrayBytes,
+        );
         expect(duplicated.trayImagePath, isNot(source.trayImagePath));
         expect(duplicated.trayImagePath.endsWith('tray.png'), isTrue);
       });
 
-      test('duplicatePack leaves source identifier, name, version, files',
-          () async {
-        final source = await seedPack();
-        final sourceStickerBytes = await Future.wait(
-          source.stickers.map((s) => storage.readBytes(s.filePath)),
-        );
-        final sourceTrayBytes = await storage.readBytes(source.trayImagePath);
-
-        await copyDao.duplicatePack(source.identifier);
-
-        final after = await copyDao.getPack(source.identifier);
-        expect(after, isNotNull);
-        expect(after!.identifier, source.identifier);
-        expect(after.name, source.name);
-        expect(after.imageDataVersion, source.imageDataVersion);
-        expect(after.stickers.map((s) => s.id), source.stickers.map((s) => s.id));
-        expect(after.trayImagePath, source.trayImagePath);
-        expect(await storage.readBytes(after.trayImagePath), sourceTrayBytes);
-        for (var i = 0; i < after.stickers.length; i++) {
-          expect(
-            await storage.readBytes(after.stickers[i].filePath),
-            sourceStickerBytes[i],
+      test(
+        'duplicatePack leaves source identifier, name, version, files',
+        () async {
+          final source = await seedPack();
+          final sourceStickerBytes = await Future.wait(
+            source.stickers.map((s) => storage.readBytes(s.filePath)),
           );
-        }
-      });
+          final sourceTrayBytes = await storage.readBytes(source.trayImagePath);
+
+          await copyDao.duplicatePack(source.identifier);
+
+          final after = await copyDao.getPack(source.identifier);
+          expect(after, isNotNull);
+          expect(after!.identifier, source.identifier);
+          expect(after.name, source.name);
+          expect(after.imageDataVersion, source.imageDataVersion);
+          expect(
+            after.stickers.map((s) => s.id),
+            source.stickers.map((s) => s.id),
+          );
+          expect(after.trayImagePath, source.trayImagePath);
+          expect(await storage.readBytes(after.trayImagePath), sourceTrayBytes);
+          for (var i = 0; i < after.stickers.length; i++) {
+            expect(
+              await storage.readBytes(after.stickers[i].filePath),
+              sourceStickerBytes[i],
+            );
+          }
+        },
+      );
 
       test('duplicatePack truncates name to maxNameLength', () async {
         final longName = 'N' * StickerSpecs.maxNameLength;
@@ -368,48 +523,57 @@ void main() {
         expect(duplicated.name, longName);
       });
 
-      test('copyStickerToPack adds sticker, bumps dest version, source unchanged',
-          () async {
-        final source = await seedPack(identifier: 'from');
-        final dest = await seedPack(
-          identifier: 'to',
-          stickerCount: 1,
-          imageDataVersion: 4,
-        );
-        final sourceVersion = source.imageDataVersion;
-        final sourceCount = source.stickers.length;
-        final destVersion = dest.imageDataVersion;
-        final sourceBytes = await storage.readBytes(source.stickers.first.filePath);
+      test(
+        'copyStickerToPack adds sticker, bumps dest version, source unchanged',
+        () async {
+          final source = await seedPack(identifier: 'from');
+          final dest = await seedPack(
+            identifier: 'to',
+            stickerCount: 1,
+            imageDataVersion: 4,
+          );
+          final sourceVersion = source.imageDataVersion;
+          final sourceCount = source.stickers.length;
+          final destVersion = dest.imageDataVersion;
+          final sourceBytes = await storage.readBytes(
+            source.stickers.first.filePath,
+          );
 
-        final newStickerId = await copyDao.copyStickerToPack(
-          fromPackId: source.identifier,
-          stickerId: source.stickers.first.id,
-          toPackId: dest.identifier,
-        );
+          final newStickerId = await copyDao.copyStickerToPack(
+            fromPackId: source.identifier,
+            stickerId: source.stickers.first.id,
+            toPackId: dest.identifier,
+          );
 
-        final destAfter = await copyDao.getPack(dest.identifier);
-        expect(destAfter!.stickers, hasLength(dest.stickers.length + 1));
-        expect(destAfter.imageDataVersion, destVersion + 1);
-        final copied = destAfter.stickers.singleWhere((s) => s.id == newStickerId);
-        expect(copied.sortOrder, dest.stickers.length);
-        expect(copied.emojis, source.stickers.first.emojis);
-        expect(copied.projectJson, source.stickers.first.projectJson);
-        expect(await storage.readBytes(copied.filePath), sourceBytes);
-        final editorPath = await storage.editorAssetPath(
-          dest.identifier,
-          newStickerId,
-          'source.png',
-        );
-        expect(await storage.readBytes(editorPath), Uint8List.fromList([7, 0, 7]));
+          final destAfter = await copyDao.getPack(dest.identifier);
+          expect(destAfter!.stickers, hasLength(dest.stickers.length + 1));
+          expect(destAfter.imageDataVersion, destVersion + 1);
+          final copied = destAfter.stickers.singleWhere(
+            (s) => s.id == newStickerId,
+          );
+          expect(copied.sortOrder, dest.stickers.length);
+          expect(copied.emojis, source.stickers.first.emojis);
+          expect(copied.projectJson, source.stickers.first.projectJson);
+          expect(await storage.readBytes(copied.filePath), sourceBytes);
+          final editorPath = await storage.editorAssetPath(
+            dest.identifier,
+            newStickerId,
+            'source.png',
+          );
+          expect(
+            await storage.readBytes(editorPath),
+            Uint8List.fromList([7, 0, 7]),
+          );
 
-        final sourceAfter = await copyDao.getPack(source.identifier);
-        expect(sourceAfter!.imageDataVersion, sourceVersion);
-        expect(sourceAfter.stickers, hasLength(sourceCount));
-        expect(
-          sourceAfter.stickers.map((s) => s.id),
-          source.stickers.map((s) => s.id),
-        );
-      });
+          final sourceAfter = await copyDao.getPack(source.identifier);
+          expect(sourceAfter!.imageDataVersion, sourceVersion);
+          expect(sourceAfter.stickers, hasLength(sourceCount));
+          expect(
+            sourceAfter.stickers.map((s) => s.id),
+            source.stickers.map((s) => s.id),
+          );
+        },
+      );
 
       test('copyStickerToPack throws StateError when dest is full', () async {
         await seedPack(identifier: 'from', stickerCount: 1);
@@ -433,71 +597,154 @@ void main() {
         );
       });
 
-      test('copyStickerToPack throws StateError across animated/static',
-          () async {
-        await seedPack(identifier: 'static-src', isAnimated: false);
-        await seedPack(
-          identifier: 'anim-dest',
-          isAnimated: true,
-          stickerCount: 1,
+      test(
+        'copyStickerToPack throws StateError across animated/static',
+        () async {
+          await seedPack(identifier: 'static-src', isAnimated: false);
+          await seedPack(
+            identifier: 'anim-dest',
+            isAnimated: true,
+            stickerCount: 1,
+          );
+
+          await expectLater(
+            copyDao.copyStickerToPack(
+              fromPackId: 'static-src',
+              stickerId: 'static-src-sticker-0',
+              toPackId: 'anim-dest',
+            ),
+            throwsA(isA<StateError>()),
+          );
+        },
+      );
+
+      test(
+        'duplicatePack throws StateError when source pack is missing',
+        () async {
+          await expectLater(
+            copyDao.duplicatePack('missing'),
+            throwsA(isA<StateError>()),
+          );
+        },
+      );
+
+      test(
+        'copyStickerToPack throws StateError when source pack is missing',
+        () async {
+          await seedPack(identifier: 'to', stickerCount: 1);
+          await expectLater(
+            copyDao.copyStickerToPack(
+              fromPackId: 'missing',
+              stickerId: 'sticker-1',
+              toPackId: 'to',
+            ),
+            throwsA(isA<StateError>()),
+          );
+        },
+      );
+
+      test(
+        'copyStickerToPack throws StateError when dest pack is missing',
+        () async {
+          await seedPack(identifier: 'from', stickerCount: 1);
+          await expectLater(
+            copyDao.copyStickerToPack(
+              fromPackId: 'from',
+              stickerId: 'from-sticker-0',
+              toPackId: 'missing',
+            ),
+            throwsA(isA<StateError>()),
+          );
+        },
+      );
+
+      test(
+        'copyStickerToPack throws StateError when sticker is missing',
+        () async {
+          await seedPack(identifier: 'from', stickerCount: 1);
+          await seedPack(identifier: 'to', stickerCount: 1);
+          await expectLater(
+            copyDao.copyStickerToPack(
+              fromPackId: 'from',
+              stickerId: 'no-such-sticker',
+              toPackId: 'to',
+            ),
+            throwsA(isA<StateError>()),
+          );
+        },
+      );
+
+      test('duplicatePack removes the partially-written pack directory when '
+          'a later step throws, and leaves the source untouched', () async {
+        final source = await seedPack(identifier: 'pack-src');
+        final throwingDao = PackDao(
+          db,
+          storage: _ThrowingCopyEditorAssetsStorage(
+            rootProvider: () async => tempDir,
+          ),
         );
+        final packsDir = Directory(p.join(tempDir.path, 'packs'));
+        final dirsBefore = await packsDir
+            .list()
+            .map((entity) => p.basename(entity.path))
+            .toSet();
+        final packRowsBefore = await db.select(db.stickerPacks).get();
 
         await expectLater(
-          copyDao.copyStickerToPack(
-            fromPackId: 'static-src',
-            stickerId: 'static-src-sticker-0',
-            toPackId: 'anim-dest',
-          ),
-          throwsA(isA<StateError>()),
+          throwingDao.duplicatePack(source.identifier),
+          throwsException,
         );
+
+        final dirsAfter = await packsDir
+            .list()
+            .map((entity) => p.basename(entity.path))
+            .toSet();
+        expect(dirsAfter, dirsBefore);
+
+        final packRowsAfter = await db.select(db.stickerPacks).get();
+        expect(packRowsAfter.length, packRowsBefore.length);
+
+        // Source pack is untouched.
+        final sourceAfter = await throwingDao.getPack(source.identifier);
+        expect(sourceAfter, isNotNull);
+        expect(sourceAfter!.stickers, hasLength(source.stickers.length));
       });
 
-      test('duplicatePack throws StateError when source pack is missing',
-          () async {
-        await expectLater(
-          copyDao.duplicatePack('missing'),
-          throwsA(isA<StateError>()),
-        );
-      });
-
-      test('copyStickerToPack throws StateError when source pack is missing',
-          () async {
-        await seedPack(identifier: 'to', stickerCount: 1);
-        await expectLater(
-          copyDao.copyStickerToPack(
-            fromPackId: 'missing',
-            stickerId: 'sticker-1',
-            toPackId: 'to',
+      test('copyStickerToPack removes the copied sticker file and editor '
+          'assets when a later step throws', () async {
+        final source = await seedPack(identifier: 'from');
+        final dest = await seedPack(identifier: 'to', stickerCount: 1);
+        final throwingDao = PackDao(
+          db,
+          storage: _ThrowingCopyEditorAssetsStorage(
+            rootProvider: () async => tempDir,
           ),
-          throwsA(isA<StateError>()),
         );
-      });
+        final destDir = Directory(
+          p.join(tempDir.path, 'packs', dest.identifier),
+        );
+        final filesBefore = await destDir
+            .list(recursive: true)
+            .map((entity) => entity.path)
+            .toSet();
 
-      test('copyStickerToPack throws StateError when dest pack is missing',
-          () async {
-        await seedPack(identifier: 'from', stickerCount: 1);
         await expectLater(
-          copyDao.copyStickerToPack(
-            fromPackId: 'from',
-            stickerId: 'from-sticker-0',
-            toPackId: 'missing',
+          throwingDao.copyStickerToPack(
+            fromPackId: source.identifier,
+            stickerId: source.stickers.first.id,
+            toPackId: dest.identifier,
           ),
-          throwsA(isA<StateError>()),
+          throwsException,
         );
-      });
 
-      test('copyStickerToPack throws StateError when sticker is missing',
-          () async {
-        await seedPack(identifier: 'from', stickerCount: 1);
-        await seedPack(identifier: 'to', stickerCount: 1);
-        await expectLater(
-          copyDao.copyStickerToPack(
-            fromPackId: 'from',
-            stickerId: 'no-such-sticker',
-            toPackId: 'to',
-          ),
-          throwsA(isA<StateError>()),
-        );
+        final filesAfter = await destDir
+            .list(recursive: true)
+            .map((entity) => entity.path)
+            .toSet();
+        expect(filesAfter, filesBefore);
+
+        final destAfter = await throwingDao.getPack(dest.identifier);
+        expect(destAfter!.stickers, hasLength(dest.stickers.length));
       });
     });
   });

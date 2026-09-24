@@ -3,16 +3,21 @@
 /// [animatedEditorControllerProvider].
 library;
 
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
 import '../../app/di.dart';
 import '../../app/theme/tokens.dart';
+import 'animated_editor_export_service.dart';
 import 'animated_editor_state.dart';
 import 'editor_project.dart';
 import 'editor_screen.dart'
     show
+        EditorDiscardChangesSheet,
+        EditorSheetShell,
         editorAdjustBrightnessSlider,
         editorAdjustContrastSlider,
         editorAdjustSaturationSlider,
@@ -27,6 +32,7 @@ import 'widgets/export_size_meter.dart';
 import 'widgets/frame_editor_canvas.dart';
 
 const frameEditorTimeline = Key('frameEditorTimeline');
+const frameEditorCloseButton = Key('frameEditorCloseButton');
 const frameEditorSaveButton = Key('frameEditorSaveButton');
 const frameEditorPlayButton = Key('frameEditorPlayButton');
 const frameEditorCutoutTool = Key('frameEditorCutoutTool');
@@ -53,6 +59,12 @@ const frameEditorOnionSkinToggle = Key('frameEditorOnionSkinToggle');
 const frameEditorKeepComponentButton = Key('frameEditorKeepComponentButton');
 const frameEditorTextTool = Key('frameEditorTextTool');
 const frameEditorAddTextButton = Key('frameEditorAddTextButton');
+const frameEditorSaveFailureClose = Key('frameEditorSaveFailureClose');
+const frameEditorSaveFailureRetry = Key('frameEditorSaveFailureRetry');
+
+/// Shown when a save fails for a reason the export service did not name.
+const String _genericSaveFailure =
+    'Something went wrong while saving — try again';
 
 Key frameEditorExtraChip(String id) => Key('frameEditorExtraChip_$id');
 
@@ -211,13 +223,71 @@ class _FrameEditorScaffoldState extends ConsumerState<_FrameEditorScaffold> {
   }
 
   Future<void> _saveAndPop(AnimatedEditorController controller) async {
+    String? failure;
     try {
       await controller.save();
+    } on AnimatedEditorExportException catch (error) {
+      failure = error.message;
     } catch (_) {
-      return;
+      failure = _genericSaveFailure;
     }
     if (!mounted) return;
+    if (failure != null) {
+      final retry = await _showSaveFailure(failure);
+      if (retry == true && mounted) await _saveAndPop(controller);
+      return;
+    }
     context.pop(true);
+  }
+
+  Future<bool?> _showSaveFailure(String message) {
+    return showModalBottomSheet<bool>(
+      context: context,
+      useSafeArea: true,
+      builder: (sheetContext) => EditorSheetShell(
+        title: 'This sticker did not save',
+        children: [
+          Text(message, style: Theme.of(sheetContext).textTheme.bodyMedium),
+          const SizedBox(height: AppSpacing.x5),
+          Row(
+            children: [
+              Expanded(
+                child: TextButton(
+                  key: frameEditorSaveFailureClose,
+                  onPressed: () => Navigator.of(sheetContext).pop(false),
+                  child: const Text('Close'),
+                ),
+              ),
+              const SizedBox(width: AppSpacing.x3),
+              Expanded(
+                child: FilledButton(
+                  key: frameEditorSaveFailureRetry,
+                  onPressed: () => Navigator.of(sheetContext).pop(true),
+                  child: const Text('Try again'),
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// Pops straight away on a clean session; otherwise asks first.
+  Future<void> _handleClose(
+    BuildContext context,
+    AnimatedEditorSession session,
+  ) async {
+    if (!session.isDirty) {
+      context.pop();
+      return;
+    }
+    final discard = await showModalBottomSheet<bool>(
+      context: context,
+      useSafeArea: true,
+      builder: (sheetContext) => const EditorDiscardChangesSheet(),
+    );
+    if (discard == true && context.mounted) context.pop();
   }
 
   @override
@@ -291,111 +361,122 @@ class _FrameEditorScaffoldState extends ConsumerState<_FrameEditorScaffold> {
         ],
       ),
     );
-    return Scaffold(
-      appBar: AppBar(
-        leading: IconButton(
-          tooltip: 'Close editor',
-          icon: const Icon(Icons.close),
-          onPressed: () => context.pop(),
-        ),
-        title: const Text('Edit frames'),
-        actions: [
-          Padding(
-            padding: const EdgeInsets.only(right: AppSpacing.x3),
-            child: FilledButton(
-              key: frameEditorSaveButton,
-              onPressed: (!session.isDirty || session.isSaving)
-                  ? null
-                  : () => _saveAndPop(controller),
-              child: const Text('Save'),
-            ),
+    return PopScope(
+      canPop: !session.isDirty,
+      onPopInvokedWithResult: (didPop, _) {
+        if (didPop) return;
+        unawaited(_handleClose(context, session));
+      },
+      child: Scaffold(
+        appBar: AppBar(
+          leading: IconButton(
+            key: frameEditorCloseButton,
+            tooltip: 'Close editor',
+            icon: const Icon(Icons.close),
+            onPressed: () => _handleClose(context, session),
           ),
-        ],
-      ),
-      body: SafeArea(
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Material(
-              color: context.colors.surfaceRaised,
-              child: SingleChildScrollView(
-                scrollDirection: Axis.horizontal,
-                child: Row(
-                  children: [
-                    IconButton(
-                      icon: const Icon(Icons.undo),
-                      tooltip: 'Undo',
-                      onPressed: session.canUndo ? controller.undo : null,
-                    ),
-                    IconButton(
-                      icon: const Icon(Icons.redo),
-                      tooltip: 'Redo',
-                      onPressed: session.canRedo ? controller.redo : null,
-                    ),
-                    IconButton(
-                      key: frameEditorOnionSkinToggle,
-                      tooltip: 'Onion skin',
-                      isSelected: session.onionSkinEnabled,
-                      icon: const Icon(Icons.layers_outlined),
-                      selectedIcon: const Icon(Icons.layers),
-                      onPressed: () => controller.setOnionSkinEnabled(
-                        !session.onionSkinEnabled,
-                      ),
-                    ),
-                    ExportSizeMeter(
-                      encodedBytes: session.lastEncodedBytes,
-                      maxBytes: ExportSizeMeter.animatedCap(),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-            if (lastError != null)
-              Padding(
-                padding: const EdgeInsets.all(AppSpacing.x2),
-                child: Text(lastError),
-              ),
-            Expanded(
-              child: LayoutBuilder(
-                builder: (context, constraints) {
-                  final sideInspector =
-                      constraints.maxWidth >= AppLayout.editorBreakpoint ||
-                      (constraints.maxWidth >= 700 &&
-                          constraints.maxHeight < 500);
-                  final textScale =
-                      MediaQuery.textScalerOf(context).scale(14) / 14;
-                  final minimumHeight = sideInspector
-                      ? 420.0
-                      : 620.0 + (textScale - 1).clamp(0, 2) * 90;
-                  final workspace = sideInspector
-                      ? Row(
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          children: [
-                            Expanded(child: canvas),
-                            const VerticalDivider(width: 1),
-                            SizedBox(
-                              width: AppLayout.inspectorWidth,
-                              child: inspector,
-                            ),
-                          ],
-                        )
-                      : Column(
-                          children: [
-                            Expanded(flex: 5, child: canvas),
-                            const Divider(height: 1),
-                            Expanded(flex: 4, child: inspector),
-                          ],
-                        );
-                  if (constraints.maxHeight < minimumHeight) {
-                    return SingleChildScrollView(
-                      child: SizedBox(height: minimumHeight, child: workspace),
-                    );
-                  }
-                  return workspace;
-                },
+          title: const Text('Edit frames'),
+          actions: [
+            Padding(
+              padding: const EdgeInsets.only(right: AppSpacing.x3),
+              child: FilledButton(
+                key: frameEditorSaveButton,
+                onPressed: (!session.isDirty || session.isSaving)
+                    ? null
+                    : () => _saveAndPop(controller),
+                child: const Text('Save'),
               ),
             ),
           ],
+        ),
+        body: SafeArea(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Material(
+                color: context.colors.surfaceRaised,
+                child: SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  child: Row(
+                    children: [
+                      IconButton(
+                        icon: const Icon(Icons.undo),
+                        tooltip: 'Undo',
+                        onPressed: session.canUndo ? controller.undo : null,
+                      ),
+                      IconButton(
+                        icon: const Icon(Icons.redo),
+                        tooltip: 'Redo',
+                        onPressed: session.canRedo ? controller.redo : null,
+                      ),
+                      IconButton(
+                        key: frameEditorOnionSkinToggle,
+                        tooltip: 'Onion skin',
+                        isSelected: session.onionSkinEnabled,
+                        icon: const Icon(Icons.layers_outlined),
+                        selectedIcon: const Icon(Icons.layers),
+                        onPressed: () => controller.setOnionSkinEnabled(
+                          !session.onionSkinEnabled,
+                        ),
+                      ),
+                      ExportSizeMeter(
+                        encodedBytes: session.lastEncodedBytes,
+                        maxBytes: ExportSizeMeter.animatedCap(),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+              if (lastError != null)
+                Padding(
+                  padding: const EdgeInsets.all(AppSpacing.x2),
+                  child: Text(lastError),
+                ),
+              Expanded(
+                child: LayoutBuilder(
+                  builder: (context, constraints) {
+                    final sideInspector =
+                        constraints.maxWidth >= AppLayout.editorBreakpoint ||
+                        (constraints.maxWidth >= 700 &&
+                            constraints.maxHeight < 500);
+                    final textScale =
+                        MediaQuery.textScalerOf(context).scale(14) / 14;
+                    final minimumHeight = sideInspector
+                        ? 420.0
+                        : 620.0 + (textScale - 1).clamp(0, 2) * 90;
+                    final workspace = sideInspector
+                        ? Row(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              Expanded(child: canvas),
+                              const VerticalDivider(width: 1),
+                              SizedBox(
+                                width: AppLayout.inspectorWidth,
+                                child: inspector,
+                              ),
+                            ],
+                          )
+                        : Column(
+                            children: [
+                              Expanded(flex: 5, child: canvas),
+                              const Divider(height: 1),
+                              Expanded(flex: 4, child: inspector),
+                            ],
+                          );
+                    if (constraints.maxHeight < minimumHeight) {
+                      return SingleChildScrollView(
+                        child: SizedBox(
+                          height: minimumHeight,
+                          child: workspace,
+                        ),
+                      );
+                    }
+                    return workspace;
+                  },
+                ),
+              ),
+            ],
+          ),
         ),
       ),
     );
@@ -1287,8 +1368,10 @@ class _CutoutPanel extends StatelessWidget {
             min: -1,
             max: 1,
             value: adjust.brightness.clamp(-1, 1),
-            onChanged: (value) =>
-                controller.setSubjectAdjust(adjust.copyWith(brightness: value)),
+            onChanged: (value) => controller.previewSubjectAdjust(
+              adjust.copyWith(brightness: value),
+            ),
+            onChangeEnd: (_) => controller.endPreviewGesture(),
           ),
           Text('Contrast', style: Theme.of(context).textTheme.labelMedium),
           Slider(
@@ -1296,8 +1379,10 @@ class _CutoutPanel extends StatelessWidget {
             min: 0,
             max: 2,
             value: adjust.contrast.clamp(0, 2),
-            onChanged: (value) =>
-                controller.setSubjectAdjust(adjust.copyWith(contrast: value)),
+            onChanged: (value) => controller.previewSubjectAdjust(
+              adjust.copyWith(contrast: value),
+            ),
+            onChangeEnd: (_) => controller.endPreviewGesture(),
           ),
           Text('Saturation', style: Theme.of(context).textTheme.labelMedium),
           Slider(
@@ -1305,8 +1390,10 @@ class _CutoutPanel extends StatelessWidget {
             min: 0,
             max: 2,
             value: adjust.saturation.clamp(0, 2),
-            onChanged: (value) =>
-                controller.setSubjectAdjust(adjust.copyWith(saturation: value)),
+            onChanged: (value) => controller.previewSubjectAdjust(
+              adjust.copyWith(saturation: value),
+            ),
+            onChangeEnd: (_) => controller.endPreviewGesture(),
           ),
         ],
       ),
@@ -1352,7 +1439,10 @@ class _OutlinePanel extends StatelessWidget {
             value: outline.width.clamp(2, 24),
             onChanged: outline.enabled
                 ? (value) =>
-                      controller.setOutline(outline.copyWith(width: value))
+                      controller.previewOutline(outline.copyWith(width: value))
+                : null,
+            onChangeEnd: outline.enabled
+                ? (_) => controller.endPreviewGesture()
                 : null,
           ),
           const SizedBox(height: AppSpacing.x2),

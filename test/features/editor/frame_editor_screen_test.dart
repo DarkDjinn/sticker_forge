@@ -14,6 +14,7 @@ import 'package:go_router/go_router.dart';
 import 'package:google_fonts/google_fonts.dart';
 
 import 'package:sticker_forge/app/theme/app_theme.dart';
+import 'package:sticker_forge/features/editor/animated_editor_export_service.dart';
 import 'package:sticker_forge/features/editor/animated_editor_project.dart';
 import 'package:sticker_forge/features/editor/animated_editor_state.dart';
 import 'package:sticker_forge/features/editor/editor_project.dart';
@@ -126,6 +127,14 @@ class _FakeAnimatedEditorController extends AnimatedEditorController {
   AnimatedEditorSession _session;
   final selectedFrames = <int>[];
   int saveCalls = 0;
+
+  /// Thrown by [save] when set, so the screen's failure sheet can be driven.
+  Object? saveFailure;
+  final previewedAdjusts = <SubjectAdjust>[];
+  final previewedOutlines = <OutlineSettings>[];
+  final setAdjusts = <SubjectAdjust>[];
+  final setOutlines = <OutlineSettings>[];
+  int endPreviewGestureCalls = 0;
   int togglePlaybackCalls = 0;
   final selectedTools = <EditorTool>[];
   final addedImageSubjects = <Uint8List>[];
@@ -345,6 +354,17 @@ class _FakeAnimatedEditorController extends AnimatedEditorController {
 
   @override
   void setSubjectAdjust(SubjectAdjust adjust) {
+    setAdjusts.add(adjust);
+    _writeAdjust(adjust);
+  }
+
+  @override
+  void previewSubjectAdjust(SubjectAdjust adjust) {
+    previewedAdjusts.add(adjust);
+    _writeAdjust(adjust);
+  }
+
+  void _writeAdjust(SubjectAdjust adjust) {
     final frames = [..._session.project.frames];
     frames[_session.frameIndex] = frames[_session.frameIndex].copyWith(
       adjust: adjust,
@@ -354,7 +374,19 @@ class _FakeAnimatedEditorController extends AnimatedEditorController {
 
   @override
   void setOutline(OutlineSettings outline) {
+    setOutlines.add(outline);
     _emit(_copy(project: _session.project.copyWith(outline: outline)));
+  }
+
+  @override
+  void previewOutline(OutlineSettings outline) {
+    previewedOutlines.add(outline);
+    _emit(_copy(project: _session.project.copyWith(outline: outline)));
+  }
+
+  @override
+  void endPreviewGesture() {
+    endPreviewGestureCalls++;
   }
 
   @override
@@ -381,6 +413,8 @@ class _FakeAnimatedEditorController extends AnimatedEditorController {
   @override
   Future<void> save() async {
     saveCalls++;
+    final failure = saveFailure;
+    if (failure != null) throw failure;
   }
 
   @override
@@ -793,7 +827,10 @@ void main() {
       ]);
       expect(find.text('Add an image to move it.'), findsNothing);
       expect(find.text('Flip horizontal'), findsOneWidget);
-      expect(find.byKey(const Key('editorResetTransformButton')), findsOneWidget);
+      expect(
+        find.byKey(const Key('editorResetTransformButton')),
+        findsOneWidget,
+      );
       expect(find.byKey(editorAlignCenterButton), findsOneWidget);
 
       await _endTest(tester);
@@ -852,30 +889,29 @@ void main() {
     },
   );
 
-  testWidgets(
-    'Reset crop invokes setCropRect(null) when a crop is set',
-    (tester) async {
-      final harness = await _pumpFrameEditor(
-        tester,
+  testWidgets('Reset crop invokes setCropRect(null) when a crop is set', (
+    tester,
+  ) async {
+    final harness = await _pumpFrameEditor(
+      tester,
+      frameImage: frameImage,
+      session: _session(
         frameImage: frameImage,
-        session: _session(
-          frameImage: frameImage,
-          tool: EditorTool.crop,
-          cropRect: const CropRect(8, 8, 32, 32),
-        ),
-      );
+        tool: EditorTool.crop,
+        cropRect: const CropRect(8, 8, 32, 32),
+      ),
+    );
 
-      final reset = find.byKey(const Key('editorResetCropButton'));
-      expect(tester.widget<OutlinedButton>(reset).onPressed, isNotNull);
+    final reset = find.byKey(const Key('editorResetCropButton'));
+    expect(tester.widget<OutlinedButton>(reset).onPressed, isNotNull);
 
-      await tester.tap(reset);
-      await tester.pump();
+    await tester.tap(reset);
+    await tester.pump();
 
-      expect(harness.controller.cropRects, [null]);
+    expect(harness.controller.cropRects, [null]);
 
-      await _endTest(tester);
-    },
-  );
+    await _endTest(tester);
+  });
 
   testWidgets(
     'frameEditorPrimaryChip selects the primary via selectImageSubject(null)',
@@ -1327,6 +1363,182 @@ void main() {
     await tester.pump();
     expect(harness.controller.keepComponentArmedCalls, [true]);
     expect(find.text('Tap the part to keep'), findsOneWidget);
+
+    await _endTest(tester);
+  });
+
+  testWidgets('Close on a dirty editor asks before discarding', (tester) async {
+    final harness = await _pumpFrameEditor(tester, frameImage: frameImage);
+
+    await tester.tap(find.byKey(frameEditorCloseButton));
+    await tester.pump();
+    // The sheet's enter transition (~250ms) has to finish before its buttons
+    // sit at their final, hit-testable offsets.
+    await tester.pump(const Duration(milliseconds: 300));
+
+    expect(find.text('Discard changes?'), findsOneWidget);
+
+    await tester.tap(find.byKey(const Key('editorKeepEditingButton')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+
+    expect(find.text('Discard changes?'), findsNothing);
+    expect(find.byType(FrameEditorCanvas), findsOneWidget);
+    expect(harness.popped, isEmpty);
+
+    await tester.tap(find.byKey(frameEditorCloseButton));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.tap(find.byKey(const Key('editorDiscardButton')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+
+    expect(find.byType(FrameEditorCanvas), findsNothing);
+    expect(harness.popped, [null]);
+
+    await _endTest(tester);
+  });
+
+  testWidgets('Close on a clean editor pops without asking', (tester) async {
+    final harness = await _pumpFrameEditor(
+      tester,
+      frameImage: frameImage,
+      isDirty: false,
+    );
+
+    await tester.tap(find.byKey(frameEditorCloseButton));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+
+    expect(find.text('Discard changes?'), findsNothing);
+    expect(find.byType(FrameEditorCanvas), findsNothing);
+    expect(harness.popped, [null]);
+
+    await _endTest(tester);
+  });
+
+  testWidgets('a failed save shows the reason with Close and Try again', (
+    tester,
+  ) async {
+    const failureMessage = 'Over 500 KB — trim it';
+    final harness = await _pumpFrameEditor(tester, frameImage: frameImage);
+    harness.controller.saveFailure = const AnimatedEditorExportException(
+      'too_large',
+      failureMessage,
+    );
+
+    await tester.tap(find.byKey(frameEditorSaveButton));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+
+    expect(find.text('This sticker did not save'), findsOneWidget);
+    expect(find.text(failureMessage), findsOneWidget);
+    expect(harness.controller.saveCalls, 1);
+
+    await tester.tap(find.byKey(frameEditorSaveFailureClose));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+
+    expect(find.text('This sticker did not save'), findsNothing);
+    expect(find.byType(FrameEditorCanvas), findsOneWidget);
+    expect(harness.popped, isEmpty);
+    // Still dirty, so Save is still offered.
+    expect(
+      tester.widget<FilledButton>(find.byKey(frameEditorSaveButton)).onPressed,
+      isNotNull,
+    );
+
+    await tester.tap(find.byKey(frameEditorSaveButton));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(harness.controller.saveCalls, 2);
+
+    // Let the retry succeed: it saves again and pops the editor.
+    harness.controller.saveFailure = null;
+    await tester.tap(find.byKey(frameEditorSaveFailureRetry));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+
+    expect(harness.controller.saveCalls, 3);
+    expect(find.byType(FrameEditorCanvas), findsNothing);
+    expect(harness.popped, [true]);
+
+    await _endTest(tester);
+  });
+
+  testWidgets('an unnamed save failure falls back to generic copy', (
+    tester,
+  ) async {
+    final harness = await _pumpFrameEditor(tester, frameImage: frameImage);
+    harness.controller.saveFailure = StateError('disk gone');
+
+    await tester.tap(find.byKey(frameEditorSaveButton));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+
+    expect(
+      find.text('Something went wrong while saving — try again'),
+      findsOneWidget,
+    );
+    expect(harness.popped, isEmpty);
+
+    await tester.tap(find.byKey(frameEditorSaveFailureClose));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+
+    expect(find.byType(FrameEditorCanvas), findsOneWidget);
+
+    await _endTest(tester);
+  });
+
+  testWidgets('dragging an adjust slider previews and ends one gesture', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final harness = await _pumpFrameEditor(tester, frameImage: frameImage);
+
+    final slider = find.byKey(editorAdjustBrightnessSlider);
+    await tester.ensureVisible(slider);
+    await tester.pump();
+    await tester.drag(slider, const Offset(40, 0));
+    await tester.pump();
+
+    expect(harness.controller.previewedAdjusts, isNotEmpty);
+    expect(harness.controller.setAdjusts, isEmpty);
+    expect(harness.controller.endPreviewGestureCalls, 1);
+
+    await _endTest(tester);
+  });
+
+  testWidgets('dragging the outline width slider previews one gesture', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final harness = await _pumpFrameEditor(
+      tester,
+      frameImage: frameImage,
+      tool: EditorTool.outline,
+    );
+
+    // The animated project starts with the outline off, which disables the
+    // width slider.
+    await tester.tap(find.byKey(const Key('editorOutlineEnabledSwitch')));
+    await tester.pump();
+    harness.controller.setOutlines.clear();
+
+    final slider = find.byKey(const Key('editorOutlineWidthSlider'));
+    await tester.ensureVisible(slider);
+    await tester.pump();
+    await tester.drag(slider, const Offset(40, 0));
+    await tester.pump();
+
+    expect(harness.controller.previewedOutlines, isNotEmpty);
+    expect(harness.controller.setOutlines, isEmpty);
+    expect(harness.controller.endPreviewGestureCalls, 1);
 
     await _endTest(tester);
   });

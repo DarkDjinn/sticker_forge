@@ -102,6 +102,7 @@ enum ValidationCode {
   frameTooShort, // any frame < 8 ms
   animationTooLong, // total > 10 s
   firstFrameIncomplete, // first ANMF frame does not cover the canvas
+  animationUnreadable, // animated flag set but ANMF frames could not be read
 }
 
 class ValidationIssue {
@@ -413,6 +414,12 @@ class PackValidator {
           ValidationCode.trayAnimated,
           'Tray icon must be a still image — replace the animated one',
         ),
+      if (trayInfo.format != ImageFormat.png &&
+          trayInfo.format != ImageFormat.webp)
+        _error(
+          ValidationCode.trayWrongFormat,
+          'Tray icon must be a PNG or WebP image — replace it',
+        ),
     ];
   }
 
@@ -455,20 +462,33 @@ class PackValidator {
           'into the chat',
           stickerId: stickerId,
         ),
-      ..._validateAnimationFrames(stickerId, info.animation),
+      ..._validateAnimationFrames(stickerId, info),
     ];
   }
 
-  /// Frame-level checks for animated stickers. Keys off [animation] being
-  /// present, not the pack's animation flag — [stickerAnimationMismatch]
+  /// Frame-level checks for animated stickers. Keys off [info.animation]
+  /// being present, not the pack's animation flag — [stickerAnimationMismatch]
   /// already flags an animated sticker in a static pack, but these frame
   /// checks still apply so the fix-it list is complete. Null (flag-only)
-  /// animation info yields no findings here.
+  /// animation info on a static sticker yields no findings here; null
+  /// animation info on an animated sticker means the ANMF frames could not
+  /// be parsed and is reported as [ValidationCode.animationUnreadable] —
+  /// WhatsApp would reject the file, so the pack must not be installable.
   List<ValidationIssue> _validateAnimationFrames(
     String stickerId,
-    AnimationInfo? animation,
+    StickerAssetInfo info,
   ) {
-    if (animation == null) return const [];
+    final animation = info.animation;
+    if (animation == null) {
+      return [
+        if (info.isAnimated)
+          _error(
+            ValidationCode.animationUnreadable,
+            "Couldn't read this animation's frames — re-export the sticker",
+            stickerId: stickerId,
+          ),
+      ];
+    }
     return [
       if (animation.frameDurationsMs.any(
         (durationMs) => durationMs < StickerSpecs.minAnimationFrameMs,

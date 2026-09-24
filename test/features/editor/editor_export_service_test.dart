@@ -269,6 +269,19 @@ void main() {
   Future<void> saveAsset(String name, Uint8List bytes) =>
       storage.saveEditorAssetBytes(packId, stickerId, name, bytes);
 
+  Future<void> expectReturnedStickerMatchesDaoRow(
+    Sticker returned, {
+    String packIdentifier = packId,
+  }) async {
+    final row = (await dao.getPack(packIdentifier))!.stickers
+        .singleWhere((s) => s.id == returned.id);
+    expect(returned.filePath, row.filePath);
+    expect(returned.projectJson, row.projectJson);
+    expect(returned.emojis, row.emojis);
+    expect(returned.sortOrder, row.sortOrder);
+    expect(returned.updatedAt, row.updatedAt);
+  }
+
   Future<void> createPack({List<Sticker> stickers = const []}) {
     final now = DateTime.utc(2026, 1, 1, 12);
     return dao.createPack(
@@ -639,35 +652,38 @@ void main() {
       },
     );
 
-    test('a horizontal red pen stroke paints opaque red on the stroke', () async {
-      await saveAsset(
-        'source.png',
-        await _solidPng(4, 4, color: const ui.Color(0x00000000)),
-      );
+    test(
+      'a horizontal red pen stroke paints opaque red on the stroke',
+      () async {
+        await saveAsset(
+          'source.png',
+          await _solidPng(4, 4, color: const ui.Color(0x00000000)),
+        );
 
-      final rgba = await service.renderRgba(
-        packId,
-        stickerId,
-        const EditorProject(
-          sourceImageName: 'source.png',
-          drawStrokes: [
-            DrawStroke(
-              id: 'pen',
-              kind: DrawBrushKind.pen,
-              colorArgb: 0xFFFF0000,
-              width: 24,
-              points: [64, 256, 448, 256],
-            ),
-          ],
-        ),
-      );
+        final rgba = await service.renderRgba(
+          packId,
+          stickerId,
+          const EditorProject(
+            sourceImageName: 'source.png',
+            drawStrokes: [
+              DrawStroke(
+                id: 'pen',
+                kind: DrawBrushKind.pen,
+                colorArgb: 0xFFFF0000,
+                width: 24,
+                points: [64, 256, 448, 256],
+              ),
+            ],
+          ),
+        );
 
-      expect(_alphaAt(rgba, 256, 256), 255);
-      expect(_redAt(rgba, 256, 256), greaterThan(200));
-      expect(_greenAt(rgba, 256, 256), lessThan(50));
-      expect(_blueAt(rgba, 256, 256), lessThan(50));
-      expect(_alphaAt(rgba, 256, 32), 0);
-    });
+        expect(_alphaAt(rgba, 256, 256), 255);
+        expect(_redAt(rgba, 256, 256), greaterThan(200));
+        expect(_greenAt(rgba, 256, 256), lessThan(50));
+        expect(_blueAt(rgba, 256, 256), lessThan(50));
+        expect(_alphaAt(rgba, 256, 32), 0);
+      },
+    );
 
     test('a white draw stroke paints above a red extra', () async {
       await saveAsset(
@@ -742,42 +758,8 @@ void main() {
       expect(_anyNearWhiteInBox(rgba, cx: 256, cy: 256, radius: 40), isTrue);
     });
 
-    test('an eraser punch clears the overlap and leaves the rest of the pen', () async {
-      await saveAsset(
-        'source.png',
-        await _solidPng(4, 4, color: const ui.Color(0x00000000)),
-      );
-
-      final rgba = await service.renderRgba(
-        packId,
-        stickerId,
-        const EditorProject(
-          sourceImageName: 'source.png',
-          drawStrokes: [
-            DrawStroke(
-              id: 'pen',
-              kind: DrawBrushKind.pen,
-              colorArgb: 0xFFFF0000,
-              width: 20,
-              points: [64, 256, 448, 256],
-            ),
-            DrawStroke(
-              id: 'eraser',
-              kind: DrawBrushKind.eraser,
-              colorArgb: 0xFFFFFFFF,
-              width: 32,
-              points: [256, 240, 256, 272],
-            ),
-          ],
-        ),
-      );
-
-      expect(_alphaAt(rgba, 256, 256), lessThan(40));
-      expect(_alphaAt(rgba, 120, 256), greaterThan(200));
-    });
-
     test(
-      'a white text background fills a stretched box away from the natural glyph',
+      'an eraser punch clears the overlap and leaves the rest of the pen',
       () async {
         await saveAsset(
           'source.png',
@@ -789,59 +771,90 @@ void main() {
           stickerId,
           const EditorProject(
             sourceImageName: 'source.png',
-            textLayers: [
-              TextLayer(
-                id: 't1',
-                text: 'A',
-                fontFamily: 'Inter',
-                fontSize: 80,
-                colorArgb: 0xFF000000,
-                backgroundKind: TextBackgroundKind.white,
-                boxWidth: 240,
-                boxHeight: 160,
-                transform: LayerTransform(offset: ui.Offset(256, 256)),
+            drawStrokes: [
+              DrawStroke(
+                id: 'pen',
+                kind: DrawBrushKind.pen,
+                colorArgb: 0xFFFF0000,
+                width: 20,
+                points: [64, 256, 448, 256],
+              ),
+              DrawStroke(
+                id: 'eraser',
+                kind: DrawBrushKind.eraser,
+                colorArgb: 0xFFFFFFFF,
+                width: 32,
+                points: [256, 240, 256, 272],
               ),
             ],
           ),
         );
 
-        // Stretch puts glyph ink at +90 on the midline (natural 'A' is
-        // far narrower). The white backdrop is the padded dest, sampled
-        // on the bottom edge so it is not covered by the letter.
-        expect(_alphaAt(rgba, 256 + 90, 256), 255);
-        expect(_redAt(rgba, 256 + 90, 256), lessThan(50));
-        expect(_greenAt(rgba, 256 + 90, 256), lessThan(50));
-        expect(_blueAt(rgba, 256 + 90, 256), lessThan(50));
-        expect(_alphaAt(rgba, 256, 256 + 80), 255);
-        expect(_redAt(rgba, 256, 256 + 80), greaterThan(200));
-        expect(_greenAt(rgba, 256, 256 + 80), greaterThan(200));
-        expect(_blueAt(rgba, 256, 256 + 80), greaterThan(200));
+        expect(_alphaAt(rgba, 256, 256), lessThan(40));
+        expect(_alphaAt(rgba, 120, 256), greaterThan(200));
       },
     );
 
-    test(
-      'brightness 1 adjust exports near-white subject interior',
-      () async {
-        await saveAsset(
-          'source.png',
-          await _solidPng(8, 8, color: const ui.Color(0xFF204080)),
-        );
+    test('a white text background fills a stretched box away from the natural glyph', () async {
+      await saveAsset(
+        'source.png',
+        await _solidPng(4, 4, color: const ui.Color(0x00000000)),
+      );
 
-        final rgba = await service.renderRgba(
-          packId,
-          stickerId,
-          const EditorProject(
-            sourceImageName: 'source.png',
-            adjust: SubjectAdjust(brightness: 1),
-          ),
-        );
+      final rgba = await service.renderRgba(
+        packId,
+        stickerId,
+        const EditorProject(
+          sourceImageName: 'source.png',
+          textLayers: [
+            TextLayer(
+              id: 't1',
+              text: 'A',
+              fontFamily: 'Inter',
+              fontSize: 80,
+              colorArgb: 0xFF000000,
+              backgroundKind: TextBackgroundKind.white,
+              boxWidth: 240,
+              boxHeight: 160,
+              transform: LayerTransform(offset: ui.Offset(256, 256)),
+            ),
+          ],
+        ),
+      );
 
-        expect(_alphaAt(rgba, 256, 256), 255);
-        expect(_redAt(rgba, 256, 256), greaterThanOrEqualTo(240));
-        expect(_greenAt(rgba, 256, 256), greaterThanOrEqualTo(240));
-        expect(_blueAt(rgba, 256, 256), greaterThanOrEqualTo(240));
-      },
-    );
+      // Stretch puts glyph ink at +90 on the midline (natural 'A' is
+      // far narrower). The white backdrop is the padded dest, sampled
+      // on the bottom edge so it is not covered by the letter.
+      expect(_alphaAt(rgba, 256 + 90, 256), 255);
+      expect(_redAt(rgba, 256 + 90, 256), lessThan(50));
+      expect(_greenAt(rgba, 256 + 90, 256), lessThan(50));
+      expect(_blueAt(rgba, 256 + 90, 256), lessThan(50));
+      expect(_alphaAt(rgba, 256, 256 + 80), 255);
+      expect(_redAt(rgba, 256, 256 + 80), greaterThan(200));
+      expect(_greenAt(rgba, 256, 256 + 80), greaterThan(200));
+      expect(_blueAt(rgba, 256, 256 + 80), greaterThan(200));
+    });
+
+    test('brightness 1 adjust exports near-white subject interior', () async {
+      await saveAsset(
+        'source.png',
+        await _solidPng(8, 8, color: const ui.Color(0xFF204080)),
+      );
+
+      final rgba = await service.renderRgba(
+        packId,
+        stickerId,
+        const EditorProject(
+          sourceImageName: 'source.png',
+          adjust: SubjectAdjust(brightness: 1),
+        ),
+      );
+
+      expect(_alphaAt(rgba, 256, 256), 255);
+      expect(_redAt(rgba, 256, 256), greaterThanOrEqualTo(240));
+      expect(_greenAt(rgba, 256, 256), greaterThanOrEqualTo(240));
+      expect(_blueAt(rgba, 256, 256), greaterThanOrEqualTo(240));
+    });
 
     test('layerOrder paints primary above an extra', () async {
       await saveAsset(
@@ -1060,6 +1073,7 @@ void main() {
         expect(sticker.accessibilityText, '');
         expect(sticker.projectJson, project.encode());
         expect(File(sticker.filePath).existsSync(), isTrue);
+        await expectReturnedStickerMatchesDaoRow(sticker);
 
         final pack = await dao.getPack(packId);
         expect(pack!.stickers, hasLength(2));
@@ -1077,6 +1091,7 @@ void main() {
       );
 
       expect(sticker.sortOrder, 0);
+      await expectReturnedStickerMatchesDaoRow(sticker);
     });
 
     test(
@@ -1108,6 +1123,8 @@ void main() {
         expect(sticker.sortOrder, 5);
         expect(sticker.projectJson, project.encode());
         expect(sticker.filePath, isNot('/tmp/old.webp'));
+
+        await expectReturnedStickerMatchesDaoRow(sticker);
 
         final pack = await dao.getPack(packId);
         expect(pack!.stickers, hasLength(1));

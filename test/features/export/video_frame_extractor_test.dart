@@ -50,34 +50,39 @@ void main() {
         .setMockMethodCallHandler(channel, null);
   });
 
-  test('extractFromPath contain-fits two native stills onto 512 RGBA', () async {
-    final first = await _tinyPng(color: const ui.Color(0xFFFF0000));
-    final second = await _tinyPng(color: const ui.Color(0xFF00FF00));
+  test(
+    'extractFromPath contain-fits two native stills onto 512 RGBA',
+    () async {
+      final first = await _tinyPng(color: const ui.Color(0xFFFF0000));
+      final second = await _tinyPng(color: const ui.Color(0xFF00FF00));
 
-    setHandler((call) async {
-      return <String, Object>{
-        'frames': [first, second],
-        'durationsMs': [100, 100],
-        'sourceFrameCount': 2,
-        'wasTrimmed': false,
-      };
-    });
+      setHandler((call) async {
+        return <String, Object>{
+          'frames': [first, second],
+          'durationsMs': [100, 100],
+          'sourceFrameCount': 2,
+          'wasTrimmed': false,
+        };
+      });
 
-    final result = await VideoFrameExtractor().extractFromPath('/tmp/clip.mp4');
+      final result = await VideoFrameExtractor().extractFromPath(
+        '/tmp/clip.mp4',
+      );
 
-    expect(result.animation.frames.length, 2);
-    expect(result.animation.frames[0].length, 512 * 512 * 4);
-    expect(result.animation.frames[1].length, 512 * 512 * 4);
-    expect(result.traySourceBytes, first);
+      expect(result.animation.frames.length, 2);
+      expect(result.animation.frames[0].length, 512 * 512 * 4);
+      expect(result.animation.frames[1].length, 512 * 512 * 4);
+      expect(result.traySourceBytes, first);
 
-    expect(calls, hasLength(1));
-    expect(calls.single.method, VideoFrameExtractor.methodExtract);
-    final args = calls.single.arguments as Map;
-    expect(args['path'], '/tmp/clip.mp4');
-    expect(args['maxDurationMs'], StickerSpecs.maxAnimationTotalMs);
-    expect(args['intervalMs'], VideoFrameExtractor.defaultIntervalMs);
-    expect(args['maxFrames'], AnimatedFrameExtractor.defaultMaxFrames);
-  });
+      expect(calls, hasLength(1));
+      expect(calls.single.method, VideoFrameExtractor.methodExtract);
+      final args = calls.single.arguments as Map;
+      expect(args['path'], '/tmp/clip.mp4');
+      expect(args['maxDurationMs'], StickerSpecs.maxAnimationTotalMs);
+      expect(args['intervalMs'], VideoFrameExtractor.defaultIntervalMs);
+      expect(args['maxFrames'], AnimatedFrameExtractor.defaultMaxFrames);
+    },
+  );
 
   test('platform unreadable_video maps to VideoExtractException', () async {
     setHandler(
@@ -98,5 +103,30 @@ void main() {
       ),
     );
     expect(calls, hasLength(1));
+  });
+
+  test('invalid frame bytes throw VideoExtractException', () async {
+    final valid = await _tinyPng(color: const ui.Color(0xFFFF0000));
+    final invalid = Uint8List.fromList([0, 1, 2, 3, 4]);
+
+    setHandler((call) async {
+      return <String, Object>{
+        'frames': [valid, invalid],
+        'durationsMs': [100, 100],
+        'sourceFrameCount': 2,
+        'wasTrimmed': false,
+      };
+    });
+
+    await expectLater(
+      VideoFrameExtractor().extractFromPath('/tmp/bad-frame.mp4'),
+      throwsA(
+        isA<VideoExtractException>().having(
+          (e) => e.code,
+          'code',
+          'unreadable_video',
+        ),
+      ),
+    );
   });
 }

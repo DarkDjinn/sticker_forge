@@ -6,7 +6,6 @@
 /// pump in a widget test with plain lists and callbacks.
 library;
 
-import 'dart:io';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
@@ -14,6 +13,7 @@ import 'package:flutter/services.dart';
 
 import '../../../app/theme/tokens.dart';
 import '../../../common/widgets/die_cut_thumbnail.dart';
+import '../../../common/widgets/stored_image.dart';
 import '../../../domain/models.dart';
 
 const Duration _entryDuration = Duration(milliseconds: 200);
@@ -265,8 +265,9 @@ class _StickerThumbnail extends StatelessWidget {
         children: [
           Padding(
             padding: const EdgeInsets.all(AppSpacing.x2),
-            child: Image.file(
-              File(sticker.filePath),
+            child: StoredImage(
+              path: sticker.filePath,
+              version: sticker.updatedAt,
               fit: BoxFit.contain,
               errorBuilder: (context, error, stackTrace) => Center(
                 child: Icon(

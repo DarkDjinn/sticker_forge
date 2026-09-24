@@ -47,7 +47,8 @@ class EditorExportService {
   /// Renders [project] at exactly 512x512 and saves it as [stickerId] in
   /// [packIdentifier], creating or replacing the sticker row (existing row:
   /// keep emojis/sortOrder/accessibilityText, replace filePath bytes and
-  /// projectJson; new row: sortOrder = max+1, emojis empty).
+  /// projectJson; new row: sortOrder = max+1, emojis empty). Returns the
+  /// sticker as persisted (including DAO-stamped [Sticker.updatedAt]).
   ///
   /// Render order (all in 512-space): transparent canvas, then layers in
   /// [resolvedLayerPaintOrder] (default primary outline+subject → extras →
@@ -111,7 +112,13 @@ class EditorExportService {
           );
 
     await _dao.upsertSticker(packIdentifier, sticker);
-    return sticker;
+    // Re-read so callers get DAO-stamped updatedAt (image cache keys on it;
+    // the on-disk sticker path is stable across saves).
+    final persisted = await _dao.getPack(packIdentifier);
+    final stored = persisted?.stickers
+        .where((s) => s.id == stickerId)
+        .firstOrNull;
+    return stored ?? sticker;
   }
 
   /// Pure render step exposed for tests and previews: 512x512 RGBA bytes.

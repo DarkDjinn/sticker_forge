@@ -33,9 +33,7 @@ class PackDao {
   /// every change without a separate join-stream over [Stickers].
   Stream<List<StickerPack>> watchAllPacks() {
     return _db.select(_db.stickerPacks).watch().asyncMap((packRows) async {
-      final packs = await Future.wait(
-        packRows.map((row) => _hydratePack(row)),
-      );
+      final packs = await Future.wait(packRows.map((row) => _hydratePack(row)));
       return packs;
     });
   }
@@ -110,7 +108,9 @@ class PackDao {
       )..where((p) => p.identifier.equals(identifier))).write(
         StickerPacksCompanion(
           name: name != null ? Value(name) : const Value.absent(),
-          publisher: publisher != null ? Value(publisher) : const Value.absent(),
+          publisher: publisher != null
+              ? Value(publisher)
+              : const Value.absent(),
           trayImagePath: trayImagePath != null
               ? Value(trayImagePath)
               : const Value.absent(),
@@ -155,9 +155,7 @@ class PackDao {
       await _requirePackRow(packIdentifier);
       await _db
           .into(_db.stickers)
-          .insertOnConflictUpdate(
-            _stickerCompanion(packIdentifier, sticker),
-          );
+          .insertOnConflictUpdate(_stickerCompanion(packIdentifier, sticker));
       await _bumpVersionAndTouch(packIdentifier);
     });
   }
@@ -169,7 +167,8 @@ class PackDao {
       await _requirePackRow(packIdentifier);
       await (_db.delete(_db.stickers)..where(
             (s) =>
-                s.id.equals(stickerId) & s.packIdentifier.equals(packIdentifier),
+                s.id.equals(stickerId) &
+                s.packIdentifier.equals(packIdentifier),
           ))
           .go();
       await _bumpVersionAndTouch(packIdentifier);
@@ -178,12 +177,25 @@ class PackDao {
 
   /// Rewrites `sortOrder` for every sticker in [packIdentifier] to match the
   /// position of its id in [orderedStickerIds], then bumps the version once.
+  /// Does NOT touch `updatedAt` on the reordered stickers: reordering does
+  /// not change sticker bytes, so thumbnail caches must not re-decode.
+  ///
+  /// Throws [ArgumentError] if [orderedStickerIds] is not exactly a
+  /// permutation of the pack's current sticker ids (missing id, extra/
+  /// unknown id, or a duplicate) — nothing is written in that case.
   Future<void> reorderStickers(
     String packIdentifier,
     List<String> orderedStickerIds,
   ) async {
     await _db.transaction(() async {
       await _requirePackRow(packIdentifier);
+      final existingIds =
+          await (_db.select(_db.stickers)
+                ..where((s) => s.packIdentifier.equals(packIdentifier)))
+              .map((row) => row.id)
+              .get();
+      _requirePermutation(existingIds.toSet(), orderedStickerIds);
+
       for (var index = 0; index < orderedStickerIds.length; index++) {
         final stickerId = orderedStickerIds[index];
         await (_db.update(_db.stickers)..where(
@@ -197,11 +209,36 @@ class PackDao {
     });
   }
 
+  /// Throws [ArgumentError] unless [orderedStickerIds] contains every id in
+  /// [existingIds] exactly once (no missing id, no extra/unknown id, no
+  /// duplicate).
+  void _requirePermutation(
+    Set<String> existingIds,
+    List<String> orderedStickerIds,
+  ) {
+    final orderedIdsSet = orderedStickerIds.toSet();
+    final noDuplicates = orderedIdsSet.length == orderedStickerIds.length;
+    final isPermutation =
+        noDuplicates &&
+        orderedIdsSet.length == existingIds.length &&
+        orderedIdsSet.containsAll(existingIds);
+    if (!isPermutation) {
+      throw ArgumentError.value(
+        orderedStickerIds,
+        'orderedStickerIds',
+        'must contain every sticker of the pack exactly once',
+      );
+    }
+  }
+
   /// Copies [identifier] to a new pack. New identifier is Uuid().v4().
   /// Name is `$name (copy)` trimmed to StickerSpecs.maxNameLength.
   /// Stickers get new UUIDs; files and editor dirs are copied.
   /// Source pack is untouched. Returns the new identifier.
   /// Throws StateError if the source pack is missing.
+  /// If anything fails after a file was copied, the partially-written
+  /// `packs/<newId>/` directory is removed (best-effort) before the
+  /// original error is rethrown; the source pack is untouched either way.
   Future<String> duplicatePack(String identifier) async {
     final source = await getPack(identifier);
     if (source == null) {
@@ -212,59 +249,68 @@ class PackDao {
     final newId = uuid.v4();
     final now = DateTime.now().toUtc();
 
-    final trayPath = source.trayImagePath.isEmpty
-        ? source.trayImagePath
-        : await storage.copyTrayFile(
-            fromPath: source.trayImagePath,
-            toPackIdentifier: newId,
-          );
+    try {
+      final trayPath = source.trayImagePath.isEmpty
+          ? source.trayImagePath
+          : await storage.copyTrayFile(
+              fromPath: source.trayImagePath,
+              toPackIdentifier: newId,
+            );
 
-    final newStickers = <Sticker>[];
-    for (final sticker in source.stickers) {
-      final newStickerId = uuid.v4();
-      final newPath = await storage.copyStickerFile(
-        fromPath: sticker.filePath,
-        toPackIdentifier: newId,
-        toStickerId: newStickerId,
-      );
-      await storage.copyEditorAssets(
-        fromPackIdentifier: source.identifier,
-        fromStickerId: sticker.id,
-        toPackIdentifier: newId,
-        toStickerId: newStickerId,
-      );
-      newStickers.add(
-        Sticker(
-          id: newStickerId,
-          filePath: newPath,
-          emojis: sticker.emojis,
-          accessibilityText: sticker.accessibilityText,
-          sortOrder: sticker.sortOrder,
-          projectJson: sticker.projectJson,
+      final newStickers = <Sticker>[];
+      for (final sticker in source.stickers) {
+        final newStickerId = uuid.v4();
+        final newPath = await storage.copyStickerFile(
+          fromPath: sticker.filePath,
+          toPackIdentifier: newId,
+          toStickerId: newStickerId,
+        );
+        await storage.copyEditorAssets(
+          fromPackIdentifier: source.identifier,
+          fromStickerId: sticker.id,
+          toPackIdentifier: newId,
+          toStickerId: newStickerId,
+        );
+        newStickers.add(
+          Sticker(
+            id: newStickerId,
+            filePath: newPath,
+            emojis: sticker.emojis,
+            accessibilityText: sticker.accessibilityText,
+            sortOrder: sticker.sortOrder,
+            projectJson: sticker.projectJson,
+          ),
+        );
+      }
+
+      await createPack(
+        StickerPack(
+          identifier: newId,
+          name: _duplicatedPackName(source.name),
+          publisher: source.publisher,
+          trayImagePath: trayPath,
+          isAnimated: source.isAnimated,
+          imageDataVersion: 1,
+          createdAt: now,
+          updatedAt: now,
+          stickers: newStickers,
+          publisherEmail: source.publisherEmail,
+          publisherWebsite: source.publisherWebsite,
+          privacyPolicyWebsite: source.privacyPolicyWebsite,
+          licenseAgreementWebsite: source.licenseAgreementWebsite,
+          playStoreLink: source.playStoreLink,
+          iosAppStoreLink: source.iosAppStoreLink,
         ),
       );
+      return newId;
+    } catch (error) {
+      try {
+        await storage.deletePackDirectory(newId);
+      } catch (_) {
+        // Best-effort cleanup; the original error below is what matters.
+      }
+      rethrow;
     }
-
-    await createPack(
-      StickerPack(
-        identifier: newId,
-        name: _duplicatedPackName(source.name),
-        publisher: source.publisher,
-        trayImagePath: trayPath,
-        isAnimated: source.isAnimated,
-        imageDataVersion: 1,
-        createdAt: now,
-        updatedAt: now,
-        stickers: newStickers,
-        publisherEmail: source.publisherEmail,
-        publisherWebsite: source.publisherWebsite,
-        privacyPolicyWebsite: source.privacyPolicyWebsite,
-        licenseAgreementWebsite: source.licenseAgreementWebsite,
-        playStoreLink: source.playStoreLink,
-        iosAppStoreLink: source.iosAppStoreLink,
-      ),
-    );
-    return newId;
   }
 
   /// Copies one sticker into [toPackId]. New sticker id is Uuid().v4().
@@ -273,6 +319,9 @@ class PackDao {
   /// Throws StateError if source pack, dest pack, or sticker is missing.
   /// Throws StateError if dest.isAnimated != source.isAnimated.
   /// Throws StateError if dest already has StickerSpecs.maxStickersPerPack.
+  /// If anything fails after the sticker file was copied, the copied file
+  /// and editor assets at `toPackId`/`newStickerId` are removed
+  /// (best-effort) before the original error is rethrown.
   Future<String> copyStickerToPack({
     required String fromPackId,
     required String stickerId,
@@ -294,9 +343,7 @@ class PackDao {
       }
     }
     if (sticker == null) {
-      throw StateError(
-        'No sticker "$stickerId" in pack "$fromPackId"',
-      );
+      throw StateError('No sticker "$stickerId" in pack "$fromPackId"');
     }
     if (destPack.isAnimated != sourcePack.isAnimated) {
       throw StateError(
@@ -313,30 +360,47 @@ class PackDao {
     final storage = _requireStorage();
     const uuid = Uuid();
     final newStickerId = uuid.v4();
-    final newPath = await storage.copyStickerFile(
-      fromPath: sticker.filePath,
-      toPackIdentifier: toPackId,
-      toStickerId: newStickerId,
-    );
-    await storage.copyEditorAssets(
-      fromPackIdentifier: fromPackId,
-      fromStickerId: stickerId,
-      toPackIdentifier: toPackId,
-      toStickerId: newStickerId,
-    );
+    String? newPath;
+    try {
+      newPath = await storage.copyStickerFile(
+        fromPath: sticker.filePath,
+        toPackIdentifier: toPackId,
+        toStickerId: newStickerId,
+      );
+      await storage.copyEditorAssets(
+        fromPackIdentifier: fromPackId,
+        fromStickerId: stickerId,
+        toPackIdentifier: toPackId,
+        toStickerId: newStickerId,
+      );
 
-    await upsertSticker(
-      toPackId,
-      Sticker(
-        id: newStickerId,
-        filePath: newPath,
-        emojis: sticker.emojis,
-        accessibilityText: sticker.accessibilityText,
-        sortOrder: destPack.stickers.length,
-        projectJson: sticker.projectJson,
-      ),
-    );
-    return newStickerId;
+      await upsertSticker(
+        toPackId,
+        Sticker(
+          id: newStickerId,
+          filePath: newPath,
+          emojis: sticker.emojis,
+          accessibilityText: sticker.accessibilityText,
+          sortOrder: destPack.stickers.length,
+          projectJson: sticker.projectJson,
+        ),
+      );
+      return newStickerId;
+    } catch (error) {
+      if (newPath != null) {
+        try {
+          await storage.deleteFile(newPath);
+        } catch (_) {
+          // Best-effort cleanup; the original error below is what matters.
+        }
+        try {
+          await storage.deleteEditorAssets(toPackId, newStickerId);
+        } catch (_) {
+          // Best-effort cleanup; the original error below is what matters.
+        }
+      }
+      rethrow;
+    }
   }
 
   Future<StickerPackRow?> _getPackRow(String identifier) {
@@ -424,9 +488,20 @@ class PackDao {
       accessibilityText: row.accessibilityText,
       sortOrder: row.sortOrder,
       projectJson: row.projectJson,
+      // Same UTC normalisation as `_hydratePack` (see comment there): Drift
+      // round-trips DateTimeColumn through a unix epoch and decodes it back
+      // as local time, dropping the UTC flag even though the instant is
+      // preserved. Null is passed through for pre-v4 rows.
+      updatedAt: row.updatedAt?.toUtc(),
     );
   }
 
+  /// Builds the row to insert/update for [sticker] under [packIdentifier].
+  /// Always stamps `updatedAt` with the current UTC instant — the caller's
+  /// `sticker.updatedAt` is ignored — so every write (insert or upsert)
+  /// carries a fresh cache-busting timestamp. [reorderStickers] deliberately
+  /// bypasses this method and writes `sortOrder` alone, since a reorder does
+  /// not change sticker bytes.
   StickersCompanion _stickerCompanion(String packIdentifier, Sticker sticker) {
     return StickersCompanion.insert(
       id: sticker.id,
@@ -436,6 +511,7 @@ class PackDao {
       accessibilityText: Value(sticker.accessibilityText),
       sortOrder: sticker.sortOrder,
       projectJson: Value(sticker.projectJson),
+      updatedAt: Value(DateTime.now().toUtc()),
     );
   }
 }

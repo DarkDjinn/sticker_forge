@@ -878,6 +878,63 @@ void main() {
     );
 
     testWidgets(
+      'one brightness drag previews live and leaves exactly one undo step',
+      (tester) async {
+        final harness = await _pumpEditor(
+          tester,
+          tempDir: tempDir,
+          db: db,
+          sourcePng: sourcePng,
+        );
+
+        await tester.tap(find.text('Transform'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 50));
+
+        final slider = find.byKey(editorAdjustBrightnessSlider);
+        await tester.ensureVisible(slider);
+        await tester.pump();
+
+        expect(harness.session().project.adjust.brightness, 0);
+        expect(harness.session().canUndo, isFalse);
+
+        // Hand-driven so the drag emits several onChanged ticks, the way a
+        // real finger does — one tester.drag would prove nothing about
+        // coalescing.
+        final gesture = await tester.startGesture(tester.getCenter(slider));
+        await gesture.moveBy(const Offset(24, 0));
+        await tester.pump();
+        final afterFirstTick = harness.session().project.adjust.brightness;
+        await gesture.moveBy(const Offset(24, 0));
+        await tester.pump();
+        final afterSecondTick = harness.session().project.adjust.brightness;
+        await gesture.up();
+        await tester.pump();
+
+        expect(afterFirstTick, greaterThan(0));
+        expect(
+          afterSecondTick,
+          greaterThan(afterFirstTick),
+          reason: 'the drag must emit more than one preview tick',
+        );
+        expect(harness.session().canUndo, isTrue);
+
+        await tester.tap(find.byKey(const Key('editorUndoButton')));
+        await tester.pump();
+        await _settle(
+          tester,
+          () => harness.session().project.adjust.brightness == 0,
+        );
+
+        // One undo undid the whole drag, and there is nothing left to undo.
+        expect(harness.session().project.adjust.brightness, 0);
+        expect(harness.session().canUndo, isFalse);
+
+        await _endTest(tester);
+      },
+    );
+
+    testWidgets(
       'Duplicate is disabled with only the primary selected and enabled '
       'after addTextLayer',
       (tester) async {
@@ -1369,6 +1426,55 @@ void main() {
         await _endTest(tester);
       },
     );
+
+    testWidgets(
+      'a failed export leaves the session dirty, so Close still asks to '
+      'discard',
+      (tester) async {
+        final harness = await _pumpEditor(
+          tester,
+          tempDir: tempDir,
+          db: db,
+          sourcePng: sourcePng,
+          renderDelay: const Duration(milliseconds: 30),
+          exportFailure: const EditorExportException(
+            'render_failed',
+            'Rendering failed — try again',
+          ),
+        );
+
+        await tester.tap(find.byKey(const Key('editorSaveButton')));
+        await tester.pump();
+        await _settle(
+          tester,
+          () => find.text('This sticker did not save').evaluate().isNotEmpty,
+        );
+        await tester.pump(const Duration(milliseconds: 300));
+
+        // persistWorkingState() already ran; only the export failed, so the
+        // project is still unsaved.
+        expect(harness.session().isDirty, isTrue);
+
+        await tester.tap(find.byKey(const Key('editorSaveFailureCloseButton')));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 300));
+        expect(find.text('This sticker did not save'), findsNothing);
+
+        await tester.tap(find.byKey(const Key('editorCloseButton')));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 300));
+
+        expect(find.text('Discard changes?'), findsOneWidget);
+        expect(find.byKey(const Key('editorDiscardButton')), findsOneWidget);
+
+        await tester.tap(find.byKey(const Key('editorKeepEditingButton')));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 300));
+        expect(find.byType(EditorCanvas), findsOneWidget);
+
+        await _endTest(tester);
+      },
+    );
   });
 
   group('dirty close', () {
@@ -1401,6 +1507,35 @@ void main() {
       await tester.tap(find.byKey(const Key('editorCloseButton')));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 300));
+      await tester.tap(find.byKey(const Key('editorDiscardButton')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+
+      expect(find.byType(EditorCanvas), findsNothing);
+      expect(await harness.pushResult, isNull);
+
+      await _endTest(tester);
+    });
+
+    testWidgets('a system back gesture on a dirty editor asks first', (
+      tester,
+    ) async {
+      final harness = await _pumpEditor(
+        tester,
+        tempDir: tempDir,
+        db: db,
+        sourcePng: sourcePng,
+      );
+      expect(harness.session().isDirty, isTrue);
+
+      // Android back / iOS edge swipe both arrive as a system pop request.
+      await tester.binding.handlePopRoute();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+
+      expect(find.text('Discard changes?'), findsOneWidget);
+      expect(find.byType(EditorCanvas), findsOneWidget);
+
       await tester.tap(find.byKey(const Key('editorDiscardButton')));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 300));

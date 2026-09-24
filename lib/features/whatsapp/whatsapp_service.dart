@@ -12,12 +12,13 @@
 /// - notifyContentChanged {} -> null (no-op on iOS)
 /// target strings: 'whatsapp' | 'whatsapp_business'.
 /// PlatformException codes: 'not_installed', 'activity_not_found',
-/// 'bridge_error'.
+/// 'bad_args', 'bridge_error'.
 library;
 
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
 import '../../data/file_storage_service.dart';
@@ -46,7 +47,7 @@ class AddPackResult {
 class WhatsAppException implements Exception {
   const WhatsAppException(this.code, this.message);
 
-  /// 'not_installed' | 'activity_not_found' | 'bridge_error'.
+  /// 'not_installed' | 'activity_not_found' | 'bad_args' | 'bridge_error'.
   final String code;
   final String message;
 
@@ -74,6 +75,7 @@ class WhatsAppService {
   static const _knownAddPackErrorCodes = {
     'not_installed',
     'activity_not_found',
+    'bad_args',
     'bridge_error',
   };
 
@@ -102,7 +104,10 @@ class WhatsAppService {
   /// Whether the pack is currently whitelisted (installed) in [target].
   /// Null = unknown (WhatsApp missing, too old, or the query failed —
   /// callers must not render an installed badge on null).
-  Future<bool?> isPackWhitelisted(String identifier, WhatsAppTarget target) async {
+  Future<bool?> isPackWhitelisted(
+    String identifier,
+    WhatsAppTarget target,
+  ) async {
     try {
       return await _channel.invokeMethod<bool?>('isPackWhitelisted', {
         'identifier': identifier,
@@ -120,7 +125,10 @@ class WhatsAppService {
   /// the pack's files (base64) and opens whatsapp://stickerPack.
   /// Throws [WhatsAppException] on failures; cancellation is a result, not
   /// an exception.
-  Future<AddPackResult> addPack(String identifier, WhatsAppTarget target) async {
+  Future<AddPackResult> addPack(
+    String identifier,
+    WhatsAppTarget target,
+  ) async {
     final pack = await _dao.getPack(identifier);
     if (pack == null) {
       throw const WhatsAppException(
@@ -177,8 +185,11 @@ class WhatsAppService {
       await _channel.invokeMethod('notifyContentChanged');
     } on MissingPluginException {
       // Fire-and-forget: no channel (tests, desktop, iOS).
-    } on PlatformException {
+    } on PlatformException catch (e) {
       // Fire-and-forget: swallow native-side failures too.
+      debugPrint(
+        'StickerForge: notifyContentChanged failed — ${e.code}: ${e.message}',
+      );
     }
   }
 
@@ -202,6 +213,7 @@ class WhatsAppService {
         'name': pack.name,
         'publisher': pack.publisher,
         'tray_image': base64Encode(trayBytes),
+        'animated_sticker_pack': pack.isAnimated,
         'stickers': stickers,
       };
     } on Exception {

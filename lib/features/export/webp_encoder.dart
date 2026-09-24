@@ -57,8 +57,8 @@ class WebPEncoder {
 
   /// [channel] and [inspector] are injectable for tests.
   WebPEncoder({MethodChannel? channel, AssetInspector? inspector})
-      : _channel = channel ?? const MethodChannel(channelName),
-        _inspector = inspector ?? const AssetInspector();
+    : _channel = channel ?? const MethodChannel(channelName),
+      _inspector = inspector ?? const AssetInspector();
 
   /// Encodes [rgba] (tightly packed RGBA, length == width*height*4) to a WebP
   /// no larger than [maxBytes], walking down [qualityLadder] until it fits.
@@ -81,7 +81,12 @@ class WebPEncoder {
     bool requireAlpha = true,
     List<int> qualityLadder = defaultQualityLadder,
   }) async {
-    _validateInput(rgba, width: width, height: height, qualityLadder: qualityLadder);
+    _validateInput(
+      rgba,
+      width: width,
+      height: height,
+      qualityLadder: qualityLadder,
+    );
 
     for (final quality in qualityLadder) {
       final bytes = await _encodeAtQuality(
@@ -102,10 +107,10 @@ class WebPEncoder {
       }
     }
 
-    throw const WebpEncodeException(
+    throw WebpEncodeException(
       'too_large',
-      'Over 100 KB even at lowest quality — simplify the image or reduce '
-          'detail',
+      'Over ${maxBytes ~/ 1024} KB even at lowest quality — simplify the '
+          'image or reduce detail',
     );
   }
 
@@ -151,6 +156,13 @@ class WebPEncoder {
         'quality': quality,
       });
     } on PlatformException catch (e) {
+      if (e.code == 'bad_args') {
+        throw WebpEncodeException(
+          'bad_input',
+          e.message ??
+              'The encoder rejected the image data — try a different image',
+        );
+      }
       throw WebpEncodeException(
         'encode_failed',
         e.message ?? 'The encoder failed — try again or use a different image',
@@ -164,7 +176,9 @@ class WebPEncoder {
       );
     }
 
-    return result is Uint8List ? result : Uint8List.fromList(result as List<int>);
+    return result is Uint8List
+        ? result
+        : Uint8List.fromList(result as List<int>);
   }
 
   void _verify(

@@ -27,7 +27,9 @@ class StickerImportException implements Exception {
   /// One of: 'unreadable_image' (bytes failed to decode),
   /// 'pack_full' (pack already has 30 stickers),
   /// 'pack_missing' (no pack with that identifier),
-  /// plus pass-throughs of WebpEncodeException codes ('too_large', ...).
+  /// 'pack_is_animated' (pack holds animated stickers; still images need a
+  /// still pack), plus pass-throughs of WebpEncodeException codes
+  /// ('too_large', ...).
   final String code;
 
   /// User-facing, copy rules apply.
@@ -48,20 +50,24 @@ class StickerImportService {
     required WebPEncoder encoder,
     required FileStorageService storage,
     required PackDao dao,
-  })  : _encoder = encoder,
-        _storage = storage,
-        _dao = dao;
+  }) : _encoder = encoder,
+       _storage = storage,
+       _dao = dao;
 
   /// Imports [imageBytes] into the pack as a new sticker appended at the end.
   ///
   /// - Decodes any format dart:ui supports; opaque sources sit on a transparent
   ///   canvas, so the result always carries alpha.
   /// - Output is exactly 512x512, <= 100 KB. This service is static-only;
-  ///   animated imports are Milestone 6.
+  ///   animated imports are Milestone 6. A pack that already holds animated
+  ///   stickers is refused with 'pack_is_animated' — packs are never mixed.
   /// - [emojis] defaults to a sensible tag; WhatsApp search needs at least one.
   /// - When [autoGenerateTrayIfMissing] and the pack has an empty trayImagePath,
   ///   also generates the 96x96 tray from the same image and persists it via
-  ///   updatePackMetadata(trayImagePath:).
+  ///   updatePackMetadata(trayImagePath:). The tray is rendered and encoded
+  ///   BEFORE the sticker file/row are written — the encode is the
+  ///   failure-prone step (size cap), so a tray failure here leaves nothing
+  ///   persisted at all.
   ///
   /// Throws [StickerImportException] on any failure.
   Future<Sticker> importImageAsSticker({
@@ -73,12 +79,39 @@ class StickerImportService {
     final pack = await _loadPackWithRoom(packIdentifier);
     final source = await _decode(imageBytes);
     try {
-      final sticker = await _saveSticker(pack: pack, source: source, emojis: emojis);
-      if (autoGenerateTrayIfMissing && pack.trayImagePath.isEmpty) {
-        final trayPath = await _renderAndSaveTray(packIdentifier, source);
+      final needsTray = autoGenerateTrayIfMissing && pack.trayImagePath.isEmpty;
+      // Render + encode the tray first: it's the step that can fail (size
+      // cap), and nothing should be persisted if it does.
+      final trayBytes = needsTray ? await _renderTrayBytes(source) : null;
+
+      final sticker = await _saveSticker(
+        pack: pack,
+        source: source,
+        emojis: emojis,
+      );
+
+      if (trayBytes != null) {
+        final trayPath = await _storage.saveTrayBytes(
+          packIdentifier,
+          trayBytes,
+        );
         await _dao.updatePackMetadata(packIdentifier, trayImagePath: trayPath);
       }
       return sticker;
+    } finally {
+      source.dispose();
+    }
+  }
+
+  /// Renders [imageBytes] into 96x96 <= 50 KB WebP tray bytes without saving
+  /// or persisting anything. Exposed so callers that need to encode-before-
+  /// persist across a second persistence pipeline (the animated import
+  /// service's tray, which precedes its own sticker save) can fail before
+  /// writing anything.
+  Future<Uint8List> renderTrayBytes({required Uint8List imageBytes}) async {
+    final source = await _decode(imageBytes);
+    try {
+      return await _renderTrayBytes(source);
     } finally {
       source.dispose();
     }
@@ -101,6 +134,10 @@ class StickerImportService {
 
   // --- Pack lookup ----------------------------------------------------------
 
+  /// Loads [packIdentifier] and checks it can accept a new still sticker:
+  /// it must exist, have room, and not already be an animated pack (packs
+  /// are never mixed — animated imports go through
+  /// AnimatedStickerImportService instead).
   Future<StickerPack> _loadPackWithRoom(String packIdentifier) async {
     final pack = await _dao.getPack(packIdentifier);
     if (pack == null) {
@@ -113,6 +150,12 @@ class StickerImportService {
       throw const StickerImportException(
         'pack_full',
         'This pack is full — remove a sticker to add another',
+      );
+    }
+    if (pack.isAnimated) {
+      throw const StickerImportException(
+        'pack_is_animated',
+        'This pack holds animated stickers — still images need a still pack',
       );
     }
     return pack;
@@ -174,13 +217,19 @@ class StickerImportService {
     String packIdentifier,
     ui.Image source,
   ) async {
-    final bytes = await _renderAndEncode(
+    final bytes = await _renderTrayBytes(source);
+    return _storage.saveTrayBytes(packIdentifier, bytes);
+  }
+
+  /// Renders + encodes a 96x96 <= 50 KB WebP tray from [source] without
+  /// saving it anywhere.
+  Future<Uint8List> _renderTrayBytes(ui.Image source) {
+    return _renderAndEncode(
       source,
       side: StickerSpecs.traySidePx,
       maxBytes: StickerSpecs.maxTrayBytes,
       requireAlpha: false,
     );
-    return _storage.saveTrayBytes(packIdentifier, bytes);
   }
 
   int _nextSortOrder(List<Sticker> stickers) {

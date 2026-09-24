@@ -2,7 +2,6 @@
 /// optional publisher email / website / privacy / license / store URLs.
 library;
 
-import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
@@ -14,6 +13,7 @@ import '../../app/di.dart';
 import '../../app/theme/tokens.dart';
 import '../../common/image_pick.dart' show kStaticPickMaxDimension;
 import '../../common/widgets/die_cut_thumbnail.dart';
+import '../../common/widgets/stored_image.dart';
 import '../../domain/models.dart';
 import '../../domain/sticker_specs.dart';
 import '../export/sticker_import_service.dart';
@@ -401,6 +401,8 @@ class _MetadataFormState extends ConsumerState<_MetadataForm> {
                                   seedId:
                                       existingPack?.identifier ?? 'new-pack',
                                   trayImagePath: _trayImagePath,
+                                  trayImageVersion:
+                                      existingPack?.imageDataVersion,
                                   previewBytes: _pendingTrayBytes,
                                   working: _trayWorking,
                                   onChangeIcon: _changeTrayIcon,
@@ -544,6 +546,7 @@ class _TraySection extends StatelessWidget {
   const _TraySection({
     required this.seedId,
     required this.trayImagePath,
+    required this.trayImageVersion,
     required this.working,
     required this.onChangeIcon,
     this.previewBytes,
@@ -551,6 +554,10 @@ class _TraySection extends StatelessWidget {
 
   final String seedId;
   final String trayImagePath;
+
+  /// The pack's `imageDataVersion`; null in create mode before the pack
+  /// exists. See [StoredImage.version].
+  final int? trayImageVersion;
   final Uint8List? previewBytes;
   final bool working;
   final VoidCallback onChangeIcon;
@@ -582,8 +589,9 @@ class _TraySection extends StatelessWidget {
                 else if (trayImagePath.isEmpty)
                   Icon(Icons.image_outlined, color: context.colors.inkMuted)
                 else
-                  Image.file(
-                    File(trayImagePath),
+                  StoredImage(
+                    path: trayImagePath,
+                    version: trayImageVersion,
                     fit: BoxFit.cover,
                     errorBuilder: (context, error, stackTrace) => Icon(
                       Icons.image_outlined,

@@ -107,9 +107,11 @@ class FakeVideoFrameExtractor extends VideoFrameExtractor {
   }
 }
 
-/// Records every [generateTrayFromImage] call and returns a canned
-/// [trayPath] or throws a canned [error]; the real dart:ui decode/render
-/// pipeline never runs.
+/// Records every [renderTrayBytes] call and returns canned [trayBytes] or
+/// throws a canned [error]; the real dart:ui decode/render pipeline never
+/// runs. Saving the returned bytes (and updating the pack row) is the
+/// caller's job — that's the whole point of this split, so a tray failure
+/// here happens before any sticker persistence.
 class FakeStaticImportService extends StickerImportService {
   FakeStaticImportService({
     required super.encoder,
@@ -117,22 +119,16 @@ class FakeStaticImportService extends StickerImportService {
     required super.dao,
   });
 
-  final List<Map<String, Object?>> trayCalls = [];
-  String? trayPath;
+  final List<Uint8List> trayBytesCalls = [];
+  Uint8List? trayBytes;
   StickerImportException? error;
 
   @override
-  Future<String> generateTrayFromImage({
-    required String packIdentifier,
-    required Uint8List imageBytes,
-  }) async {
-    trayCalls.add({
-      'packIdentifier': packIdentifier,
-      'imageBytes': imageBytes,
-    });
+  Future<Uint8List> renderTrayBytes({required Uint8List imageBytes}) async {
+    trayBytesCalls.add(imageBytes);
     final failure = error;
     if (failure != null) throw failure;
-    return trayPath!;
+    return trayBytes!;
   }
 }
 
@@ -199,7 +195,9 @@ void main() {
   setUp(() {
     db = AppDatabase(NativeDatabase.memory());
     dao = PackDao(db);
-    tempDir = Directory.systemTemp.createTempSync('animated_sticker_import_test_');
+    tempDir = Directory.systemTemp.createTempSync(
+      'animated_sticker_import_test_',
+    );
     storage = FileStorageService(rootProvider: () async => tempDir);
     extractor = FakeAnimatedFrameExtractor();
     encoder = FakeAnimatedWebPEncoder();
@@ -233,7 +231,8 @@ void main() {
       final encodeResult = _sampleEncodeResult();
       extractor.result = animation;
       encoder.result = encodeResult;
-      staticImport.trayPath = '${tempDir.path}/tray.webp';
+      final trayBytes = Uint8List.fromList([5, 5, 5, 5]);
+      staticImport.trayBytes = trayBytes;
       final imageBytes = Uint8List.fromList([1, 2, 3, 4]);
 
       final sticker = await service.importAnimatedImageAsSticker(
@@ -260,17 +259,16 @@ void main() {
       expect(encodeCall['height'], StickerSpecs.stickerSidePx);
       expect(encodeCall['maxBytes'], 500 * 1024);
 
-      // The tray was rendered from the original (not re-encoded) bytes and
-      // persisted onto the pack row.
-      expect(staticImport.trayCalls, hasLength(1));
-      expect(staticImport.trayCalls.single['packIdentifier'], packId);
-      expect(staticImport.trayCalls.single['imageBytes'], same(imageBytes));
+      // The tray was rendered from the original (not re-encoded) bytes,
+      // then saved and persisted onto the pack row.
+      expect(staticImport.trayBytesCalls, [imageBytes]);
 
       final pack = await dao.getPack(packId);
       expect(pack!.stickers, hasLength(1));
       expect(pack.stickers.single.id, sticker.id);
       expect(pack.stickers.single.filePath, sticker.filePath);
-      expect(pack.trayImagePath, staticImport.trayPath);
+      expect(pack.trayImagePath, isNotEmpty);
+      expect(await File(pack.trayImagePath).readAsBytes(), trayBytes);
     });
 
     test('second import appends at sortOrder 1', () async {
@@ -310,7 +308,7 @@ void main() {
         imageBytes: Uint8List.fromList([1]),
       );
 
-      expect(staticImport.trayCalls, isEmpty);
+      expect(staticImport.trayBytesCalls, isEmpty);
       final pack = await dao.getPack(packId);
       expect(pack!.trayImagePath, '/existing/tray.webp');
     });
@@ -326,7 +324,7 @@ void main() {
         autoGenerateTrayIfMissing: false,
       );
 
-      expect(staticImport.trayCalls, isEmpty);
+      expect(staticImport.trayBytesCalls, isEmpty);
       final pack = await dao.getPack(packId);
       expect(pack!.trayImagePath, isEmpty);
     });
@@ -340,8 +338,11 @@ void main() {
           imageBytes: Uint8List.fromList([1]),
         ),
         throwsA(
-          isA<AnimatedStickerImportException>()
-              .having((e) => e.code, 'code', 'pack_missing'),
+          isA<AnimatedStickerImportException>().having(
+            (e) => e.code,
+            'code',
+            'pack_missing',
+          ),
         ),
       );
       expect(extractor.calls, isEmpty);
@@ -478,7 +479,8 @@ void main() {
         traySourceBytes: trayBytes,
       );
       encoder.result = encodeResult;
-      staticImport.trayPath = '${tempDir.path}/tray.webp';
+      final renderedTrayBytes = Uint8List.fromList([6, 6, 6, 6]);
+      staticImport.trayBytes = renderedTrayBytes;
       const videoPath = '/tmp/clip.mp4';
 
       final sticker = await service.importVideoAsSticker(
@@ -499,14 +501,13 @@ void main() {
       expect(encodeCall['height'], StickerSpecs.stickerSidePx);
       expect(encodeCall['maxBytes'], 500 * 1024);
 
-      expect(staticImport.trayCalls, hasLength(1));
-      expect(staticImport.trayCalls.single['packIdentifier'], packId);
-      expect(staticImport.trayCalls.single['imageBytes'], same(trayBytes));
+      expect(staticImport.trayBytesCalls, [trayBytes]);
 
       final pack = await dao.getPack(packId);
       expect(pack!.stickers, hasLength(1));
       expect(pack.stickers.single.id, sticker.id);
-      expect(pack.trayImagePath, staticImport.trayPath);
+      expect(pack.trayImagePath, isNotEmpty);
+      expect(await File(pack.trayImagePath).readAsBytes(), renderedTrayBytes);
     });
 
     test('tray is skipped when the pack already has one', () async {
@@ -522,7 +523,7 @@ void main() {
         videoPath: '/tmp/clip.mp4',
       );
 
-      expect(staticImport.trayCalls, isEmpty);
+      expect(staticImport.trayBytesCalls, isEmpty);
       final pack = await dao.getPack(packId);
       expect(pack!.trayImagePath, '/existing/tray.webp');
     });
@@ -589,7 +590,8 @@ void main() {
   });
 
   group('tray failure', () {
-    test('surfaces as AnimatedStickerImportException, but the sticker row was already persisted', () async {
+    test('surfaces as AnimatedStickerImportException, and nothing is persisted '
+        '— the tray is encoded before the sticker file or row exist', () async {
       await createPack();
       extractor.result = _sampleAnimation();
       encoder.result = _sampleEncodeResult();
@@ -614,13 +616,48 @@ void main() {
         ),
       );
 
-      // The sticker save (step 6) runs before the tray step (step 7), so a
-      // tray failure still leaves the sticker persisted — only the tray
-      // generation failed, and the caller sees that as a full import
-      // failure since a tray-less animated pack is still invalid.
+      // The tray is now rendered/encoded (step where StickerImportService
+      // failed here) BEFORE the sticker file/row are written, so the
+      // failure leaves nothing behind: no sticker row, no pack directory
+      // on disk.
       final pack = await dao.getPack(packId);
-      expect(pack!.stickers, hasLength(1));
+      expect(pack!.stickers, isEmpty);
       expect(pack.trayImagePath, isEmpty);
+      expect(pack.imageDataVersion, 1);
+      expect(Directory('${tempDir.path}/packs/$packId').existsSync(), isFalse);
+    });
+
+    test('importVideoAsSticker: tray failure surfaces before the sticker is '
+        'persisted', () async {
+      await createPack();
+      videoExtractor.result = VideoExtractResult(
+        animation: _sampleAnimation(),
+        traySourceBytes: Uint8List.fromList([7]),
+      );
+      encoder.result = _sampleEncodeResult();
+      staticImport.error = const StickerImportException(
+        'too_large',
+        'Over 50 KB even at lowest quality',
+      );
+
+      await expectLater(
+        service.importVideoAsSticker(
+          packIdentifier: packId,
+          videoPath: '/tmp/clip.mp4',
+        ),
+        throwsA(
+          isA<AnimatedStickerImportException>().having(
+            (e) => e.code,
+            'code',
+            'too_large',
+          ),
+        ),
+      );
+
+      final pack = await dao.getPack(packId);
+      expect(pack!.stickers, isEmpty);
+      expect(pack.trayImagePath, isEmpty);
+      expect(Directory('${tempDir.path}/packs/$packId').existsSync(), isFalse);
     });
   });
 }

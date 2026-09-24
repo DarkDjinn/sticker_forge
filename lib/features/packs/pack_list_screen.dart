@@ -193,8 +193,10 @@ class _PackGridState extends State<_PackGrid> {
                         mainAxisExtent: 290 + (scale - 1) * 160,
                       ),
                       itemCount: packs.length,
-                      itemBuilder: (context, index) =>
-                          PackCard(pack: packs[index]),
+                      itemBuilder: (context, index) => PackCard(
+                        key: ValueKey(packs[index].identifier),
+                        pack: packs[index],
+                      ),
                     ),
                   ),
               ],

@@ -490,6 +490,152 @@ void main() {
     });
   });
 
+  group('preview gestures', () {
+    test('five adjust preview ticks collapse into one undo entry', () async {
+      final container = buildContainer(_FakeSegmentationService());
+      final args = newStickerArgs();
+      final controller = await openEditor(container, args);
+      expect(sessionOf(container, args).canUndo, isFalse);
+
+      for (var tick = 1; tick <= 5; tick++) {
+        controller.previewSubjectAdjust(SubjectAdjust(brightness: tick * 0.1));
+      }
+      controller.endPreviewGesture();
+
+      var session = sessionOf(container, args);
+      expect(session.project.adjust.brightness, closeTo(0.5, 1e-9));
+      expect(session.isDirty, isTrue);
+      expect(session.canUndo, isTrue);
+
+      await controller.undo();
+      session = sessionOf(container, args);
+      expect(session.project.adjust.isIdentity, isTrue);
+      expect(session.canUndo, isFalse);
+
+      await controller.redo();
+      expect(
+        sessionOf(container, args).project.adjust.brightness,
+        closeTo(0.5, 1e-9),
+      );
+    });
+
+    test('five outline preview ticks collapse into one undo entry', () async {
+      final container = buildContainer(_FakeSegmentationService());
+      final args = newStickerArgs();
+      final controller = await openEditor(container, args);
+
+      for (var width = 10; width <= 14; width++) {
+        controller.previewOutline(
+          OutlineSettings(enabled: true, width: width.toDouble()),
+        );
+      }
+      controller.endPreviewGesture();
+
+      var session = sessionOf(container, args);
+      expect(session.project.outline.width, 14.0);
+      expect(session.project.outline.enabled, isTrue);
+      expect(session.canUndo, isTrue);
+
+      await controller.undo();
+      session = sessionOf(container, args);
+      expect(session.project.outline.width, 8.0);
+      expect(session.project.outline.enabled, isFalse);
+      expect(session.canUndo, isFalse);
+    });
+
+    test('two gestures leave two undo entries', () async {
+      final container = buildContainer(_FakeSegmentationService());
+      final args = newStickerArgs();
+      final controller = await openEditor(container, args);
+
+      controller.previewSubjectAdjust(const SubjectAdjust(brightness: 0.2));
+      controller.previewSubjectAdjust(const SubjectAdjust(brightness: 0.3));
+      controller.endPreviewGesture();
+      controller.previewSubjectAdjust(const SubjectAdjust(brightness: 0.7));
+      controller.previewSubjectAdjust(const SubjectAdjust(brightness: 0.9));
+      controller.endPreviewGesture();
+
+      expect(sessionOf(container, args).project.adjust.brightness, 0.9);
+
+      await controller.undo();
+      var session = sessionOf(container, args);
+      expect(session.project.adjust.brightness, 0.3);
+      expect(session.canUndo, isTrue);
+
+      await controller.undo();
+      session = sessionOf(container, args);
+      expect(session.project.adjust.isIdentity, isTrue);
+      expect(session.canUndo, isFalse);
+    });
+
+    test(
+      'an edit mid-gesture starts the next preview on a new entry',
+      () async {
+        final container = buildContainer(_FakeSegmentationService());
+        final args = newStickerArgs();
+        final controller = await openEditor(container, args);
+
+        controller.previewSubjectAdjust(const SubjectAdjust(brightness: 0.2));
+        // No endPreviewGesture: the outline edit itself has to close the drag.
+        controller.setOutline(const OutlineSettings(enabled: true, width: 16));
+        controller.previewSubjectAdjust(const SubjectAdjust(brightness: 0.4));
+        controller.endPreviewGesture();
+
+        await controller.undo();
+        var session = sessionOf(container, args);
+        expect(session.project.adjust.brightness, 0.2);
+        expect(session.project.outline.width, 16.0);
+
+        await controller.undo();
+        session = sessionOf(container, args);
+        expect(session.project.adjust.brightness, 0.2);
+        expect(session.project.outline.width, 8.0);
+
+        await controller.undo();
+        session = sessionOf(container, args);
+        expect(session.project.adjust.isIdentity, isTrue);
+        expect(session.canUndo, isFalse);
+      },
+    );
+
+    test('previewSubjectAdjust writes only the selected extra', () async {
+      final container = buildContainer(_FakeSegmentationService());
+      final args = newStickerArgs();
+      final controller = await openEditor(container, args);
+      await controller.addImageSubject(
+        await _buildPngBytes(_sourceSide, _sourceSide),
+      );
+
+      controller.previewSubjectAdjust(const SubjectAdjust(saturation: 1.4));
+      controller.previewSubjectAdjust(const SubjectAdjust(saturation: 1.8));
+      controller.endPreviewGesture();
+
+      var session = sessionOf(container, args);
+      expect(session.project.adjust.isIdentity, isTrue);
+      expect(session.project.imageSubjects.single.adjust.saturation, 1.8);
+      expect(session.extraSubjects.single.subject.adjust.saturation, 1.8);
+      expect(session.editingAdjust.saturation, 1.8);
+
+      await controller.undo();
+      session = sessionOf(container, args);
+      expect(session.project.imageSubjects.single.adjust.isIdentity, isTrue);
+      expect(session.extraSubjects.single.subject.adjust.isIdentity, isTrue);
+    });
+
+    test('endPreviewGesture without an open gesture is a no-op', () async {
+      final container = buildContainer(_FakeSegmentationService());
+      final args = newStickerArgs();
+      final controller = await openEditor(container, args);
+
+      controller.endPreviewGesture();
+      controller.endPreviewGesture();
+
+      final session = sessionOf(container, args);
+      expect(session.canUndo, isFalse);
+      expect(session.project.adjust.isIdentity, isTrue);
+    });
+  });
+
   DrawStroke _sampleDrawStroke({String id = 'stroke-1'}) {
     return DrawStroke(
       id: id,
@@ -1156,7 +1302,8 @@ void main() {
   });
 
   group('persistWorkingState', () {
-    test('writes mask.png, names it in the project, clears isDirty', () async {
+    test('writes mask.png, names it in the project, and stays dirty until '
+        'markSaved', () async {
       final baseMask = _patternMask(_sourceSide * _sourceSide);
       final segmentation = _FakeSegmentationService(
         available: true,
@@ -1168,15 +1315,23 @@ void main() {
       final controller = await openEditor(container, args);
       await settle(container, args);
 
+      controller.setOutline(const OutlineSettings(enabled: true, width: 12));
+
       final project = await controller.persistWorkingState();
 
       expect(project.maskImageName, 'mask.png');
       expect(project.sourceImageName, 'source.png');
       expect(await File(await editorAssetPath('mask.png')).exists(), isTrue);
 
-      final session = sessionOf(container, args);
-      expect(session.isDirty, isFalse);
+      var session = sessionOf(container, args);
       expect(session.project.maskImageName, 'mask.png');
+      // The export still has to render and upsert: until it does, the work
+      // is unsaved and closing the editor must ask before discarding it.
+      expect(session.isDirty, isTrue);
+
+      controller.markSaved();
+      session = sessionOf(container, args);
+      expect(session.isDirty, isFalse);
     });
 
     test('leaves the project mask-less when there is no cutout', () async {
@@ -1188,6 +1343,9 @@ void main() {
 
       expect(project.maskImageName, isNull);
       expect(await File(await editorAssetPath('mask.png')).exists(), isFalse);
+      expect(sessionOf(container, args).isDirty, isTrue);
+
+      controller.markSaved();
       expect(sessionOf(container, args).isDirty, isFalse);
     });
   });

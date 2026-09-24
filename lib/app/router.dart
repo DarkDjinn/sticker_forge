@@ -41,11 +41,14 @@ final GoRouter appRouter = GoRouter(
     GoRoute(
       path: '/pack/:id/editor/:stickerId',
       name: 'stickerEditor',
-      builder: (context, state) => EditorScreen(
-        packIdentifier: state.pathParameters['id']!,
-        stickerId: state.pathParameters['stickerId']!,
-        initialImageBytes: state.extra as Uint8List?,
-      ),
+      builder: (context, state) {
+        final extra = state.extra;
+        return EditorScreen(
+          packIdentifier: state.pathParameters['id']!,
+          stickerId: state.pathParameters['stickerId']!,
+          initialImageBytes: extra is Uint8List ? extra : null,
+        );
+      },
     ),
     GoRoute(
       path: '/pack/:id/frames/:stickerId',
