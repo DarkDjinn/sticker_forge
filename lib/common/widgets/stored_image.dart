@@ -1,4 +1,4 @@
-/// FROZEN INTERFACE — cache-busting display of sticker and tray files.
+/// Cache-busting display of sticker and tray files.
 ///
 /// Why this exists: [FileStorageService] overwrites sticker and tray files in
 /// place at a stable path (`<pack>/<stickerId>.webp`, `<pack>/tray.<ext>`),
@@ -14,6 +14,7 @@ library;
 
 import 'dart:ui' as ui;
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
 
 /// An [ImageProvider] for a file whose bytes may change under a stable path.
@@ -43,7 +44,7 @@ class VersionedFileImage extends ImageProvider<VersionedFileImage> {
 
   @override
   Future<VersionedFileImage> obtainKey(ImageConfiguration configuration) {
-    throw UnimplementedError('VersionedFileImage.obtainKey');
+    return SynchronousFuture<VersionedFileImage>(this);
   }
 
   @override
@@ -51,16 +52,43 @@ class VersionedFileImage extends ImageProvider<VersionedFileImage> {
     VersionedFileImage key,
     ImageDecoderCallback decode,
   ) {
-    throw UnimplementedError('VersionedFileImage.loadImage');
+    return MultiFrameImageStreamCompleter(
+      codec: _loadCodec(key, decode),
+      scale: key.scale,
+      debugLabel: key.path,
+      informationCollector: () => <DiagnosticsNode>[
+        ErrorDescription('Path: ${key.path}'),
+        ErrorDescription('Version: ${key.version}'),
+      ],
+    );
+  }
+
+  Future<ui.Codec> _loadCodec(
+    VersionedFileImage key,
+    ImageDecoderCallback decode,
+  ) async {
+    final buffer = await ui.ImmutableBuffer.fromFilePath(key.path);
+    if (buffer.length == 0) {
+      buffer.dispose();
+      // Evict so a later write at the same path + version is retried
+      // instead of pinning an empty-file error in the cache.
+      PaintingBinding.instance.imageCache.evict(key);
+      throw StateError('${key.path} is empty and cannot be loaded as an image.');
+    }
+    return decode(buffer);
   }
 
   @override
   bool operator ==(Object other) {
-    throw UnimplementedError('VersionedFileImage.==');
+    if (other.runtimeType != runtimeType) return false;
+    return other is VersionedFileImage &&
+        other.path == path &&
+        other.version == version &&
+        other.scale == scale;
   }
 
   @override
-  int get hashCode => throw UnimplementedError('VersionedFileImage.hashCode');
+  int get hashCode => Object.hash(path, version, scale);
 
   @override
   String toString() =>
@@ -100,6 +128,13 @@ class StoredImage extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    throw UnimplementedError('StoredImage.build');
+    return Image(
+      image: VersionedFileImage(path, version: version),
+      fit: fit,
+      gaplessPlayback: true,
+      errorBuilder: errorBuilder,
+      excludeFromSemantics: excludeFromSemantics,
+      semanticLabel: semanticLabel,
+    );
   }
 }

@@ -375,7 +375,7 @@ class _EditorScaffoldState extends ConsumerState<_EditorScaffold> {
     final discard = await showModalBottomSheet<bool>(
       context: context,
       useSafeArea: true,
-      builder: (sheetContext) => const _DiscardChangesSheet(),
+      builder: (sheetContext) => const EditorDiscardChangesSheet(),
     );
     if (discard == true && context.mounted) context.pop();
   }
@@ -1568,7 +1568,7 @@ class _SaveButtonState extends ConsumerState<_SaveButton> {
     return showModalBottomSheet<bool>(
       context: context,
       useSafeArea: true,
-      builder: (sheetContext) => _SheetShell(
+      builder: (sheetContext) => EditorSheetShell(
         title: 'This sticker did not save',
         children: [
           Text(
@@ -1803,7 +1803,7 @@ class _LayersSheet extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final session = ref.watch(editorControllerProvider(args)).requireValue;
     final rows = editorLayerSummaries(session);
-    return _SheetShell(
+    return EditorSheetShell(
       title: 'Layers',
       children: [
         ReorderableListView(
@@ -1836,13 +1836,15 @@ class _LayersSheet extends ConsumerWidget {
   }
 }
 
-class _DiscardChangesSheet extends StatelessWidget {
-  const _DiscardChangesSheet();
+/// "Discard changes?" confirmation shared by the still and frame editors.
+/// Pops `true` to discard, `false` to keep editing.
+class EditorDiscardChangesSheet extends StatelessWidget {
+  const EditorDiscardChangesSheet({super.key});
 
   @override
   Widget build(BuildContext context) {
     final colors = context.colors;
-    return _SheetShell(
+    return EditorSheetShell(
       title: 'Discard changes?',
       children: [
         Text(
@@ -1876,9 +1878,14 @@ class _DiscardChangesSheet extends StatelessWidget {
 }
 
 /// Shared bottom-sheet frame: title, padded scrollable body, safe bottom —
-/// mirrors pack_detail_screen's `_SheetShell` convention.
-class _SheetShell extends StatelessWidget {
-  const _SheetShell({required this.title, required this.children});
+/// mirrors pack_detail_screen's `_SheetShell` convention. Public so the
+/// frame editor's sheets read as the same author.
+class EditorSheetShell extends StatelessWidget {
+  const EditorSheetShell({
+    super.key,
+    required this.title,
+    required this.children,
+  });
 
   final String title;
   final List<Widget> children;
