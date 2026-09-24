@@ -1,6 +1,7 @@
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:drift/drift.dart' show Value;
 import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
@@ -216,11 +217,25 @@ void main() {
         _buildSticker(id: 'c', sortOrder: 2),
       ];
       await dao.createPack(_buildPack(stickers: stickers));
+
+      // Back-date every row by a full minute. createPack and reorderStickers
+      // otherwise run within the same whole second that drift stores, so a
+      // reorder that (wrongly) re-stamped `updatedAt: now` would round-trip
+      // to the same value and this test could not catch it.
+      final nowSeconds = DateTime.now().toUtc().millisecondsSinceEpoch ~/ 1000;
+      final pastInstant = DateTime.fromMillisecondsSinceEpoch(
+        (nowSeconds - 60) * 1000,
+        isUtc: true,
+      );
+      await (db.update(db.stickers)
+            ..where((s) => s.packIdentifier.equals('pack-1')))
+          .write(StickersCompanion(updatedAt: Value(pastInstant)));
+
       final before = await dao.getPack('pack-1');
       final beforeUpdatedAt = {
         for (final s in before!.stickers) s.id: s.updatedAt,
       };
-      expect(beforeUpdatedAt.values, everyElement(isNotNull));
+      expect(beforeUpdatedAt.values, everyElement(pastInstant));
 
       await dao.reorderStickers('pack-1', ['c', 'a', 'b']);
       final after = await dao.getPack('pack-1');
